@@ -2610,6 +2610,67 @@ async def test_updater_api_check_and_download_flow(tmp_path: Path, monkeypatch: 
         assert final_state["version"] == "0.2.0"
 
 
+def test_updater_windows_powershell_swap_preserves_portable_data(tmp_path: Path) -> None:
+    import json
+    import os
+    import subprocess
+    import time
+
+    if os.name != "nt":
+        pytest.skip("Windows-only swap script test")
+
+    from harness.desktop.updater import _apply_script_source
+
+    install_dir = tmp_path / "HarnessWK"
+    (install_dir / "_internal").mkdir(parents=True)
+    (install_dir / "HarnessWK.exe").write_bytes(b"OLD_EXE_V010")
+    (install_dir / "_internal" / "old.dll").write_bytes(b"OLD_DLL")
+    (install_dir / ".harnesswk").mkdir()
+    (install_dir / ".harnesswk" / "sessions.sqlite3").write_bytes(b"KEEP_ME")
+
+    temp_root = tmp_path / "staging"
+    payload_dir = temp_root / "extracted" / "HarnessWK"
+    (payload_dir / "_internal").mkdir(parents=True)
+    (payload_dir / "HarnessWK.exe").write_bytes(b"NEW_EXE_V011")
+    (payload_dir / "_internal" / "new.dll").write_bytes(b"NEW_DLL")
+
+    log_file = tmp_path / "update.log"
+    plan_path = temp_root / "update_plan.json"
+    script_path = temp_root / "apply_update.ps1"
+    plan_path.write_text(json.dumps({
+        "old_pid": 0,
+        "install_dir": str(install_dir),
+        "payload_dir": str(payload_dir),
+        "temp_root": str(temp_root),
+        "log_file": str(log_file),
+        "skip_launch": True,
+    }), encoding="utf-8")
+    script_path.write_text(_apply_script_source(), encoding="utf-8-sig")
+
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    proc = subprocess.Popen(
+        [
+            "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-WindowStyle", "Hidden", "-File", str(script_path), "-PlanPath", str(plan_path),
+        ],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True, creationflags=flags,
+    )
+    assert proc.wait(timeout=20) == 0
+    assert (install_dir / "HarnessWK.exe").read_bytes() == b"NEW_EXE_V011"
+    assert (install_dir / "_internal" / "new.dll").read_bytes() == b"NEW_DLL"
+    assert not (install_dir / "_internal" / "old.dll").exists()
+    assert (install_dir / ".harnesswk" / "sessions.sqlite3").read_bytes() == b"KEEP_ME"
+    assert "Update applied successfully." in log_file.read_text(encoding="utf-8")
+    # Give cleanup a moment if needed
+    for _ in range(10):
+        if not temp_root.exists():
+            break
+        time.sleep(0.1)
+    assert not temp_root.exists()
+
+
+
 
 
 

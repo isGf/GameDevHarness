@@ -136,14 +136,15 @@ $installDir = [string]$plan.install_dir
 $payloadDir = [string]$plan.payload_dir
 $tempRoot = [string]$plan.temp_root
 $logFile = [string]$plan.log_file
-$backupDir = Join-Path $tempRoot 'backup'
+$skipLaunch = [bool]$plan.skip_launch
+$backupDir = Join-Path (Split-Path -Parent $installDir) ('.harnesswk-update-backup-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 
 function Write-Log([string]$msg) {
     try {
         $dir = Split-Path -Parent $logFile
-        if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
         $line = "[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg
-        Add-Content -Path $logFile -Value $line -Encoding UTF8
+        Add-Content -LiteralPath $logFile -Value $line -Encoding UTF8
     } catch {}
 }
 
@@ -158,9 +159,15 @@ function Wait-Exit([int]$targetPid, [int]$maxMs) {
 }
 
 function Move-WithRetry([string]$src, [string]$dst) {
+    $sameRoot = ([System.IO.Path]::GetPathRoot($src).ToLowerInvariant() -eq [System.IO.Path]::GetPathRoot($dst).ToLowerInvariant())
     for ($i = 0; $i -lt 16; $i++) {
         try {
-            Move-Item -LiteralPath $src -Destination $dst -Force
+            if ($sameRoot) {
+                Move-Item -LiteralPath $src -Destination $dst -Force
+            } else {
+                Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force
+                Remove-Item -LiteralPath $src -Recurse -Force
+            }
             return
         } catch {
             if ($i -eq 15) { throw }
@@ -170,7 +177,7 @@ function Move-WithRetry([string]$src, [string]$dst) {
 }
 
 Write-Log "Starting update swap for PID=$oldPid dir=$installDir"
-if (-not (Wait-Exit $oldPid 30000)) {
+if ($oldPid -gt 0 -and -not (Wait-Exit $oldPid 30000)) {
     Write-Log "Timed out waiting for main process $oldPid to exit."
     exit 1
 }
@@ -187,7 +194,7 @@ for ($w = 0; $w -lt 20; $w++) {
 Start-Sleep -Milliseconds 400
 
 $movedOld = New-Object System.Collections.Generic.List[string]
-$movedNew = New-Object System.Collections.Generic.List[string]
+$copiedNew = New-Object System.Collections.Generic.List[string]
 try {
     New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
     foreach ($entry in (Get-ChildItem -LiteralPath $installDir -Force)) {
@@ -199,17 +206,21 @@ try {
     foreach ($entry in (Get-ChildItem -LiteralPath $payloadDir -Force)) {
         if ($entry.Name -ieq '.harnesswk') { continue }
         $dst = Join-Path $installDir $entry.Name
-        Move-WithRetry $entry.FullName $dst
-        $movedNew.Add($entry.Name) | Out-Null
+        Copy-Item -LiteralPath $entry.FullName -Destination $dst -Recurse -Force
+        $copiedNew.Add($entry.Name) | Out-Null
     }
-    Write-Log "Update applied successfully. Launching new HarnessWK.exe"
-    $newExe = Join-Path $installDir 'HarnessWK.exe'
-    Start-Process -FilePath $newExe -WorkingDirectory $installDir
+    Write-Log "Update applied successfully."
+    if (-not $skipLaunch) {
+        $newExe = Join-Path $installDir 'HarnessWK.exe'
+        Write-Log "Launching new executable: $newExe"
+        Start-Process -FilePath $newExe -WorkingDirectory $installDir
+    }
+    try { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
     try { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}
     exit 0
 } catch {
     Write-Log ("Update failed: " + $_.Exception.Message + " - rolling back.")
-    foreach ($name in $movedNew) {
+    foreach ($name in $copiedNew) {
         try { Remove-Item -LiteralPath (Join-Path $installDir $name) -Recurse -Force -ErrorAction SilentlyContinue } catch {}
     }
     foreach ($name in $movedOld) {
@@ -219,10 +230,13 @@ try {
             if (Test-Path -LiteralPath $src) { Move-WithRetry $src $dst }
         } catch {}
     }
-    Write-Log "Rollback complete. Restarting previous HarnessWK.exe"
-    $oldExe = Join-Path $installDir 'HarnessWK.exe'
-    if (Test-Path -LiteralPath $oldExe) {
-        try { Start-Process -FilePath $oldExe -WorkingDirectory $installDir } catch {}
+    try { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+    Write-Log "Rollback complete."
+    if (-not $skipLaunch) {
+        $oldExe = Join-Path $installDir 'HarnessWK.exe'
+        if (Test-Path -LiteralPath $oldExe) {
+            try { Start-Process -FilePath $oldExe -WorkingDirectory $installDir } catch {}
+        }
     }
     exit 1
 }
@@ -503,18 +517,22 @@ class DesktopUpdater:
             "payload_dir": str(self._payload_dir),
             "temp_root": str(self._temp_root),
             "log_file": str(self.storage_root / "update.log"),
+            "skip_launch": False,
         }
         plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
         script_path.write_text(_apply_script_source(), encoding="utf-8-sig")
 
+        # Note: NEVER combine DETACHED_PROCESS with powershell.exe on Windows — PowerShell 5.1
+        # silently exits with rc=0 without running the script when detached from a console.
         flags = (
-            getattr(subprocess, "DETACHED_PROCESS", 0)
-            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
+        ps_exe = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+        ps_bin = str(ps_exe) if ps_exe.is_file() else "powershell.exe"
         subprocess.Popen(
             [
-                "powershell.exe",
+                ps_bin,
                 "-NoProfile",
                 "-ExecutionPolicy",
                 "Bypass",
