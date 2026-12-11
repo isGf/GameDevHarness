@@ -1,52 +1,80 @@
 # HarnessWK
 
-**HarnessWK** 是一个透明、可控的本地 **AI Agent 桌面工作台**，专为代码开发、个人助理与 **Unity 编辑器协同开发** 设计。
+HarnessWK 是一个本地运行的 AI Agent 桌面工具，主要用于日常代码开发和 Windows 下的 Unity 编辑器协同。
 
-它不依赖黑盒 Agent 框架，而是从零构建极简清晰的事件循环、上下文管理、分级审批安全策略与结构化 Trace 追踪，让每一次工具调用、文件改动、Token 消耗与缓存命中率都一目了然。
+写这个工具的初衷很直接：把模型请求、工具调用、文件修改和上下文消耗都摊在明面上。改代码前能看 Diff，调 Unity 改场景前能看改动预览并点确认，跑久了或出错时也能回查每一轮到底发了什么、花了多少 Token、缓存有没有命中。
+
+![HarnessWK 主界面与 Unity 工具面板](docs/images/overview-unity.jpg)
 
 ---
 
-## 核心特性
+## 设计思路
 
-### 透明可控的 Agent 引擎
-- **多模型轻量适配**：原生支持 **OpenAI / 兼容接口**（DeepSeek、Qwen、NewAPI、Ollama 等）、**Anthropic** 与 **Gemini**，支持按模型独立配置**思考强度（Reasoning Effort）**与**上下文预算（4k ～ 2M Token）**。
-- **分级审批与 Diff 审阅**：读、写、命令执行严格隔离；文件修改（支持单次多处批量 `edit_file`）与命令执行支持预览差异后审批，并可在右侧「文件改动」面板随时回看历史 Diff。
-- **断点恢复与防空转**：任务中断、达到预算或网络波动时自动保留断点，支持一键「从断点继续」；内置 429/502/503/HTTP/2 断流自动退避重试与只读死循环熔断器。
-- **全链路可观测**：右侧「运行记录」按轮次展示技能、工具、审批、耗时与输出；「对话详情」内置**上下文窗口占用看板**、**一键压缩对话**与**缓存命中率趋势看板**。
+常见以「项目」为中心的 AI 工作台（如 Codex、WorkBuddy、Qoder 等），通常会把已安装的 Skill 和 MCP 放在全局共享。但 Skill 本身依赖头部描述做渐进式加载，不同领域的工具装多了，很容易互相串台。
 
-### 顺手的桌面对话体验
-- **独立 Agent 隔离**：每个自建 Agent 拥有独立的磁盘目录、默认模型、系统提示词、技能库（支持版本指纹检测与一键同步）、结构化长期记忆与独立 MCP 工具授权。
-- **会话分支（Fork）**：支持整条会话分支或从任意历史回复处分叉，轻松试错或拆出独立支线，不污染主对话。
-- **清爽对话流**：支持推理模型思考过程流式渲染、实时耗时状态条、连续只读/文件修改自动归组、运行中排队续发消息，并提供 `Graphite` / `Linen` / `Slate` 三套主题与可拖拽左右分栏。
-- **通用 MCP 支持**：内置轻量 MCP 客户端（支持 STDIO 与 Streamable HTTP），无需第三方重型 SDK。
+举个实际遇到的例子：
+> 手头有两个文件夹，一个是「写作」，一个是「开发」。之前为了写文章装了一个“去 AI 味”的 Skill，描述写着“用清晰、通俗、人性化的方式输出内容”。后来切到「开发」目录，只是问了一句“这段代码我看不懂，能不能用通俗易懂的方式讲一下”，模型就很可能把写作的 Skill 误加载进来。
 
-### 原生 Windows Unity 编辑器协同（内置 20 个 MCP 工具）
-当会话工作目录为 Unity 项目根目录时，右侧自动激活专属 **「Unity 工具」** 面板：
-- **实时状态与一键安装插件**：检测 Unity 版本、当前场景、编译/播放状态，支持安全无锁安装/就地升级 `Assets/HarnessWK/Editor/` 插件与一键触发 `AssetDatabase.Refresh()`。
-- **0 Token 本地体检**：一键扫描场景/Prefab 的 **Missing Script 与断链引用**，以及按 `.meta` GUID **反查全项目资源引用**。
-- **先预览后审批的场景编辑**：支持读取选中对象、层级搜索、Inspector 组件/Transform/包围盒查看、挂载脚本、修改标量/枚举/对象引用字段、调整 Transform、实例化 Prefab、切换显隐/父级、Play Mode 验证与 Scene/Game 视口截图（支持识图模型自动视觉核对）。
-- **自动开发日志**：代码与场景改动自动摘要写入项目根目录的 `HarnessWK_WorkLog.md`。
+HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
+- **Agent 是人**：每个自建 Agent 代表一个具体角色（如“Unity 开发”“写作助手”），独立管理自己的系统提示词、Skill 副本、MCP 工具授权和长期记忆，互不干扰。
+- **文件夹是工地**：项目目录本身只承载代码、资产状态和工作记录（如 `HarnessWK_WorkLog.md`）。
+
+使用过程就是**指派某个人去某个工地干活**——切到开发 Agent 进代码仓库，它只会带着开发的工具和技能工作，不会把写作或其他角色的 Skill 混进来。
+
+![自建 Agent 独立配置 MCP 工具与权限](docs/images/agent-mcp-config.jpg)
+
+---
+
+## 主要功能
+
+### 桌面端与 Agent 引擎
+- **多模型渠道**：支持 OpenAI 兼容接口（DeepSeek、Qwen、NewAPI、Ollama 等）、Anthropic 和 Gemini。每个模型可以单独配置思考强度（`reasoning_effort`）和上下文预算（4k ～ 2M）。
+- **独立 Agent**：每个自建 Agent 有独立的数据目录、默认模型、系统提示词、技能副本（支持检测更新和同步）、长期记忆和权限配置。
+- **权限隔离与 Diff 审阅**：读文件、写文件、Shell 命令分开管控；内置 `edit_file` 支持单次多处修改，改前弹窗审批，改后可在右侧「文件改动」里随时回看历史 Diff。
+- **长对话与容错**：支持推理过程折叠流式渲染、连续只读/改文件步骤自动归组、运行中排队续发消息、从任意历史回复创建分支（Fork）、手动压缩对话、中断后从断点继续，以及 429/502/断流自动重试和只读死循环熔断。
+- **运行记录与用量看板**：右侧「运行记录」按轮展示工具参数与输出；「对话详情」查看上下文窗口占用和缓存命中率变化。
+- **通用 MCP 客户端**：支持 STDIO 和 Streamable HTTP 两种外部 MCP 服务，按 Agent 单独勾选授权工具。
+
+### Unity 编辑器联动（Windows，内置 20 个 MCP 工具）
+当会话工作目录设为 Unity 项目根目录时，右上角会自动出现 **「Unity 工具」** 面板：
+- **状态与刷新**：查看 Unity 版本、当前场景、编译/播放状态，支持一键触发 `AssetDatabase.Refresh()`。
+- **本地体检（不消耗模型 Token）**：扫描场景或 Prefab 中的 Missing Script 与断链引用；按 `.meta` GUID 反查任意资产在项目里的引用位置。
+- **先预览后审批的编辑器操作**：读取 Console、层级树、Inspector 组件字段、局部/世界 Transform 和渲染包围盒；挂脚本、改标量/枚举/对象引用字段、调整 Transform、实例化 Prefab、切换显隐与父级、进出 Play Mode，以及截取 Scene / Game 视口画面（模型启用识图后会自动附带给模型核对）。所有修改类操作都会先生成预览，审批通过后再执行，并支持 Unity `Ctrl+Z` 一步撤销。
+- **自动开发日志**：代码或场景改动完成后，自动将变更摘要写入项目根目录的 `HarnessWK_WorkLog.md`。
+
+### 界面预览
+
+**文件改动 Diff 审阅**
+
+![文件改动 Diff 审阅](docs/images/file-diff-review.jpg)
+
+**上下文窗口占用与缓存命中率看板**
+
+![上下文窗口占用与缓存命中率看板](docs/images/conversation-cache-board.jpg)
 
 ---
 
 ## 快速开始
 
-### 方式一：直接使用 Windows 独立包（推荐，免装 Python）
-1. 从 [Releases](../../releases) 下载最新的 `HarnessWK-v*-win64.zip` 并完整解压到本地文件夹。
-2. 双击运行 `HarnessWK.exe`（首次运行如遇 Windows SmartScreen 提示，点击「更多信息」→「仍要运行」）。
-3. 点击左下角 **「设置 → 模型」** 配置 API 服务商、接口地址与密钥即可开始使用。
-4. 后续升级直接覆盖程序文件夹即可，数据默认保存在 `%LOCALAPPDATA%\HarnessWK\.harnesswk`（在 `HarnessWK.exe` 同级新建 `.harnesswk` 空目录可切换为便携模式）。
+### 方式一：使用 Windows 独立包（免装 Python）
+1. 从 [Releases](../../releases) 下载最新的 `HarnessWK-v*-win64.zip` 并完整解压到本地目录。
+2. 双击 `HarnessWK.exe` 启动（首次运行如遇 Windows SmartScreen 拦截，点「更多信息」→「仍要运行」）。
+3. 点击左下角 **「设置 → 模型」**：
+   - 选择服务商，填好接口地址和 API Key（也支持填环境变量名）；
+   - 点 **「获取模型列表」** 勾选添加（如果渠道不支持拉取列表，直接手动输入模型 ID 点「添加」）；
+   - 选中模型点 **「测试连通性」**，如需传图或让模型看 Unity 视口截图，再点一次 **「测试识图」**；
+   - 按需设置思考强度和上下文预算，点 **「保存并应用」**。
+4. 后续升级直接覆盖程序文件夹即可。用户数据默认存放在 `%LOCALAPPDATA%\HarnessWK\.harnesswk`（如需便携模式，在 `HarnessWK.exe` 同级新建一个空的 `.harnesswk` 文件夹即可）。
 
 ### 方式二：从源码运行（Python 3.11+）
 ```bash
-# 1. 创建并激活环境（conda 或 venv 均可）
+# 创建并激活虚拟环境（conda / venv 均可）
 pip install -e ".[dev]"
 
-# 2. （可选）参考 .env.example 配置环境变量
-# 3. 启动原生桌面窗口
+# 启动原生桌面窗口
 harness-ui
 
-# 或在浏览器中打开 Web 界面
+# 或在浏览器打开
 harness-ui --browser
 
 # 或启动终端 CLI 模式
@@ -55,12 +83,39 @@ harness
 
 ---
 
-## Unity 项目接入建议
+## 首次接入 Unity 项目（完整步骤）
 
-1. 在侧栏新建专属 Unity Agent，在「Agent 配置 → 默认提示词」写清项目目录与编码约定，开启 `unity-development` 技能。
-2. 在会话顶部选择 Unity 项目根目录（包含 `Assets`、`Packages`、`ProjectSettings`）。
-3. 打开右上角 **「Unity 工具」** → 点击 **「安装 Unity MCP」** → 切回 Unity 等待编译完成 → 点击 **「检测连接」**。
-4. 建议在团队项目的 `.gitignore` 中排除本机插件与个人日志：
+以下为从零开始把一个 Unity 项目接入 HarnessWK 的完整流程（目前支持 Windows）：
+
+1. **配置好模型**
+   先在左下角 **「设置 → 模型」** 配好渠道并保存。如果打算用视口截图功能（`unity_capture_view`）让模型自己核对画面，记得对该模型点一次 **「测试识图」** 并保存。
+
+2. **新建并切换到自建 Agent**
+   点左侧栏 **「+ 新建 Agent」**，填个名字（如 `Unity开发助手`）并选定存放目录，创建后切换到这个 Agent。
+   > 默认的 `Ha..wk Agent` 仅用于基础对话和普通文件操作，不支持挂载 MCP 工具；调用 Unity MCP 必须使用自建 Agent。
+
+3. **安装技能与配置权限（推荐）**
+   点侧栏该 Agent 旁的 **「配置」**：
+   - **技能**：找到内置的 `unity-development` 点 **「安装」**（包含检查编译、查场景、先预览再改等操作规范）；需要长期记住项目偏好时可顺手装上 `agent-memory`。
+   - **默认提示词**：按需写明项目脚本目录、命名习惯、注释语言等约定。
+   - **运行权限**：按习惯设置文件读写和 Shell 权限（Unity 场景修改和 Play Mode 本身始终逐次审批，不受文件自动写入影响）。
+
+4. **设置 Unity 项目工作目录**
+   点击对话顶部的目录入口，选择 Unity 项目根目录（即包含 `Assets`、`Packages`、`ProjectSettings` 的那一层）并应用。识别到 Unity 项目后，右上角会显示 **「Unity 工具」** 按钮。
+
+5. **安装 Unity MCP 插件并授权工具**
+   有两种方式，日常直接用第一种即可：
+   - **一键安装（推荐）**：打开右上角 **「Unity 工具」** → 点击 **「安装 Unity MCP」**。这一步会自动完成三件事：
+     1. 在 **「设置 → MCP 连接」** 中注册内置的 `Unity Editor（本机）` 连接；
+     2. 把全部 20 个 Unity MCP 工具授权给当前自建 Agent；
+     3. 将编辑器脚本安装到 Unity 项目的 `Assets/HarnessWK/Editor/` 目录。
+   - **按需细粒度授权（可选）**：如果只想给某个 Agent 开放只读工具（禁止改场景），可以先到 **「设置 → MCP 连接」** 点 **「添加 Unity MCP」**，再到 **「Agent 配置 → MCP」** 手动勾选想开放的工具，最后回到「Unity 工具」把插件安装到项目。
+
+6. **切回 Unity 编译并检测连接**
+   用 Unity Editor 打开该项目，切到 Unity 窗口等待它导入并编译 `Assets/HarnessWK/Editor/` 下的脚本（确认 Console 没有编译报错）。再回到 HarnessWK 点 **「检测连接」**，顶部状态变为 **「Unity 已连接」** 即可开始协作。
+
+7. **插件更新与团队 `.gitignore`**
+   后续升级 HarnessWK 后，如果插件有新版，右上角「Unity 工具」会显示更新提示，点 **「更新 Unity MCP」** 即可原地覆盖更新。团队协作建议把插件目录和个人开发日志加入 `.gitignore`：
    ```gitignore
    Assets/HarnessWK/
    Assets/HarnessWK.meta
@@ -69,35 +124,22 @@ harness
 
 ---
 
-## 自行打包 Windows 独立版
-
-安装构建依赖后，在项目根目录运行一键构建脚本（自动执行单元测试、PyInstaller 打包、冒烟测试并输出干净的 UTF-8 分发压缩包）：
-
-```powershell
-pip install -e ".[dev,build]"
-powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
-```
-
-产物位于 `dist\HarnessWK\HarnessWK.exe` 与 `dist\HarnessWK-v<version>-<date>-win64.zip`。更多构建说明见 [packaging/README.md](packaging/README.md)。
-
----
-
-## 项目结构
+## 目录结构
 
 ```text
 src/harness/
-├── core/           # AgentLoop、ContextManager、多模型 Provider、统一事件协议
-├── tools/          # 内置文件（支持批量 edit_file）与受控 Shell 工具
-├── safety/         # 工作区沙箱与 read/write/exec 风险分级策略
-├── mcp/            # 轻量 STDIO / Streamable HTTP MCP 客户端与 Unity Relay
+├── core/           # 事件循环、上下文管理、多模型 Provider、消息与事件协议
+├── tools/          # 文件读写（支持批量 edit_file）与受控 Shell 工具
+├── safety/         # 工作区路径校验与 read/write/exec 权限策略
+├── mcp/            # STDIO / Streamable HTTP MCP 客户端与 Unity Named Pipe Relay
 ├── observability/  # JSONL Trace 日志记录
-└── desktop/        # FastAPI + WebSocket 桌面服务、pywebview 入口、前端 UI 与内置 Unity Editor 插件
-packaging/          # Windows PyInstaller 打包脚本、图标与冒烟测试
-tests/              # 单元测试与桌面 WebSocket / MCP 端到端测试
+└── desktop/        # FastAPI + WebSocket 服务、pywebview 入口、前端界面与 Unity Editor 插件
+packaging/          # Windows PyInstaller 构建脚本、图标与冒烟测试
+tests/              # 单元测试与桌面端 / MCP 端到端测试
 ```
 
 ---
 
 ## 开源协议
 
-本项目基于 [Apache License 2.0](LICENSE) 开源。
+基于 [Apache License 2.0](LICENSE) 开源。
