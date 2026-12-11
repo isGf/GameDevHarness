@@ -46,6 +46,31 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 - **先预览后审批的编辑器操作**：读取 Console、层级树、Inspector 组件字段、局部/世界 Transform 和渲染包围盒；挂脚本、改标量/枚举/对象引用字段、调整 Transform、实例化 Prefab、切换显隐与父级、进出 Play Mode，以及截取 Scene / Game 视口画面（模型启用识图后会自动附带给模型核对）。所有修改类操作都会先生成预览，审批通过后再执行，并支持 Unity `Ctrl+Z` 一步撤销。
 - **自动开发日志**：代码或场景改动完成后，自动将变更摘要写入项目根目录的 `HarnessWK_WorkLog.md`。
 
+#### 内置 20 个 Unity MCP 工具清单
+
+| 分类 | 工具名 | 审批方式 | 说明 |
+| --- | --- | --- | --- |
+| 查询与体检 | `unity_selection` | 自动放行 | 读取当前 Unity 选中对象及层级路径 |
+| 查询与体检 | `unity_console` | 自动放行 | 读取 Console 日志与编译状态（支持游标增量拉取） |
+| 查询与体检 | `unity_hierarchy` | 自动放行 | 查询已加载场景或 Prefab 层级（支持父级展开与关键词搜索） |
+| 查询与体检 | `unity_inspector` | 自动放行 | 查看组件、局部/世界 Transform、激活状态、渲染包围盒及序列化字段 |
+| 查询与体检 | `unity_audit_missing` | 自动放行 | 扫描场景或 Prefab 中的 Missing Script 与断链引用 |
+| 查询与体检 | `unity_find_references` | 自动放行 | 按 `.meta` GUID 反查资产在全项目中的引用位置 |
+| 查询与体检 | `unity_capture_view` | 自动放行 | 截取 Scene / Game 视口画面（开启识图时自动附带给模型查看） |
+| 编译与运行 | `unity_refresh` | 自动放行 | 触发 `AssetDatabase.Refresh()` 立即导入并编译新改动 |
+| 编译与运行 | `unity_playmode` | 逐次审批 | 查询、进入或退出 Play Mode，便于捕获运行时报错 |
+| 场景编辑预览 | `unity_preview_add_component` | 仅预览 | 预览给选中对象或指定 `object_id` 挂载 MonoBehaviour 并绑定引用 |
+| 场景编辑预览 | `unity_preview_set_field` | 仅预览 | 预览修改组件标量、枚举或 `ObjectReference` 对象/资产引用 |
+| 场景编辑预览 | `unity_preview_move_object` | 仅预览 | 预览修改对象局部位置 |
+| 场景编辑预览 | `unity_preview_transform` | 仅预览 | 预览同时或分别修改局部位置、欧拉角旋转和缩放 |
+| 场景编辑预览 | `unity_preview_create_object` | 仅预览 | 预览在场景或指定父级下新建空 GameObject |
+| 场景编辑预览 | `unity_preview_instantiate_prefab` | 仅预览 | 预览将 `Assets/...prefab` 实例化到场景或 Prefab Mode |
+| 场景编辑预览 | `unity_preview_set_active` | 仅预览 | 预览切换 GameObject 启用/禁用状态 |
+| 场景编辑预览 | `unity_preview_reparent` | 仅预览 | 预览更改对象父级（可控制 `world_position_stays`） |
+| 场景编辑预览 | `unity_preview_remove_component` | 仅预览 | 预览移除指定组件（自动保护 Transform / RectTransform） |
+| 场景编辑预览 | `unity_preview_delete_object` | 仅预览 | 预览删除场景或 Prefab Mode 中的对象及其子物体 |
+| 场景编辑执行 | `unity_apply_edit` | 逐次审批 | 提交上述预览的 `preview_id`，确认审批后执行改动（支持 `Ctrl+Z` 撤销） |
+
 ### 界面预览
 
 **文件改动 Diff 审阅**
@@ -68,7 +93,7 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
    - 点 **「获取模型列表」** 勾选添加（如果渠道不支持拉取列表，直接手动输入模型 ID 点「添加」）；
    - 选中模型点 **「测试连通性」**，如需传图或让模型看 Unity 视口截图，再点一次 **「测试识图」**；
    - 按需设置思考强度和上下文预算，点 **「保存并应用」**。
-4. 后续升级直接覆盖程序文件夹即可。用户数据默认存放在 `%LOCALAPPDATA%\HarnessWK\.harnesswk`（如需便携模式，在 `HarnessWK.exe` 同级新建一个空的 `.harnesswk` 文件夹即可）。
+4. 后续可在 **「设置 → 关于」** 一键检查并从 GitHub Releases 自动下载更新（也支持手动覆盖程序文件夹）。用户数据默认存放在 `%LOCALAPPDATA%\HarnessWK\.harnesswk`（如需便携模式，在 `HarnessWK.exe` 同级新建一个空的 `.harnesswk` 文件夹即可）。
 
 ### 方式二：从源码运行（Python 3.11+）
 ```bash
