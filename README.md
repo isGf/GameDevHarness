@@ -36,7 +36,7 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 - **通用 MCP 客户端**：支持 STDIO 和 Streamable HTTP 两种外部 MCP 服务，按 Agent 单独勾选授权工具。
 
 ### Unity 编辑器联动（Windows，内置 20 个 MCP 工具）
-当会话工作目录设为 Unity 项目根目录时，右上角会自动出现 **「Unity 工具」** 面板：
+当会话工作目录设为 Unity 项目根目录时，右上角选项卡栏会自动出现 **「Unity」**（点开即「Unity 工具」面板）：
 - **状态与刷新**：查看 Unity 版本、当前场景、编译/播放状态，支持一键触发 `AssetDatabase.Refresh()`。
 - **本地体检（不消耗模型 Token）**：扫描场景或 Prefab 中的 Missing Script 与断链引用；按 `.meta` GUID 反查任意资产在项目里的引用位置。
 - **先预览后审批的编辑器操作**：读取 Console、层级树、Inspector 组件字段、局部/世界 Transform 和渲染包围盒；挂脚本、改标量/枚举/对象引用字段、调整 Transform、实例化 Prefab、切换显隐与父级、进出 Play Mode，以及截取 Scene / Game 视口画面（模型启用识图后会自动附带给模型核对）。所有修改类操作都会先生成预览，审批通过后再执行，并支持 Unity `Ctrl+Z` 一步撤销。
@@ -91,31 +91,31 @@ harness
    先在左下角 **「设置 → 模型」** 配好渠道并保存。如果打算用视口截图功能（`unity_capture_view`）让模型自己核对画面，记得对该模型点一次 **「测试识图」** 并保存。
 
 2. **新建并切换到自建 Agent**
-   点左侧栏 **「+ 新建 Agent」**，填个名字（如 `Unity开发助手`）并选定存放目录，创建后切换到这个 Agent。
+   在左侧顶部点 **「+ 新建」**，填个名字（如 `UnityAgent`）并选定存放目录，创建后切换到这个 Agent。
    > 默认的 `Ha..wk Agent` 仅用于基础对话和普通文件操作，不支持挂载 MCP 工具；调用 Unity MCP 必须使用自建 Agent。
 
 3. **安装技能与配置权限（推荐）**
-   点侧栏该 Agent 旁的 **「配置」**：
+   点左侧当前 Agent 下拉框右侧的齿轮图标打开 **「Agent 配置」**：
    - **技能**：找到内置的 `unity-development` 点 **「安装」**（包含检查编译、查场景、先预览再改等操作规范）；需要长期记住项目偏好时可顺手装上 `agent-memory`。
    - **默认提示词**：按需写明项目脚本目录、命名习惯、注释语言等约定。
    - **运行权限**：按习惯设置文件读写和 Shell 权限（Unity 场景修改和 Play Mode 本身始终逐次审批，不受文件自动写入影响）。
 
-4. **设置 Unity 项目工作目录**
-   点击对话顶部的目录入口，选择 Unity 项目根目录（即包含 `Assets`、`Packages`、`ProjectSettings` 的那一层）并应用。识别到 Unity 项目后，右上角会显示 **「Unity 工具」** 按钮。
+4. **选择 Unity 项目根目录**
+   在对话顶部点 **「选择工作目录」**，选择 Unity 项目根目录（即同时包含 `Assets`、`Packages`、`ProjectSettings` 的文件夹）并应用。识别成功后，右上角选项卡栏会出现 **「Unity」**。
 
 5. **安装 Unity MCP 插件并授权工具**
    有两种方式，日常直接用第一种即可：
-   - **一键安装（推荐）**：打开右上角 **「Unity 工具」** → 点击 **「安装 Unity MCP」**。这一步会自动完成三件事：
-     1. 在 **「设置 → MCP 连接」** 中注册内置的 `Unity Editor（本机）` 连接；
-     2. 把全部 20 个 Unity MCP 工具授权给当前自建 Agent；
+   - **一键安装（推荐）**：点击右上角 **「Unity」** 选项卡 → 点 **「安装 Unity MCP」**。这一步会自动替你完成三件事（无需再去左下角「设置 → MCP 连接」手动添加）：
+     1. 自动在左下角 **「设置 → MCP 连接」** 中注册内置的 `Unity Editor（本机）` 连接；
+     2. 自动把全部 20 个 Unity MCP 工具授权给当前自建 Agent；
      3. 将编辑器脚本安装到 Unity 项目的 `Assets/HarnessWK/Editor/` 目录。
-   - **按需细粒度授权（可选）**：如果只想给某个 Agent 开放只读工具（禁止改场景），可以先到 **「设置 → MCP 连接」** 点 **「添加 Unity MCP」**，再到 **「Agent 配置 → MCP」** 手动勾选想开放的工具，最后回到「Unity 工具」把插件安装到项目。
+   - **手动按需授权（可选）**：如果只想给某个 Agent 开放只读工具（不想全选 20 个），先到左下角 **「设置 → MCP 连接」** 点 **「添加 Unity MCP」**，再点当前 Agent 右侧齿轮图标打开 **「Agent 配置 → MCP」** 手动勾选并保存，最后在右上角 **「Unity」** 选项卡里安装项目插件。
 
 6. **切回 Unity 编译并检测连接**
-   用 Unity Editor 打开该项目，切到 Unity 窗口等待它导入并编译 `Assets/HarnessWK/Editor/` 下的脚本（确认 Console 没有编译报错）。再回到 HarnessWK 点 **「检测连接」**，顶部状态变为 **「Unity 已连接」** 即可开始协作。
+   用 Unity Editor 打开同一个项目，切到 Unity 窗口等待它导入并编译 `Assets/HarnessWK/Editor/` 下的脚本（确认 Console 没有编译报错）。再回到 HarnessWK，在 **「Unity」** 选项卡点 **「检测连接」**，顶部状态变为 **「Unity 已连接」** 即可开始协作。
 
 7. **插件更新与团队 `.gitignore`**
-   后续升级 HarnessWK 后，如果插件有新版，右上角「Unity 工具」会显示更新提示，点 **「更新 Unity MCP」** 即可原地覆盖更新。团队协作建议把插件目录和个人开发日志加入 `.gitignore`：
+   后续升级 HarnessWK 后，如果插件有新版，右上角 **「Unity」** 选项卡会显示更新提示，点 **「更新 Unity MCP」** 即可原地覆盖更新。团队协作建议把插件目录和个人开发日志加入 `.gitignore`：
    ```gitignore
    Assets/HarnessWK/
    Assets/HarnessWK.meta

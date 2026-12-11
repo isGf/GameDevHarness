@@ -9,11 +9,12 @@ HarnessWK (Windows 独立版) 快速上手
 2. 点左下角「设置 → 模型」：选服务商、填接口地址和 API Key → 点「获取模型列表」添加模型（或手动输入模型 ID）→ 点「测试连通性」→ 点「保存并应用」。
 
 二、连接 Unity 项目（4 步）
-1. 左侧点「+ 新建」创建一个自建 Agent 并切换过去（默认 Ha..wk Agent 不能连 Unity）。
-2. 点该 Agent 旁的设置图标 →「技能」→ 安装内置的 unity-development。
-3. 顶部选择 Unity 项目根目录（含 Assets / Packages / ProjectSettings），右上角会出现「Unity 工具」。
-4. 点「Unity 工具 → 安装 Unity MCP」→ 切回 Unity 等编译完成 → 点「检测连接」，变绿即可使用。
-   * 如需手动勾选部分工具：先到「设置 → MCP 连接」点「添加 Unity MCP」，再到「Agent 配置 → MCP」按需勾选。
+1. 左侧顶部点「+ 新建」创建一个自建 Agent 并切换过去（默认 Ha..wk Agent 不能连 Unity）。
+2. 点该 Agent 下拉框右侧的齿轮图标 →「技能」→ 安装内置的 unity-development。
+3. 对话顶部点「选择工作目录」，选 Unity 项目根目录（含 Assets / Packages / ProjectSettings），右上角选项卡会出现「Unity」。
+4. 打开右上角「Unity」选项卡 → 点「安装 Unity MCP」→ 切回 Unity 等编译完成 → 点「检测连接」，变绿即可使用。
+   * 点「安装 Unity MCP」会自动完成左下角「设置 → MCP 连接」的注册并全选 20 个工具，不用再去设置里手动添加。
+   * 如需只勾选部分工具：先到左下角「设置 → MCP 连接」点「添加 Unity MCP」，再到 Agent 齿轮图标 →「MCP」按需勾选。
    * 团队项目建议在 .gitignore 中忽略：Assets/HarnessWK/、Assets/HarnessWK.meta、HarnessWK_WorkLog.md。
 
 三、升级与数据
