@@ -376,13 +376,45 @@ button:disabled { cursor: default; opacity: .55; }
 .starter-copy small { color: var(--muted); font-size: 0.8rem; line-height: 1.45; }
 .starter-arrow { color: var(--muted); font-size: 1.1333rem; }
 .entry { margin: 0 0 26px; min-width: 0; }
-.entry.user { max-width: min(100%, 620px); width: fit-content; min-width: min(100%, 120px); margin-inline-start: auto; }
-.entry.user .content {
+.entry.user { max-width: min(100%, 620px); width: fit-content; min-width: 0; margin-inline-start: auto; }
+.entry.user .user-bubble {
+  position: relative;
   background: var(--surface-raised);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   border-radius: 16px 16px 4px 16px;
-  padding: 10px 15px;
+  overflow: hidden;
 }
+.entry.user .user-bubble .content {
+  position: relative;
+  padding: 10px 15px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+.entry.user .user-bubble.is-collapsed .content {
+  max-height: 172px;
+  overflow: hidden;
+}
+.entry.user .user-bubble.is-collapsed .content::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 44px;
+  background: linear-gradient(to bottom, transparent, var(--surface-raised) 88%);
+  pointer-events: none;
+}
+.user-expand-btn {
+  display: flex; align-items: center; justify-content: center; gap: 5px;
+  width: 100%; min-height: 30px; padding: 4px 12px;
+  border: 0; border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
+  background: color-mix(in srgb, var(--surface-raised) 92%, var(--surface));
+  color: var(--muted); font: inherit; font-size: 0.75rem; font-weight: 500;
+  cursor: pointer; transition: background-color 140ms ease, color 140ms ease;
+}
+.user-expand-btn:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, var(--surface-raised)); }
+.user-expand-btn svg { flex: none; transition: transform 160ms ease; }
+.entry.user .user-bubble:not(.is-collapsed) .user-expand-btn svg { transform: rotate(180deg); }
 .entry-head {
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
   margin-bottom: 4px; min-height: 20px; color: var(--muted); font-size: 0.75rem; font-weight: 600;
@@ -397,9 +429,11 @@ button:disabled { cursor: default; opacity: .55; }
   display: inline-flex; align-items: center; gap: 2px;
   opacity: 0.65; transition: opacity 140ms ease;
 }
+.entry.user .entry-foot-actions { opacity: 0; }
 .entry:hover .entry-foot-actions,
 .entry:focus-within .entry-foot-actions { opacity: 1; }
-.entry.user .entry-foot { margin-top: 4px; justify-content: flex-start; }
+.entry.user .entry-foot { margin-top: 4px; justify-content: flex-end; }
+.entry.user .skill-chips { justify-content: flex-end; }
 .entry-foot .meta { margin-top: 0; }
 .copy-button { padding: 3px 7px; font-size: 0.73rem; font-weight: 450; }
 .content, .copyable, pre { -webkit-user-select: text; user-select: text; }
@@ -536,8 +570,8 @@ pre, code { font-family: var(--mono); }
 .tool-card[open] > summary { background: var(--surface-raised); color: var(--ink); }
 .tool-card > summary::-webkit-details-marker { display: none; }
 .tool-card[open] > .tool-body,
-.tool-card[open] > .operation-details,
-.tool-card[open] > .tool-actions { margin-inline-start: 14px; }
+.tool-card[open] > .operation-details { margin-inline-start: 14px; }
+.tool-card[open] > .operation-details { margin-top: 4px; margin-bottom: 6px; }
 .tool-chevron { flex: none; color: var(--muted); opacity: .7; transition: transform 150ms ease; }
 .tool-card[open] > summary .tool-chevron { transform: rotate(90deg); }
 .tool-name { flex: none; color: var(--muted); font-weight: 500; }
@@ -548,7 +582,7 @@ pre, code { font-family: var(--mono); }
 .badge { float: inline-end; color: var(--warning); font-size: 0.7333rem; }
 .badge.ok { color: var(--accent); }
 .badge.err, .error { color: var(--danger); }
-.tool-actions, .approval-actions { display: flex; gap: 8px; justify-content: flex-end; margin: 6px 0; }
+.approval-actions { display: flex; gap: 8px; justify-content: flex-end; margin: 6px 0; }
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 8px; color: var(--muted); font-size: 0.73rem; font-family: var(--mono); font-variant-numeric: tabular-nums; opacity: .82; }
 .meta-cache { padding: 0 6px; border-radius: 999px; border: 1px solid var(--success-line); background: var(--success-wash); color: var(--success); font-weight: 550; }
 .approval-box { margin: 13px 0 22px; padding: 13px; border: 1px solid var(--warning-line); border-radius: 10px; background: var(--warning-wash); }

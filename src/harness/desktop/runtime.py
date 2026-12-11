@@ -657,7 +657,7 @@ class DesktopContext:
         return Session(
             workspace=session_workspace,
             provider=self.default_provider or saved_provider or os.getenv("HARNESS_PROVIDER", "openai"),
-            model=self.default_model or saved_model or os.getenv("HARNESS_MODEL", "gpt-4.1"),
+            model=self.default_model or saved_model or os.getenv("HARNESS_MODEL", ""),
         )
 
     def checked_directory(self, raw: Any) -> Path:

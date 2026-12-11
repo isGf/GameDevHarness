@@ -632,8 +632,11 @@ function copyButton(label, getText) {
 function entry(role, name, getText) {
   setEmptyState(false);
   const article = element("article", "entry " + role);
-  const header = element("div", "entry-head");
-  header.append(element("span", "", name));
+  if (name) {
+    const header = element("div", "entry-head");
+    header.append(element("span", "", name));
+    article.append(header);
+  }
   const foot = element("div", "entry-foot");
   const footActions = element("div", "entry-foot-actions");
   const copy = copyButton("复制", getText);
@@ -641,7 +644,7 @@ function entry(role, name, getText) {
   footActions.append(copy);
   foot.append(footActions);
   if (role === "assistant") foot.hidden = true;
-  article.append(header, foot);
+  article.append(foot);
   stream.append(article);
   return article;
 }
@@ -652,15 +655,71 @@ function appendToEntry(article, node) {
   else article.append(node);
 }
 
+function makeExpandArrowIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "M2.75 4.5L6 7.75L9.25 4.5");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.4");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  svg.append(path);
+  return svg;
+}
+
+function attachUserBubbleCollapse(bubble, content, text) {
+  if (bubble.dataset.collapsible === "1") return;
+  bubble.dataset.collapsible = "1";
+  const lineCount = text.split(/\r?\n/).length;
+  const expandLabel = lineCount > 1 ? `展开全部（${lineCount} 行）` : "展开全部";
+  bubble.classList.add("is-collapsed");
+  const btn = element("button", "user-expand-btn");
+  btn.type = "button";
+  const label = element("span", "", expandLabel);
+  btn.append(makeExpandArrowIcon(), label);
+  btn.setAttribute("aria-expanded", "false");
+  btn.onclick = () => {
+    const collapsed = bubble.classList.toggle("is-collapsed");
+    label.textContent = collapsed ? expandLabel : "收起";
+    btn.setAttribute("aria-expanded", collapsed ? "false" : "true");
+  };
+  bubble.append(btn);
+}
+
 function userMessage(text, skills = [], attachments = []) {
-  const message = entry("user", "你", () => text);
+  const message = entry("user", "", () => text);
+  if (!text) {
+    const foot = message.querySelector(":scope > .entry-foot");
+    if (foot) foot.hidden = true;
+  }
   if (skills.length) {
     const chips = element("div", "skill-chips");
     chips.setAttribute("aria-label", "此消息使用的技能");
     for (const name of skills) chips.append(element("span", "skill-chip", name));
     appendToEntry(message, chips);
   }
-  if (text) appendToEntry(message, element("div", "content", text));
+  if (text) {
+    const bubble = element("div", "user-bubble");
+    const content = element("div", "content", text);
+    bubble.append(content);
+    const lines = text.split(/\r?\n/).length;
+    const isLongByText = lines > 7 || text.length > 360;
+    if (isLongByText) attachUserBubbleCollapse(bubble, content, text);
+    appendToEntry(message, bubble);
+    if (!isLongByText) {
+      requestAnimationFrame(() => {
+        if (content.isConnected && content.scrollHeight > 210) {
+          attachUserBubbleCollapse(bubble, content, text);
+        }
+      });
+    }
+  }
   if (attachments.length) {
     const preview = element("div", "attachment-preview");
     for (const attachment of attachments) {
@@ -1138,7 +1197,7 @@ function renderContextBoard(status) {
 
 function renderChatDetails() {
   const profile = modelState.profiles.find(item => item.id === modelState.profile_id);
-  byId("detailsModel").textContent = "当前模型 · " + (profile ? profile.name + " · " : "") + modelState.model;
+  byId("detailsModel").textContent = "当前模型 · " + (profile ? profile.name + " · " : "") + (modelState.model || "未配置");
   byId("detailsEndpoint").textContent = "API · " + (modelState.api_base_url || "由服务商 SDK 解析");
   renderContextBoard(modelState?.context_status);
   const { total, input, output, cached, cacheInput, calls, reportedCalls, legacyTotal } = conversationUsage;
@@ -1311,9 +1370,7 @@ function showTool(data) {
   summary.append(badge);
   const body = element("pre", "tool-body");
   body.hidden = true;
-  const actions = element("div", "tool-actions");
-  actions.append(copyButton("复制工具记录", () => "参数\n" + JSON.stringify(data.arguments, null, 2) + (body.hidden ? "" : "\n\n输出\n" + body.textContent)));
-  card.append(summary, body, rawArguments(data.arguments), actions);
+  card.append(summary, body, rawArguments(data.arguments));
 
   let group = null;
   let itemState = null;
@@ -1443,7 +1500,7 @@ function showProfileEditor(profileId) {
   setProvider(fields.provider);
   modelInput.value = "";
   profileModels.replaceChildren();
-  const models = profile?.models ?? (modelState.profile_current ? [] : [fields.model]);
+  const models = profile?.models ?? (modelState.profile_current || !fields.model ? [] : [fields.model]);
   for (const model of models) addOption(profileModels, model, model);
   if (profile) {
     profileModels.value = profile.id === modelState.default_profile_id ? modelState.default_model
@@ -1670,7 +1727,7 @@ function renderModelSettings(data) {
   addOption(profileSelect, "", "新建配置…");
   closeChannelModels();
   modelChannels.replaceChildren();
-  if (!data.profile_current) {
+  if (!data.profile_current && data.model) {
     addModelChannel(source, [data.model]);
   }
   for (const profile of data.profiles) {
@@ -1678,12 +1735,24 @@ function renderModelSettings(data) {
     addOption(profileSelect, profile.id, profile.name + suffix);
     addModelChannel(profile.name, profile.models, profile.id);
   }
+  if (!modelChannels.children.length) {
+    const goSettings = element("button", "button quiet model-channel", "前往「设置 → 模型」添加模型…");
+    goSettings.type = "button";
+    goSettings.onclick = () => {
+      if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
+      openSettings(byId("modelsTab"));
+    };
+    modelChannels.append(goSettings);
+  }
   profileSelect.value = data.profile_current ? data.profile_id : "";
-  const currentSource = data.profile_current ? savedProfile.name : source;
-  byId("modelPickerLabel").textContent = data.model;
+  const hasModel = Boolean(data.model);
+  const currentSource = data.profile_current ? savedProfile.name : (hasModel ? source : "去设置配置");
+  byId("modelPickerLabel").textContent = hasModel ? data.model : "未配置模型";
   byId("modelPickerSource").textContent = currentSource;
   const effort = reasoningLabels[data.reasoning_effort];
-  currentModel.title = currentSource + " · " + data.model + (effort ? " · 思考强度 " + effort : "");
+  currentModel.title = hasModel
+    ? currentSource + " · " + data.model + (effort ? " · 思考强度 " + effort : "")
+    : "未配置模型，请前往「设置 → 模型」添加渠道和模型";
   currentModel.setAttribute("aria-label", "切换模型，当前为 " + currentModel.title);
   byId("modelPicker").hidden = false;
   autoApproveCheck.checked = Boolean(data.auto_approve);

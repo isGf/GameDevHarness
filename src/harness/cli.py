@@ -154,7 +154,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--model",
-        default=os.getenv("HARNESS_MODEL", "gpt-4.1"),
+        default=os.getenv("HARNESS_MODEL", ""),
         help="Model name",
     )
     parser.add_argument(
@@ -168,6 +168,8 @@ def main() -> None:
         help="Auto-approve write and shell execution tools",
     )
     args = parser.parse_args()
+    if not str(args.model or "").strip():
+        parser.error("Model name is required. Pass --model or set HARNESS_MODEL.")
 
     loop, trace = build_agent(
         workspace=Path(args.workspace).resolve(),

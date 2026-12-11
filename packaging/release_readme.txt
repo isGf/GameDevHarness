@@ -1,22 +1,22 @@
-HarnessWK (Windows 独立版) 使用说明
+HarnessWK (Windows 独立版) 快速上手
 ====================================
 
-一、首次运行
-1. 请将整个压缩包完整解压到任意本地文件夹（不要在压缩软件内直接双击运行，也不要单独拷贝 HarnessWK.exe 脱离 _internal 文件夹）。
-2. 双击运行 HarnessWK.exe。
-3. 若 Windows 弹出“Windows 已保护你的电脑”提示（未签名应用常见提示），点击「更多信息」→「仍要运行」即可。
-4. 首次打开后，点击左下角「设置 → 模型」，配置你的 API 服务商、接口地址与密钥，保存即可开始使用。
+项目主页：https://github.com/isGf/HarnessWK
 
-二、Unity 协同开发
-1. 新建专属 Agent（推荐），在会话顶部选择 Unity 项目根目录（包含 Assets、Packages、ProjectSettings）。
-2. 在右上角打开「Unity 工具」→ 点击「安装 Unity MCP」→ 切回 Unity 编辑器等待编译完成 → 点击「检测连接」。
-3. 建议在 Unity 项目的 .gitignore 中忽略 Assets/HarnessWK/、Assets/HarnessWK.meta 与 HarnessWK_WorkLog.md。
+一、启动与配模型
+1. 完整解压整个压缩包，双击 HarnessWK.exe（不要把 exe 单独拖出来）。
+   若 Windows 弹出安全拦截，点「更多信息 → 仍要运行」。
+2. 点左下角「设置 → 模型」：选服务商、填接口地址和 API Key → 点「获取模型列表」添加模型（或手动输入模型 ID）→ 点「测试连通性」→ 点「保存并应用」。
 
-三、后续升级（不会丢失数据）
-- 聊天记录、Agent 配置与 API 密钥默认保存在：
-  %LOCALAPPDATA%\HarnessWK\.harnesswk
-- 收到新版压缩包后，关闭正在运行的 HarnessWK.exe，直接用新版 HarnessWK 文件夹覆盖旧版即可无缝升级。
-- 如需便携模式（数据随目录携带），只需在 HarnessWK.exe 同级目录手动新建一个名为 .harnesswk 的空文件夹即可。
+二、连接 Unity 项目（4 步）
+1. 左侧点「+ 新建」创建一个自建 Agent 并切换过去（默认 Ha..wk Agent 不能连 Unity）。
+2. 点该 Agent 旁的设置图标 →「技能」→ 安装内置的 unity-development。
+3. 顶部选择 Unity 项目根目录（含 Assets / Packages / ProjectSettings），右上角会出现「Unity 工具」。
+4. 点「Unity 工具 → 安装 Unity MCP」→ 切回 Unity 等编译完成 → 点「检测连接」，变绿即可使用。
+   * 如需手动勾选部分工具：先到「设置 → MCP 连接」点「添加 Unity MCP」，再到「Agent 配置 → MCP」按需勾选。
+   * 团队项目建议在 .gitignore 中忽略：Assets/HarnessWK/、Assets/HarnessWK.meta、HarnessWK_WorkLog.md。
 
-四、排障
-- 可在「设置 → 关于」一键打开数据目录或复制运行环境信息；独立包启动日志位于数据目录下的 desktop.log。
+三、升级与数据
+- 数据默认存在 %LOCALAPPDATA%\HarnessWK\.harnesswk，升级时关闭程序直接覆盖文件夹即可，数据不会丢。
+- 便携模式：在 HarnessWK.exe 同级新建一个空的 .harnesswk 文件夹。
+- 遇到问题可在软件里直接问默认助手，或在「设置 → 关于」打开数据目录查看 desktop.log。

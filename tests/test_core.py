@@ -2449,6 +2449,26 @@ def test_desktop_fork_session_full_and_per_turn(tmp_path: Path, monkeypatch: pyt
             assert "主线第二问" not in sent
 
 
+def test_desktop_default_model_is_empty_when_unconfigured(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from harness.desktop import server
+
+    monkeypatch.setattr(server, "load_dotenv", lambda *a, **kw: False)
+    monkeypatch.delenv("HARNESS_MODEL", raising=False)
+    app = server.create_app(default_workspace=tmp_path)
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            info = ws.receive_json()
+            assert info["type"] == "session_info"
+            assert info["model"] == ""
+            ws.send_json({"type": "user_message", "text": "你好"})
+            err = ws.receive_json()
+            assert err["type"] == "error"
+            assert "未配置模型" in err["error"]
+
+
+
 
 
 

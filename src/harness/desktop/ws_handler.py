@@ -1280,6 +1280,8 @@ class DesktopWebSocketSession:
             raise ValueError("当前会话没有可继续的任务。")
         if self.session.id in self.ctx.active_sessions or not self.session_store.is_current(self.session):
             raise SessionConflict("会话正在使用或已更新，请稍后重新打开。")
+        if not self.session.model.strip():
+            raise ValueError("当前未配置模型，请先前往「设置 → 模型」添加并应用模型。")
         profile = next((item for item in self.ctx.store.profiles() if item.id == self.session.profile_id), None)
         vision_enabled = profile_supports_images(self.session, profile)
         if resuming:

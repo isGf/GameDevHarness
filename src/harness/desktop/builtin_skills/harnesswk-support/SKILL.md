@@ -1,6 +1,6 @@
 ---
 name: harnesswk-support
-description: 解答 HarnessWK 桌面端的产品与使用问题，提供上手步骤、功能说明和故障排查。涵盖模型渠道、Agent、会话、技能池、长期记忆、工作目录、权限、任务恢复、Token 和本地数据。
+description: 解答 HarnessWK 桌面端的产品与使用问题，提供上手步骤、功能说明和故障排查。涵盖模型渠道、Agent、会话分支、技能池、长期记忆、工作目录、MCP 与 Unity 联动、权限、上下文压缩、缓存看板、任务恢复、Windows 独立包和本地数据。
 ---
 
 # HarnessWK 产品客服
