@@ -629,6 +629,7 @@ class DesktopContext:
     audit_unity_missing_fn: Callable[..., dict[str, Any]] = audit_unity_missing
     refresh_unity_assets_fn: Callable[[Path], dict[str, Any]] = refresh_unity_assets
     find_unity_references_fn: Callable[[Path, str], dict[str, Any]] = find_unity_references
+    updater: Any = None
 
     def add_unity_connection(self, configs: dict[str, McpServerConfig]) -> McpServerConfig:
         connection = unity_connection()

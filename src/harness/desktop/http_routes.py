@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import webbrowser
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import FastAPI, Request
@@ -149,6 +151,78 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
             message = str(exc)
         return JSONResponse({"error": message}, status_code=400)
 
+    def _is_local_request(request: Request, *, require_origin: bool = False) -> bool:
+        if request.url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return False
+        if require_origin and not valid_local_origin(request):
+            return False
+        return True
+
+    @app.get("/api/update/check")
+    async def check_update(request: Request) -> JSONResponse:
+        if not _is_local_request(request):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        if ctx.updater is None:
+            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
+        try:
+            info = await ctx.updater.check()
+            return JSONResponse({**info, "status": ctx.updater.status()})
+        except httpx.TimeoutException:
+            return JSONResponse({"error": "连接 GitHub 超时，请检查网络或系统代理。"}, status_code=504)
+        except httpx.HTTPStatusError as exc:
+            return JSONResponse({"error": f"GitHub 接口返回 HTTP {exc.response.status_code}。"}, status_code=502)
+        except httpx.HTTPError:
+            return JSONResponse({"error": "无法连接 GitHub，请检查网络或系统代理。"}, status_code=502)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.get("/api/update/status")
+    async def update_status(request: Request) -> JSONResponse:
+        if not _is_local_request(request):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        if ctx.updater is None:
+            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
+        return JSONResponse(ctx.updater.status())
+
+    @app.post("/api/update/start")
+    async def start_update(request: Request) -> JSONResponse:
+        if not _is_local_request(request, require_origin=True):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        if ctx.updater is None:
+            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
+        try:
+            state = await ctx.updater.start_download(active_runs=len(ctx.active_sessions))
+            return JSONResponse(state)
+        except httpx.TimeoutException:
+            return JSONResponse({"error": "连接 GitHub 超时，请检查网络或系统代理。"}, status_code=504)
+        except httpx.HTTPError:
+            return JSONResponse({"error": "无法连接 GitHub，请检查网络或系统代理。"}, status_code=502)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.post("/api/update/apply")
+    async def apply_update(request: Request) -> JSONResponse:
+        if not _is_local_request(request, require_origin=True):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        if ctx.updater is None:
+            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
+        try:
+            state = ctx.updater.apply_and_schedule_exit(active_runs=len(ctx.active_sessions))
+            return JSONResponse(state)
+        except (ValueError, OSError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.post("/api/update/open-release")
+    async def open_release_page(request: Request, payload: dict[str, Any]) -> JSONResponse:
+        if not _is_local_request(request, require_origin=True):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        raw_url = str(payload.get("url") or "").strip()
+        parsed = urlsplit(raw_url)
+        if parsed.scheme != "https" or (parsed.hostname or "").lower() != "github.com":
+            return JSONResponse({"error": "无效的 GitHub 链接。"}, status_code=400)
+        webbrowser.open(raw_url)
+        return JSONResponse({"opened": True})
+
     @app.post("/api/models/check")
     async def model_check(request: Request, payload: dict[str, Any]) -> JSONResponse:
         if not valid_local_origin(request):
@@ -198,3 +272,75 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
         except ValueError as exc:
             message = str(exc)
         return JSONResponse({"error": message}, status_code=400)
+
+    def _is_local_request(request: Request, *, require_origin: bool = False) -> bool:
+        if request.url.hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return False
+        if require_origin and not valid_local_origin(request):
+            return False
+        return True
+
+    @app.get("/api/update/check")
+    async def check_update(request: Request) -> JSONResponse:
+        if not _is_local_request(request):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        if ctx.updater is None:
+            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
+        try:
+            info = await ctx.updater.check()
+            return JSONResponse({**info, "status": ctx.updater.status()})
+        except httpx.TimeoutException:
+            return JSONResponse({"error": "连接 GitHub 超时，请检查网络或系统代理。"}, status_code=504)
+        except httpx.HTTPStatusError as exc:
+            return JSONResponse({"error": f"GitHub 接口返回 HTTP {exc.response.status_code}。"}, status_code=502)
+        except httpx.HTTPError:
+            return JSONResponse({"error": "无法连接 GitHub，请检查网络或系统代理。"}, status_code=502)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.get("/api/update/status")
+    async def update_status(request: Request) -> JSONResponse:
+        if not _is_local_request(request):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        if ctx.updater is None:
+            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
+        return JSONResponse(ctx.updater.status())
+
+    @app.post("/api/update/start")
+    async def start_update(request: Request) -> JSONResponse:
+        if not _is_local_request(request, require_origin=True):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        if ctx.updater is None:
+            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
+        try:
+            state = await ctx.updater.start_download(active_runs=len(ctx.active_sessions))
+            return JSONResponse(state)
+        except httpx.TimeoutException:
+            return JSONResponse({"error": "连接 GitHub 超时，请检查网络或系统代理。"}, status_code=504)
+        except httpx.HTTPError:
+            return JSONResponse({"error": "无法连接 GitHub，请检查网络或系统代理。"}, status_code=502)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.post("/api/update/apply")
+    async def apply_update(request: Request) -> JSONResponse:
+        if not _is_local_request(request, require_origin=True):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        if ctx.updater is None:
+            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
+        try:
+            state = ctx.updater.apply_and_schedule_exit(active_runs=len(ctx.active_sessions))
+            return JSONResponse(state)
+        except (ValueError, OSError) as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.post("/api/update/open-release")
+    async def open_release_page(request: Request, payload: dict[str, Any]) -> JSONResponse:
+        if not _is_local_request(request, require_origin=True):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        raw_url = str(payload.get("url") or "").strip()
+        parsed = urlsplit(raw_url)
+        if parsed.scheme != "https" or (parsed.hostname or "").lower() != "github.com":
+            return JSONResponse({"error": "无效的 GitHub 链接。"}, status_code=400)
+        webbrowser.open(raw_url)
+        return JSONResponse({"opened": True})

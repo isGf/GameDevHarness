@@ -1257,6 +1257,45 @@ input[type="checkbox"] { accent-color: var(--accent); }
   font-family: var(--mono); font-size: .74rem; font-weight: 650;
 }
 .about-tagline { margin: 0; color: var(--muted); font-size: .84rem; }
+.update-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 999px;
+  background: var(--accent); margin-inline-start: 6px; vertical-align: middle; flex: none;
+}
+.about-update-card {
+  display: grid; gap: 8px; padding: 11px 13px; margin-bottom: 14px;
+  border: 1px solid var(--line); border-radius: var(--radius-card); background: var(--surface);
+}
+.about-update-card.has-update {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line));
+  background: color-mix(in srgb, var(--accent-wash) 45%, var(--surface));
+}
+.about-update-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.about-update-title { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.about-update-title strong { font-size: .86rem; font-weight: 650; }
+.about-update-badge {
+  padding: 1px 7px; border-radius: 999px; font-family: var(--mono); font-size: .72rem; font-weight: 600;
+  border: 1px solid var(--line); background: var(--surface-raised); color: var(--muted);
+}
+.about-update-badge.is-new {
+  border-color: var(--accent); background: var(--accent-wash); color: var(--accent);
+}
+.about-update-msg { margin: 0; font-size: .8rem; color: var(--muted); line-height: 1.5; }
+.about-update-msg.is-error { color: var(--danger); }
+.about-update-progress { display: flex; align-items: center; gap: 10px; }
+.about-update-track {
+  flex: 1; height: 6px; border-radius: 999px; overflow: hidden;
+  background: var(--surface-raised); border: 1px solid var(--line);
+}
+.about-update-bar { height: 100%; width: 0%; background: var(--accent); transition: width 180ms ease; }
+.about-update-pct { font-family: var(--mono); font-size: .74rem; color: var(--muted); min-width: 44px; text-align: end; }
+.about-update-notes { font-size: .78rem; color: var(--muted); }
+.about-update-notes summary { cursor: pointer; user-select: none; }
+.about-update-notes pre {
+  margin: 6px 0 0; padding: 8px 10px; max-height: 160px; overflow: auto;
+  border: 1px solid var(--line); border-radius: var(--radius-control); background: var(--surface-raised);
+  color: var(--ink); font-family: inherit; font-size: .78rem; line-height: 1.55; white-space: pre-wrap;
+}
+.about-update-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .about-facts {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
   margin: 0 0 14px;

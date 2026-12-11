@@ -4300,6 +4300,199 @@ byId("permissionsForm").onsubmit = event => {
   requestSession({ type: "update_permissions", auto_approve: autoApproveCheck.checked });
 };
 autoApproveCheck.onchange = () => setPermissionStatus("");
+let updateCheckInfo = null;
+let updateRuntimeState = null;
+let updatePollTimer = 0;
+let updateAutoChecked = false;
+let updateChecking = false;
+
+function formatBytesMB(bytes) {
+  if (!bytes || bytes <= 0) return "";
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+function setUpdateIndicators(hasUpdate) {
+  byId("settingsUpdateDot").hidden = !hasUpdate;
+  byId("aboutUpdateDot").hidden = !hasUpdate;
+}
+
+function renderUpdateCard(errorText = "") {
+  const card = byId("aboutUpdateCard");
+  const badge = byId("aboutUpdateBadge");
+  const msg = byId("aboutUpdateMessage");
+  const checkBtn = byId("checkUpdateBtn");
+  const progWrap = byId("aboutUpdateProgress");
+  const bar = byId("aboutUpdateBar");
+  const pct = byId("aboutUpdatePct");
+  const notesWrap = byId("aboutUpdateNotesWrap");
+  const notesEl = byId("aboutUpdateNotes");
+  const actions = byId("aboutUpdateActions");
+  const installBtn = byId("installUpdateBtn");
+  const openBtn = byId("openReleaseBtn");
+
+  const st = updateRuntimeState?.state || "idle";
+  const busy = updateChecking || st === "downloading" || st === "extracting" || st === "applying";
+  checkBtn.disabled = busy;
+  checkBtn.textContent = updateChecking ? "检查中…" : "检查更新";
+
+  const hasUpdate = Boolean(updateCheckInfo?.has_update);
+  card.classList.toggle("has-update", hasUpdate);
+  setUpdateIndicators(hasUpdate);
+  msg.classList.toggle("is-error", Boolean(errorText) || st === "error");
+
+  if (errorText) {
+    badge.hidden = true;
+    msg.textContent = errorText;
+    progWrap.hidden = true;
+    notesWrap.hidden = true;
+    actions.hidden = false;
+    installBtn.hidden = true;
+    openBtn.dataset.url = updateCheckInfo?.release_url || "https://github.com/isGf/HarnessWK/releases";
+    return;
+  }
+
+  if (st === "downloading" || st === "extracting" || st === "ready_to_restart" || st === "applying" || st === "error") {
+    badge.hidden = false;
+    badge.classList.add("is-new");
+    badge.textContent = "v" + (updateRuntimeState.version || updateCheckInfo?.latest_version || "");
+    const dlText = updateRuntimeState.total_bytes
+      ? `（${formatBytesMB(updateRuntimeState.downloaded_bytes)} / ${formatBytesMB(updateRuntimeState.total_bytes)}）`
+      : "";
+    msg.textContent = (updateRuntimeState.message || "") + (st === "downloading" ? dlText : "");
+    progWrap.hidden = !(st === "downloading" || st === "extracting");
+    bar.style.width = Math.max(0, Math.min(100, Number(updateRuntimeState.percent) || 0)) + "%";
+    pct.textContent = (Number(updateRuntimeState.percent) || 0) + "%";
+    actions.hidden = false;
+    openBtn.dataset.url = updateCheckInfo?.release_url || "https://github.com/isGf/HarnessWK/releases";
+    if (st === "ready_to_restart") {
+      installBtn.hidden = false;
+      installBtn.disabled = false;
+      installBtn.textContent = `立即重启并更新到 v${updateRuntimeState.version}`;
+    } else if (st === "error") {
+      installBtn.hidden = !updateCheckInfo?.can_self_update;
+      installBtn.disabled = false;
+      installBtn.textContent = "重试下载";
+    } else {
+      installBtn.hidden = false;
+      installBtn.disabled = true;
+      installBtn.textContent = st === "applying" ? "正在重启…" : "正在准备更新…";
+    }
+    return;
+  }
+
+  progWrap.hidden = true;
+  if (!updateCheckInfo) {
+    badge.hidden = true;
+    msg.textContent = "点击「检查更新」从 GitHub Releases 检查最新版本。";
+    notesWrap.hidden = true;
+    actions.hidden = true;
+    return;
+  }
+
+  openBtn.dataset.url = updateCheckInfo.release_url || "https://github.com/isGf/HarnessWK/releases";
+  if (hasUpdate) {
+    badge.hidden = false;
+    badge.classList.add("is-new");
+    badge.textContent = `新版本 v${updateCheckInfo.latest_version}`;
+    const sizeLabel = updateCheckInfo.asset_size ? ` · ${formatBytesMB(updateCheckInfo.asset_size)}` : "";
+    msg.textContent = updateCheckInfo.can_self_update
+      ? `发现新版本 v${updateCheckInfo.latest_version}${sizeLabel}，下载后可自动替换并重启（聊天记录与配置完整保留）。`
+      : `发现新版本 v${updateCheckInfo.latest_version}。${updateCheckInfo.self_update_reason || ""}`;
+    if (updateCheckInfo.notes) {
+      notesEl.textContent = updateCheckInfo.notes;
+      notesWrap.hidden = false;
+    } else {
+      notesWrap.hidden = true;
+    }
+    actions.hidden = false;
+    installBtn.hidden = !updateCheckInfo.can_self_update;
+    installBtn.disabled = false;
+    installBtn.textContent = `下载并更新到 v${updateCheckInfo.latest_version}`;
+  } else {
+    badge.hidden = false;
+    badge.classList.remove("is-new");
+    badge.textContent = "已是最新";
+    msg.textContent = updateCheckInfo.no_releases
+      ? `当前版本 v${updateCheckInfo.current_version}（GitHub Releases 暂未发布正式版本）。`
+      : `当前已是最新版本 v${updateCheckInfo.current_version}。`;
+    notesWrap.hidden = true;
+    actions.hidden = false;
+    installBtn.hidden = true;
+  }
+}
+
+async function pollUpdateStatus() {
+  clearTimeout(updatePollTimer);
+  try {
+    const res = await fetch("/api/update/status", { cache: "no-store" });
+    if (!res.ok) return;
+    updateRuntimeState = await res.json();
+    renderUpdateCard();
+    if (updateRuntimeState.state === "downloading" || updateRuntimeState.state === "extracting") {
+      updatePollTimer = setTimeout(pollUpdateStatus, 400);
+    }
+  } catch {
+    updatePollTimer = setTimeout(pollUpdateStatus, 1000);
+  }
+}
+
+async function checkAppUpdate(silent = false) {
+  if (updateChecking) return;
+  updateChecking = true;
+  let errorText = "";
+  if (!silent) renderUpdateCard();
+  try {
+    const res = await fetch("/api/update/check", { cache: "no-store" });
+    const data = await res.json();
+    if (!res.ok) {
+      if (!silent) errorText = data.error || "检查更新失败。";
+      return;
+    }
+    updateCheckInfo = data;
+    updateRuntimeState = data.status || updateRuntimeState;
+    if (updateRuntimeState?.state === "downloading" || updateRuntimeState?.state === "extracting") {
+      pollUpdateStatus();
+    }
+  } catch {
+    if (!silent) errorText = "无法连接本地服务检查更新，请稍后重试。";
+  } finally {
+    updateChecking = false;
+    if (!silent || updateCheckInfo) renderUpdateCard(errorText);
+  }
+}
+
+byId("checkUpdateBtn").onclick = () => checkAppUpdate(false);
+byId("installUpdateBtn").onclick = async () => {
+  const st = updateRuntimeState?.state || "idle";
+  const endpoint = st === "ready_to_restart" ? "/api/update/apply" : "/api/update/start";
+  byId("installUpdateBtn").disabled = true;
+  try {
+    const res = await fetch(endpoint, { method: "POST", headers: { "Content-Type": "application/json" } });
+    const data = await res.json();
+    if (!res.ok) {
+      renderUpdateCard(data.error || "操作失败。");
+      return;
+    }
+    updateRuntimeState = data;
+    renderUpdateCard();
+    if (data.state === "downloading" || data.state === "extracting") {
+      pollUpdateStatus();
+    }
+  } catch {
+    renderUpdateCard("请求更新失败，请稍后重试。");
+  }
+};
+byId("openReleaseBtn").onclick = async event => {
+  const url = event.currentTarget.dataset.url || "https://github.com/isGf/HarnessWK/releases";
+  try {
+    await fetch("/api/update/open-release", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    });
+  } catch {}
+};
+
 function renderAboutInfo(info) {
   const copyBtn = byId("copyAboutInfoBtn");
   if (!info) {
@@ -4320,6 +4513,10 @@ function renderAboutInfo(info) {
     logRow.hidden = true;
   }
   copyBtn.disabled = false;
+  if (!updateAutoChecked) {
+    updateAutoChecked = true;
+    checkAppUpdate(true);
+  }
 }
 
 byId("compactContextBtn").onclick = () => {

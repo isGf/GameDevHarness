@@ -2500,6 +2500,117 @@ def test_create_agent_unity_preset_installs_skill_and_mcp(tmp_path: Path) -> Non
                 assert UNITY_MCP_ID in configs
 
 
+def test_updater_version_url_and_zip_validation(tmp_path: Path) -> None:
+    import zipfile
+
+    from harness.desktop.updater import (
+        is_newer_version,
+        parse_version,
+        safe_extract_zip,
+        select_windows_asset,
+        validate_download_url,
+    )
+
+    assert parse_version("v0.1.10") == (0, 1, 10)
+    assert is_newer_version("v0.1.10", "0.1.2") is True
+    assert is_newer_version("0.1.0", "0.1.0") is False
+    assert is_newer_version("0.0.9", "0.1.0") is False
+
+    assert validate_download_url("https://github.com/isGf/HarnessWK/releases/download/v0.1.1/app.zip").startswith("https://")
+    with pytest.raises(ValueError):
+        validate_download_url("http://github.com/isGf/HarnessWK/releases/download/v0.1.1/app.zip")
+    with pytest.raises(ValueError):
+        validate_download_url("https://evil.example.com/app.zip")
+
+    asset = select_windows_asset([
+        {"name": "notes.txt", "browser_download_url": "https://github.com/a/b/notes.txt"},
+        {"name": "HarnessWK-v0.1.1-win64.zip", "browser_download_url": "https://github.com/a/b/app.zip", "size": 123},
+    ])
+    assert asset is not None and asset["name"] == "HarnessWK-v0.1.1-win64.zip"
+
+    good_zip = tmp_path / "good.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr("HarnessWK/HarnessWK.exe", b"MZ-fake")
+        zf.writestr("HarnessWK/_internal/base.dll", b"dll")
+    payload = safe_extract_zip(good_zip, tmp_path / "out_good")
+    assert (payload / "HarnessWK.exe").is_file()
+
+    bad_zip = tmp_path / "slip.zip"
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("../escape.txt", b"oops")
+    with pytest.raises(ValueError, match="非法路径"):
+        safe_extract_zip(bad_zip, tmp_path / "out_bad")
+
+
+@pytest.mark.asyncio
+async def test_updater_api_check_and_download_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+    import zipfile
+    from fastapi.testclient import TestClient
+
+    from harness.desktop import server, updater as updater_mod
+
+    fake_install = tmp_path / "install"
+    fake_install.mkdir()
+    fake_exe = fake_install / "HarnessWK.exe"
+    fake_exe.write_bytes(b"old-exe")
+
+    def fake_release():
+        return {
+            "tag_name": "v0.2.0",
+            "html_url": "https://github.com/isGf/HarnessWK/releases/tag/v0.2.0",
+            "body": "Bug fixes and improvements",
+            "assets": [
+                {
+                    "name": "HarnessWK-v0.2.0-win64.zip",
+                    "size": 1024,
+                    "browser_download_url": "https://github.com/isGf/HarnessWK/releases/download/v0.2.0/HarnessWK-v0.2.0-win64.zip",
+                }
+            ],
+        }
+
+    def fake_download(_url: str, dest: Path, on_progress) -> None:
+        with zipfile.ZipFile(dest, "w") as zf:
+            zf.writestr("HarnessWK/HarnessWK.exe", b"new-exe")
+            zf.writestr("HarnessWK/_internal/mod.pyd", b"pyd")
+        size = dest.stat().st_size
+        on_progress(size, size)
+
+    app = server.create_app(default_workspace=tmp_path, default_model="mock-model")
+    app.state.updater._fetch_release_fn = fake_release
+    app.state.updater._download_file_fn = fake_download
+
+    monkeypatch.setattr(updater_mod, "can_self_update", lambda: (True, ""))
+    monkeypatch.setattr(updater_mod.sys, "executable", str(fake_exe))
+
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        res = client.get("/api/update/check")
+        assert res.status_code == 200
+        data = res.json()
+        assert data["has_update"] is True
+        assert data["latest_version"] == "0.2.0"
+        assert data["can_self_update"] is True
+
+        # Cross-origin POST must be rejected
+        bad_origin = client.post("/api/update/start", headers={"Origin": "https://evil.example"})
+        assert bad_origin.status_code == 403
+
+        start = client.post("/api/update/start", headers={"Origin": "http://127.0.0.1"})
+        assert start.status_code == 200
+        assert start.json()["state"] in {"downloading", "extracting", "ready_to_restart"}
+
+        # Wait for staged extraction to finish
+        final_state = {}
+        for _ in range(40):
+            final_state = client.get("/api/update/status").json()
+            if final_state["state"] == "ready_to_restart":
+                break
+            await asyncio.sleep(0.05)
+        assert final_state["state"] == "ready_to_restart"
+        assert final_state["version"] == "0.2.0"
+
+
+
 
 
 

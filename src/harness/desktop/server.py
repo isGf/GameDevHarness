@@ -7,6 +7,7 @@ from typing import Callable
 from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket
 
+from harness import __version__
 from harness.core.loop import AgentLoop, ApprovalCallback
 from harness.core.provider import create_provider
 from harness.desktop.agents import Agent, AgentLibrary, copy_skill
@@ -32,6 +33,7 @@ from harness.desktop.runtime import (
     reveal_file,
 )
 from harness.desktop.sessions import Session, SessionStore
+from harness.desktop.updater import DesktopUpdater
 from harness.desktop.unity_mcp import (
     audit_unity_missing,
     check_unity_connection,
@@ -141,9 +143,11 @@ def create_app(
         ),
         refresh_unity_assets_fn=lambda folder: refresh_unity_assets(folder),
         find_unity_references_fn=lambda folder, asset_path: find_unity_references(folder, asset_path),
+        updater=DesktopUpdater(storage_root=storage_root),
     )
 
-    app = FastAPI(title="HarnessWK Desktop API", version="0.1.0")
+    app = FastAPI(title="HarnessWK Desktop API", version=__version__)
+    app.state.updater = ctx.updater
     register_http_routes(app, ctx)
 
     @app.websocket("/ws")

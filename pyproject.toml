@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harnesswk"
-version = "0.1.0"
+version = "0.1.1"
 description = "A transparent, controllable AI Agent Harness for coding, personal assistance, and Unity Editor workflows."
 readme = "README.md"
 license = { text = "Apache-2.0" }

@@ -1,0 +1,543 @@
+"""Self-contained GitHub Releases updater for HarnessWK Windows standalone builds."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import zipfile
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+import httpx
+
+from harness import __version__
+
+GITHUB_REPO = "isGf/HarnessWK"
+RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
+_ALLOWED_EXACT_HOSTS = {
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+}
+_VERSION_PART_RE = re.compile(r"^\s*v?(\d+(?:\.\d+)*)", re.IGNORECASE)
+
+
+def parse_version(raw: str) -> tuple[int, ...]:
+    if not isinstance(raw, str):
+        return ()
+    match = _VERSION_PART_RE.match(raw.strip())
+    if not match:
+        return ()
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def is_newer_version(latest: str, current: str) -> bool:
+    latest_parts = parse_version(latest)
+    current_parts = parse_version(current)
+    if not latest_parts or not current_parts:
+        return False
+    width = max(len(latest_parts), len(current_parts))
+    padded_latest = latest_parts + (0,) * (width - len(latest_parts))
+    padded_current = current_parts + (0,) * (width - len(current_parts))
+    return padded_latest > padded_current
+
+
+def validate_download_url(url: str) -> str:
+    parsed = urlsplit(url.strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or not host:
+        raise ValueError("更新包下载地址无效（仅支持 HTTPS）。")
+    if host not in _ALLOWED_EXACT_HOSTS and not host.endswith(".githubusercontent.com"):
+        raise ValueError(f"拒绝从不受信任的域名下载更新包：{host}")
+    return url.strip()
+
+
+def select_windows_asset(assets: list[dict[str, Any]]) -> dict[str, Any] | None:
+    zips = [
+        item for item in assets
+        if isinstance(item, dict)
+        and isinstance(item.get("name"), str)
+        and item["name"].lower().endswith(".zip")
+        and isinstance(item.get("browser_download_url"), str)
+        and item["browser_download_url"].strip()
+    ]
+    if not zips:
+        return None
+    for item in zips:
+        name = item["name"].lower()
+        if "win64" in name or "windows" in name:
+            return item
+    return zips[0]
+
+
+def can_self_update() -> tuple[bool, str]:
+    if os.name != "nt":
+        return False, "一键自动更新目前仅支持 Windows 独立包。"
+    if not getattr(sys, "frozen", False):
+        return False, "当前为源码运行模式，请使用 git pull 更新，或前往 GitHub Releases 下载独立包。"
+    exe = Path(sys.executable).resolve()
+    if exe.name.lower() != "harnesswk.exe":
+        return False, "当前运行入口不是 HarnessWK.exe，暂不支持自动替换。"
+    return True, ""
+
+
+def _check_install_dir_writable(install_dir: Path) -> None:
+    probe = install_dir / f".harnesswk-update-probe-{uuid4().hex[:8]}"
+    try:
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+    except OSError as exc:
+        raise ValueError(
+            f"程序目录没有写入权限（{install_dir}），请将 HarnessWK 解压到普通目录或以管理员身份运行。"
+        ) from exc
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path) -> Path:
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as archive:
+        infos = archive.infolist()
+        if not infos:
+            raise ValueError("更新压缩包为空。")
+        for info in infos:
+            target = (dest_root / info.filename).resolve()
+            if target != dest_root and not target.is_relative_to(dest_root):
+                raise ValueError(f"更新压缩包包含非法路径：{info.filename}")
+        archive.extractall(dest_root)
+
+    candidates = [dest_root / "HarnessWK", dest_root]
+    for candidate in candidates:
+        exe = candidate / "HarnessWK.exe"
+        internal = candidate / "_internal"
+        if exe.is_file() and internal.is_dir():
+            return candidate
+    raise ValueError("更新压缩包结构不完整（缺少 HarnessWK.exe 或 _internal 目录）。")
+
+
+def _apply_script_source() -> str:
+    return r"""param([Parameter(Mandatory=$true)][string]$PlanPath)
+$ErrorActionPreference = 'Stop'
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+$plan = [System.IO.File]::ReadAllText($PlanPath, $utf8) | ConvertFrom-Json
+
+$oldPid = [int]$plan.old_pid
+$installDir = [string]$plan.install_dir
+$payloadDir = [string]$plan.payload_dir
+$tempRoot = [string]$plan.temp_root
+$logFile = [string]$plan.log_file
+$backupDir = Join-Path $tempRoot 'backup'
+
+function Write-Log([string]$msg) {
+    try {
+        $dir = Split-Path -Parent $logFile
+        if ($dir -and -not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+        $line = "[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg
+        Add-Content -Path $logFile -Value $line -Encoding UTF8
+    } catch {}
+}
+
+function Wait-Exit([int]$targetPid, [int]$maxMs) {
+    $elapsed = 0
+    while ($elapsed -lt $maxMs) {
+        if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { return $true }
+        Start-Sleep -Milliseconds 250
+        $elapsed += 250
+    }
+    return $false
+}
+
+function Move-WithRetry([string]$src, [string]$dst) {
+    for ($i = 0; $i -lt 16; $i++) {
+        try {
+            Move-Item -LiteralPath $src -Destination $dst -Force
+            return
+        } catch {
+            if ($i -eq 15) { throw }
+            Start-Sleep -Milliseconds 350
+        }
+    }
+}
+
+Write-Log "Starting update swap for PID=$oldPid dir=$installDir"
+if (-not (Wait-Exit $oldPid 30000)) {
+    Write-Log "Timed out waiting for main process $oldPid to exit."
+    exit 1
+}
+
+# Wait briefly for any helper child processes (e.g. --unity-relay) launched from the same directory
+$normInstall = $installDir.TrimEnd('\').ToLowerInvariant()
+for ($w = 0; $w -lt 20; $w++) {
+    $others = Get-Process -Name 'HarnessWK' -ErrorAction SilentlyContinue | Where-Object {
+        try { $_.Path -and $_.Path.ToLowerInvariant().StartsWith($normInstall + '\') } catch { $false }
+    }
+    if (-not $others) { break }
+    Start-Sleep -Milliseconds 300
+}
+Start-Sleep -Milliseconds 400
+
+$movedOld = New-Object System.Collections.Generic.List[string]
+$movedNew = New-Object System.Collections.Generic.List[string]
+try {
+    New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+    foreach ($entry in (Get-ChildItem -LiteralPath $installDir -Force)) {
+        if ($entry.Name -ieq '.harnesswk') { continue }
+        $dst = Join-Path $backupDir $entry.Name
+        Move-WithRetry $entry.FullName $dst
+        $movedOld.Add($entry.Name) | Out-Null
+    }
+    foreach ($entry in (Get-ChildItem -LiteralPath $payloadDir -Force)) {
+        if ($entry.Name -ieq '.harnesswk') { continue }
+        $dst = Join-Path $installDir $entry.Name
+        Move-WithRetry $entry.FullName $dst
+        $movedNew.Add($entry.Name) | Out-Null
+    }
+    Write-Log "Update applied successfully. Launching new HarnessWK.exe"
+    $newExe = Join-Path $installDir 'HarnessWK.exe'
+    Start-Process -FilePath $newExe -WorkingDirectory $installDir
+    try { Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+    exit 0
+} catch {
+    Write-Log ("Update failed: " + $_.Exception.Message + " - rolling back.")
+    foreach ($name in $movedNew) {
+        try { Remove-Item -LiteralPath (Join-Path $installDir $name) -Recurse -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    foreach ($name in $movedOld) {
+        try {
+            $src = Join-Path $backupDir $name
+            $dst = Join-Path $installDir $name
+            if (Test-Path -LiteralPath $src) { Move-WithRetry $src $dst }
+        } catch {}
+    }
+    Write-Log "Rollback complete. Restarting previous HarnessWK.exe"
+    $oldExe = Join-Path $installDir 'HarnessWK.exe'
+    if (Test-Path -LiteralPath $oldExe) {
+        try { Start-Process -FilePath $oldExe -WorkingDirectory $installDir } catch {}
+    }
+    exit 1
+}
+"""
+
+
+class DesktopUpdater:
+    def __init__(
+        self,
+        *,
+        storage_root: Path,
+        current_version: str = __version__,
+        repo: str = GITHUB_REPO,
+        fetch_release_fn: Callable[[], Any] | None = None,
+        download_file_fn: Callable[..., Any] | None = None,
+    ) -> None:
+        self.storage_root = storage_root
+        self.current_version = current_version
+        self.repo = repo
+        self._fetch_release_fn = fetch_release_fn
+        self._download_file_fn = download_file_fn
+        self._latest_info: dict[str, Any] | None = None
+        self._task: asyncio.Task[None] | None = None
+        self._temp_root: Path | None = None
+        self._payload_dir: Path | None = None
+        self._state: dict[str, Any] = {
+            "state": "idle",
+            "version": "",
+            "downloaded_bytes": 0,
+            "total_bytes": 0,
+            "percent": 0,
+            "message": "",
+        }
+
+    def status(self) -> dict[str, Any]:
+        return dict(self._state)
+
+    async def _fetch_latest_via_web_fallback(self, client: httpx.AsyncClient) -> dict[str, Any]:
+        latest_url = f"https://github.com/{self.repo}/releases/latest"
+        response = await client.get(
+            latest_url,
+            headers={"Accept": "application/json", "User-Agent": f"HarnessWK/{self.current_version}"},
+        )
+        if response.status_code == 404:
+            return {}
+        response.raise_for_status()
+        tag = ""
+        try:
+            payload = response.json()
+            if isinstance(payload, dict):
+                tag = str(payload.get("tag_name") or "").strip()
+        except ValueError:
+            pass
+        if not tag:
+            final_path = urlsplit(str(response.url)).path.rstrip("/")
+            if "/releases/tag/" in final_path:
+                tag = final_path.rsplit("/releases/tag/", 1)[-1].strip()
+        if not tag:
+            return {}
+
+        assets: list[dict[str, Any]] = []
+        assets_url = f"https://github.com/{self.repo}/releases/expanded_assets/{tag}"
+        assets_resp = await client.get(assets_url, headers={"User-Agent": f"HarnessWK/{self.current_version}"})
+        if assets_resp.status_code == 200:
+            hrefs = re.findall(r'href="([^"]*/releases/download/[^"]*\.zip)"', assets_resp.text)
+            seen: set[str] = set()
+            for href in hrefs:
+                full = href if href.startswith("https://") else f"https://github.com{href}"
+                if full in seen:
+                    continue
+                seen.add(full)
+                assets.append({
+                    "name": full.rsplit("/", 1)[-1],
+                    "size": 0,
+                    "browser_download_url": full,
+                })
+        return {
+            "tag_name": tag,
+            "html_url": f"https://github.com/{self.repo}/releases/tag/{tag}",
+            "published_at": "",
+            "body": "",
+            "assets": assets,
+        }
+
+    async def _fetch_latest_release_json(self) -> dict[str, Any]:
+        if self._fetch_release_fn is not None:
+            result = self._fetch_release_fn()
+            return await result if asyncio.iscoroutine(result) else result
+        url = f"https://api.github.com/repos/{self.repo}/releases/latest"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": f"HarnessWK/{self.current_version}",
+        }
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True, trust_env=True) as client:
+            response = await client.get(url, headers=headers)
+            if response.status_code == 404:
+                return {}
+            if response.status_code in {403, 429}:
+                return await self._fetch_latest_via_web_fallback(client)
+            response.raise_for_status()
+            data = response.json()
+            if not isinstance(data, dict):
+                raise ValueError("GitHub 返回了无法识别的版本信息。")
+            return data
+
+    async def check(self) -> dict[str, Any]:
+        data = await self._fetch_latest_release_json()
+        can_update, reason = can_self_update()
+        releases_url = f"https://github.com/{self.repo}/releases"
+        if not data:
+            info = {
+                "current_version": self.current_version,
+                "latest_version": self.current_version,
+                "tag": "",
+                "has_update": False,
+                "can_self_update": can_update,
+                "self_update_reason": reason,
+                "release_url": releases_url,
+                "published_at": "",
+                "notes": "",
+                "asset_name": "",
+                "asset_size": 0,
+                "download_url": "",
+                "no_releases": True,
+            }
+            self._latest_info = info
+            return info
+
+        tag = str(data.get("tag_name") or "").strip()
+        latest_version = tag.lstrip("vV") or self.current_version
+        asset = select_windows_asset(data.get("assets") or [])
+        download_url = str(asset["browser_download_url"]).strip() if asset else ""
+        if download_url:
+            download_url = validate_download_url(download_url)
+        has_update = is_newer_version(latest_version, self.current_version)
+        if has_update and not download_url:
+            can_update = False
+            reason = "该版本未附带 Windows 压缩包，请前往 Releases 页面查看。"
+
+        info = {
+            "current_version": self.current_version,
+            "latest_version": latest_version,
+            "tag": tag,
+            "has_update": has_update,
+            "can_self_update": can_update,
+            "self_update_reason": reason,
+            "release_url": str(data.get("html_url") or releases_url),
+            "published_at": str(data.get("published_at") or ""),
+            "notes": str(data.get("body") or "").strip()[:3000],
+            "asset_name": str(asset.get("name") or "") if asset else "",
+            "asset_size": int(asset.get("size") or 0) if asset else 0,
+            "download_url": download_url,
+            "no_releases": False,
+        }
+        self._latest_info = info
+        return info
+
+    async def start_download(self, *, active_runs: int = 0) -> dict[str, Any]:
+        if active_runs > 0:
+            raise ValueError("当前有会话任务正在运行，请等待任务结束后再下载更新。")
+        if self._task and not self._task.done():
+            return self.status()
+        can_update, reason = can_self_update()
+        if not can_update:
+            raise ValueError(reason)
+        install_dir = Path(sys.executable).resolve().parent
+        _check_install_dir_writable(install_dir)
+
+        info = self._latest_info or await self.check()
+        if not info.get("has_update"):
+            raise ValueError("当前已是最新版本。")
+        download_url = validate_download_url(str(info.get("download_url") or ""))
+        version = str(info.get("latest_version") or "")
+        total = int(info.get("asset_size") or 0)
+
+        self._state = {
+            "state": "downloading",
+            "version": version,
+            "downloaded_bytes": 0,
+            "total_bytes": total,
+            "percent": 0,
+            "message": f"正在下载 v{version}…",
+        }
+        self._task = asyncio.create_task(self._download_and_stage(download_url, version, total))
+        return self.status()
+
+    async def _download_and_stage(self, download_url: str, version: str, expected_total: int) -> None:
+        temp_root = Path(tempfile.mkdtemp(prefix=f"harnesswk-update-{version}-"))
+        zip_path = temp_root / "release.zip"
+        try:
+            def on_progress(downloaded: int, total: int) -> None:
+                effective_total = total or expected_total
+                pct = min(99, int(downloaded * 100 / effective_total)) if effective_total > 0 else 0
+                self._state = {
+                    "state": "downloading",
+                    "version": version,
+                    "downloaded_bytes": downloaded,
+                    "total_bytes": effective_total,
+                    "percent": pct,
+                    "message": f"正在下载 v{version}…",
+                }
+
+            if self._download_file_fn is not None:
+                result = self._download_file_fn(download_url, zip_path, on_progress)
+                if asyncio.iscoroutine(result):
+                    await result
+            else:
+                headers = {"User-Agent": f"HarnessWK/{self.current_version}"}
+                async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(connect=20.0, read=60.0, write=20.0, pool=20.0),
+                    follow_redirects=True,
+                    trust_env=True,
+                ) as client:
+                    async with client.stream("GET", download_url, headers=headers) as response:
+                        validate_download_url(str(response.url))
+                        response.raise_for_status()
+                        total = int(response.headers.get("content-length") or expected_total or 0)
+                        downloaded = 0
+                        with zip_path.open("wb") as stream:
+                            async for chunk in response.aiter_bytes(chunk_size=131072):
+                                stream.write(chunk)
+                                downloaded += len(chunk)
+                                on_progress(downloaded, total)
+
+            self._state = {
+                "state": "extracting",
+                "version": version,
+                "downloaded_bytes": zip_path.stat().st_size,
+                "total_bytes": zip_path.stat().st_size,
+                "percent": 99,
+                "message": "正在解压并校验更新包…",
+            }
+            payload_dir = await asyncio.to_thread(safe_extract_zip, zip_path, temp_root / "extracted")
+            self._temp_root = temp_root
+            self._payload_dir = payload_dir
+            self._state = {
+                "state": "ready_to_restart",
+                "version": version,
+                "downloaded_bytes": zip_path.stat().st_size,
+                "total_bytes": zip_path.stat().st_size,
+                "percent": 100,
+                "message": f"v{version} 已准备就绪，点击「立即重启并更新」即可完成升级。",
+            }
+        except Exception as exc:
+            self._state = {
+                "state": "error",
+                "version": version,
+                "downloaded_bytes": 0,
+                "total_bytes": expected_total,
+                "percent": 0,
+                "message": f"更新失败：{exc}",
+            }
+
+    def apply_and_schedule_exit(
+        self,
+        *,
+        active_runs: int = 0,
+        exit_fn: Callable[[], None] | None = None,
+    ) -> dict[str, Any]:
+        if active_runs > 0:
+            raise ValueError("当前有会话任务正在运行，请等待任务结束后再重启更新。")
+        can_update, reason = can_self_update()
+        if not can_update:
+            raise ValueError(reason)
+        if self._state.get("state") != "ready_to_restart" or self._payload_dir is None or self._temp_root is None:
+            raise ValueError("更新包尚未准备就绪，请先下载更新。")
+        if not (self._payload_dir / "HarnessWK.exe").is_file():
+            raise ValueError("临时更新包已失效，请重新下载。")
+
+        install_dir = Path(sys.executable).resolve().parent
+        _check_install_dir_writable(install_dir)
+
+        plan_path = self._temp_root / "update_plan.json"
+        script_path = self._temp_root / "apply_update.ps1"
+        plan = {
+            "old_pid": os.getpid(),
+            "install_dir": str(install_dir),
+            "payload_dir": str(self._payload_dir),
+            "temp_root": str(self._temp_root),
+            "log_file": str(self.storage_root / "update.log"),
+        }
+        plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")
+        script_path.write_text(_apply_script_source(), encoding="utf-8-sig")
+
+        flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        )
+        subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+                str(script_path),
+                "-PlanPath",
+                str(plan_path),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            close_fds=True,
+            creationflags=flags,
+        )
+        self._state = {
+            **self._state,
+            "state": "applying",
+            "message": f"正在重启并安装 v{self._state.get('version', '')}…",
+        }
+        if exit_fn is not None:
+            exit_fn()
+        else:
+            threading.Timer(0.35, lambda: os._exit(0)).start()
+        return self.status()

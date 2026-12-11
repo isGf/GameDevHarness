@@ -40,7 +40,7 @@
     <ul id="sessionList"></ul>
     <p class="rail-note" id="sessionError" role="status"></p>
     <div class="rail-foot">
-      <button class="button quiet" id="settingsBtn"><svg class="inline-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>设置</button>
+      <button class="button quiet" id="settingsBtn"><svg class="inline-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>设置<span class="update-dot" id="settingsUpdateDot" hidden aria-hidden="true"></span></button>
       <span class="connection" id="connection">连接中</span>
     </div>
     <div class="pane-resizer rail-resizer" id="railResizer" role="separator" aria-orientation="vertical" aria-label="调整左侧栏宽度" title="拖动调整左侧栏宽度，双击重置" tabindex="0"></div>
@@ -540,7 +540,7 @@
         <button type="button" class="button quiet settings-tab" role="tab" id="mcpTab" aria-selected="false" aria-controls="mcpPanel" tabindex="-1">MCP 连接</button>
         <button type="button" class="button quiet settings-tab" role="tab" id="storageTab" aria-selected="false" aria-controls="storagePanel" tabindex="-1">本地数据</button>
         <button type="button" class="button quiet settings-tab" role="tab" id="appearanceTab" aria-selected="false" aria-controls="appearancePanel" tabindex="-1">外观</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="aboutTab" aria-selected="false" aria-controls="aboutPanel" tabindex="-1">关于</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="aboutTab" aria-selected="false" aria-controls="aboutPanel" tabindex="-1">关于<span class="update-dot" id="aboutUpdateDot" hidden aria-hidden="true"></span></button>
       </div>
       <section class="settings-panel" id="modelsPanel" role="tabpanel" aria-labelledby="modelsTab">
         <h3>模型配置</h3>
@@ -762,6 +762,28 @@
               <span class="about-version-pill" id="aboutVersion">v0.1.0</span>
             </div>
             <p class="about-tagline">透明、可控的本地 AI Agent 桌面工作台</p>
+          </div>
+        </div>
+        <div class="about-update-card" id="aboutUpdateCard">
+          <div class="about-update-head">
+            <div class="about-update-title">
+              <strong>软件更新</strong>
+              <span class="about-update-badge" id="aboutUpdateBadge" hidden></span>
+            </div>
+            <button class="button sm" type="button" id="checkUpdateBtn">检查更新</button>
+          </div>
+          <p class="about-update-msg" id="aboutUpdateMessage">点击「检查更新」从 GitHub Releases 检查最新版本。</p>
+          <div class="about-update-progress" id="aboutUpdateProgress" hidden>
+            <div class="about-update-track"><div class="about-update-bar" id="aboutUpdateBar"></div></div>
+            <span class="about-update-pct" id="aboutUpdatePct">0%</span>
+          </div>
+          <details class="about-update-notes" id="aboutUpdateNotesWrap" hidden>
+            <summary>查看更新说明</summary>
+            <pre id="aboutUpdateNotes"></pre>
+          </details>
+          <div class="about-update-actions" id="aboutUpdateActions" hidden>
+            <button class="button primary sm" type="button" id="installUpdateBtn" hidden>下载并更新</button>
+            <button class="button sm" type="button" id="openReleaseBtn">打开 Releases 页面</button>
           </div>
         </div>
         <dl class="about-facts">
