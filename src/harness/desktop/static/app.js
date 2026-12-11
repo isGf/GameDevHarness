@@ -2712,8 +2712,42 @@ agentMenu.addEventListener("beforetoggle", event => {
   agentMenu.style.top = (rect.bottom + 5) + "px";
   agentMenu.style.width = Math.max(rect.width, 210) + "px";
 });
+let selectedAgentPreset = "";
+let autoSuggestedAgentName = "";
+function suggestUnityAgentName() {
+  const existing = new Set((modelState?.agents || []).map(item => String(item.name || "").toLowerCase()));
+  if (!existing.has("unityagent")) return "UnityAgent";
+  for (let i = 2; i < 100; i += 1) {
+    const candidate = "UnityAgent" + i;
+    if (!existing.has(candidate.toLowerCase())) return candidate;
+  }
+  return "UnityAgent";
+}
+function setAgentPreset(preset) {
+  selectedAgentPreset = preset === "unity" ? "unity" : "";
+  const nameInput = byId("agentName");
+  const presetHint = byId("agentPresetHint");
+  for (const card of byId("agentPresetGroup").querySelectorAll("[data-agent-preset]")) {
+    card.setAttribute("aria-checked", String(card.dataset.agentPreset === selectedAgentPreset));
+  }
+  presetHint.hidden = selectedAgentPreset !== "unity";
+  if (selectedAgentPreset === "unity") {
+    if (!nameInput.value.trim() || nameInput.value === autoSuggestedAgentName) {
+      autoSuggestedAgentName = suggestUnityAgentName();
+      nameInput.value = autoSuggestedAgentName;
+    }
+  } else if (autoSuggestedAgentName && nameInput.value === autoSuggestedAgentName) {
+    nameInput.value = "";
+    autoSuggestedAgentName = "";
+  }
+}
+for (const card of byId("agentPresetGroup").querySelectorAll("[data-agent-preset]")) {
+  card.onclick = () => setAgentPreset(card.dataset.agentPreset);
+}
 createAgentBtn.onclick = () => {
+  autoSuggestedAgentName = "";
   byId("agentName").value = "";
+  setAgentPreset("");
   byId("agentParent").value = modelState.agent_parent;
   showLocalDialog(localDialogs.create_agent);
 };
@@ -3114,7 +3148,12 @@ removeSkillForm.onsubmit = event => {
 };
 byId("createAgentForm").onsubmit = event => {
   event.preventDefault();
-  requestSession({ type: "create_agent", name: byId("agentName").value, parent: byId("agentParent").value });
+  requestSession({
+    type: "create_agent",
+    name: byId("agentName").value,
+    parent: byId("agentParent").value,
+    preset: selectedAgentPreset,
+  });
 };
 byId("workspaceForm").onsubmit = event => {
   event.preventDefault();

@@ -41,13 +41,14 @@
 
 完整接入步骤（目前支持 Windows），每一步按界面原名操作：
 
-1. **新建并切换到自建 Agent**：在左侧顶部点 **「+ 新建」**，建一个自建 Agent（如 `UnityAgent`）并选好存放目录，创建后切换到这个 Agent。默认 `Ha..wk Agent` 无法调用 Unity MCP 工具。
+1. **新建并切换到 Unity Agent（推荐用内置模板）**：在左侧顶部点 **「+ 新建」**，模板选择 **「Unity 开发助手」**，确认名称和存放目录后点 **「创建」**。
+   - 选择「Unity 开发助手」模板后，系统会自动安装内置 `unity-development` 技能，并在左下角「设置 → MCP 连接」注册 `Unity Editor（本机）` 且为该 Agent 预授权全部 20 个 Unity MCP 工具（所有写入操作仍需预览审批）。
+   - 如果想只开放部分工具，可点当前 Agent 右侧齿轮图标 → **「MCP」** 手动取消不需要的工具并点「保存工具权限」。
+   - 默认 `Ha..wk Agent` 无法调用 Unity MCP 工具。
 2. **选择 Unity 项目根目录**：在对话顶部点 **「选择工作目录」**，选择 Unity 项目根目录（即同时包含 `Assets`、`Packages`、`ProjectSettings` 的文件夹）并应用。识别成功后，右上角选项卡栏会出现 **「Unity」**（依次为 `文件改动 / 运行记录 / 对话详情 / Unity`）。
-3. **安装 Unity MCP**：点击右上角 **「Unity」** 选项卡打开「Unity 工具」面板，点 **「安装 Unity MCP」**。
-   - **这一步会自动完成三件事**：① 自动替你执行左下角「设置 → MCP 连接」里的「添加 Unity MCP」（注册 `Unity Editor（本机）` 连接）；② 自动给当前自建 Agent 勾选授权全部 20 个 Unity MCP 工具；③ 把 C# 编辑器插件装到项目的 `Assets/HarnessWK/Editor/` 目录。所以走这一步时无需再去左下角「设置 → MCP 连接」手动添加。
-   - **如果只想手动开放部分工具（例如只给只读权限）**：先到左下角 **「设置 → MCP 连接」** 点 **「添加 Unity MCP」**，再点当前 Agent 右侧的齿轮图标打开 **「Agent 配置 → MCP」** 手动勾选并保存，最后在右上角 **「Unity」** 选项卡里安装项目插件。
+3. **安装 Unity MCP 插件到项目**：点击右上角 **「Unity」** 选项卡打开「Unity 工具」面板，点 **「安装 Unity MCP」**，将 C# 编辑器插件装到项目的 `Assets/HarnessWK/Editor/` 目录。
+   - 如果前面创建的是「空白 Agent」，点「安装 Unity MCP」同样会自动替你注册本机 Unity Editor 连接并授权全部 20 个工具，无需再去左下角「设置 → MCP 连接」手动添加（若想手动逐个挑选，也可先到左下角「设置 → MCP 连接」点「添加 Unity MCP」，再到 Agent 齿轮图标 →「MCP」勾选）。
 4. **切回 Unity 编译并检测连接**：用 Unity Editor 打开同一个项目，等脚本编译完成且 Console 无编译报错；回到 HarnessWK，在右上角 **「Unity」** 选项卡中点 **「检测连接」**，看到顶部状态变为 **「Unity 已连接」** 即可开始使用。
-5. **安装 Unity 技能（推荐）**：点当前 Agent 下拉框右侧的齿轮图标 → **「技能」**，找到内置的 `unity-development` 点 **「安装」**（提供查编译、查层级、先预览后审批改场景的工作规范）。
 
 **右上角「Unity」选项卡（Unity 工具面板）内置能力**：
 - 顶部状态条实时显示连接、编译/播放状态和错误数；面板内支持一键「检测连接」「刷新资产（`AssetDatabase.Refresh()`）」「安装/更新 Unity MCP」。

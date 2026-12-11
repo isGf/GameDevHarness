@@ -309,6 +309,20 @@
   <dialog id="createAgentDialog" class="local-dialog" aria-labelledby="createAgentTitle">
     <header class="settings-head"><h2 id="createAgentTitle">新建 Agent</h2><button type="button" class="button quiet" data-close-local>关闭</button></header>
     <form id="createAgentForm">
+      <div class="settings-row">
+        <span>模板</span>
+        <div class="agent-preset-group" id="agentPresetGroup" role="radiogroup" aria-label="Agent 模板">
+          <button type="button" class="agent-preset-card" data-agent-preset="" role="radio" aria-checked="true">
+            <strong>空白 Agent</strong>
+            <span>自定义提示词、技能与 MCP</span>
+          </button>
+          <button type="button" class="agent-preset-card" data-agent-preset="unity" role="radio" aria-checked="false">
+            <strong>Unity 开发助手</strong>
+            <span>预装 unity-development 与 Unity MCP</span>
+          </button>
+        </div>
+        <span id="agentPresetHint" class="settings-hint" hidden>创建后自动安装 unity-development 技能，并预注册且授权本机 Unity Editor（20 个工具，写入操作仍需预览审批）。</span>
+      </div>
       <label class="settings-row">名称<input id="agentName" required maxlength="60" autofocus></label>
       <div class="settings-row">
         <label for="agentParent">存放位置</label>

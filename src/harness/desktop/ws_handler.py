@@ -57,6 +57,7 @@ from harness.desktop.memory import (
 )
 from harness.desktop.runtime import (
     BUILTIN_SKILLS,
+    BUILTIN_UNITY_SKILL,
     MARKDOWN,
     DesktopContext,
     DesktopRun,
@@ -792,12 +793,30 @@ class DesktopWebSocketSession:
 
     # -- Agent handlers --
 
+    def _apply_unity_agent_preset(self, agent: Agent) -> None:
+        pool_skills = list_skills(self.ctx.skill_pool)
+        skill_source = pool_skills.get(BUILTIN_UNITY_SKILL.name)
+        if skill_source is None and BUILTIN_UNITY_SKILL.is_dir():
+            skill_source = BUILTIN_UNITY_SKILL
+        if skill_source is not None:
+            agent.import_skill(skill_source)
+        if os.name == "nt":
+            connection = self.ctx.add_unity_connection(load_mcp_config(self.ctx.mcp_path))
+            agent.mcp_tools[connection.id] = [tool.name for tool in connection.tools]
+            agent.write_text("agent.json", agent.model_dump_json(indent=2))
+
     async def _handle_create_or_select_agent(self, msg_type: str, msg: dict[str, Any]) -> None:
         if msg_type == "create_agent":
             name = msg.get("name")
             if not isinstance(name, str):
                 raise ValueError("请输入 Agent 名称。")
+            preset = str(msg.get("preset", "") or "").strip().lower()
+            if preset not in {"", "unity"}:
+                raise ValueError("不支持的 Agent 模板。")
             next_agent = self.ctx.library.create(name.strip(), self.ctx.checked_directory(msg.get("parent")))
+            if preset == "unity":
+                self._apply_unity_agent_preset(next_agent)
+                next_agent = self.ctx.library.load(next_agent.id)
         else:
             agent_id = str(msg.get("id", ""))
             next_agent = self.ctx.library.load(agent_id) if agent_id else None

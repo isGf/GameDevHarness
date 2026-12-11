@@ -2468,6 +2468,39 @@ def test_desktop_default_model_is_empty_when_unconfigured(tmp_path: Path, monkey
             assert "未配置模型" in err["error"]
 
 
+def test_create_agent_unity_preset_installs_skill_and_mcp(tmp_path: Path) -> None:
+    import os
+    from fastapi.testclient import TestClient
+
+    from harness.desktop import server
+    from harness.desktop.unity_mcp import UNITY_MCP_ID
+    from harness.mcp import unity_relay
+
+    app = server.create_app(default_workspace=tmp_path, default_model="mock-model")
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            initial = ws.receive_json()
+            assert initial["type"] == "session_info"
+            ws.send_json({
+                "type": "create_agent",
+                "name": "UnityAgent",
+                "parent": str(tmp_path),
+                "preset": "unity",
+            })
+            created = ws.receive_json()
+            assert created["type"] == "session_info"
+            agent = created["agent"]
+            assert agent["name"] == "UnityAgent"
+            assert "unity-development" in agent["skills"]
+            if os.name == "nt":
+                from harness.mcp.config import load_mcp_config
+
+                assert sorted(agent["mcp_tools"].get(UNITY_MCP_ID, [])) == sorted(unity_relay.TOOLS.keys())
+                configs = load_mcp_config(tmp_path / ".harnesswk" / "mcp.json")
+                assert UNITY_MCP_ID in configs
+
+
+
 
 
 
