@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Environment & Secrets
+.env
+.venv/
+venv/
+
+# Runtime traces & scratch
+.harness/
+.harnesswk/
+traces/
+
+# Local backups & editor/agent helpers
+*.zip
+.agents/

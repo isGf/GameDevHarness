@@ -1,0 +1,543 @@
+"""Built-in Unity STDIO relay. The project root is supplied by HarnessWK."""
+
+from __future__ import annotations
+
+import errno
+import json
+import math
+import re
+import struct
+import sys
+import time
+from pathlib import Path
+from typing import BinaryIO
+
+MAX_FRAME = 64 * 1024
+NAME = "Unity Editor（本机）"
+STATUS_REQUEST = "harness_unity_status"
+LIVE_STATUS_REQUEST = "harness_unity_live_status"
+
+
+class EditorReplyError(ValueError):
+    """The editor responded with a command error."""
+
+
+def object_schema(properties, *, optional=()):
+    return {
+        "type": "object", "properties": properties, "required": [name for name in properties if name not in optional],
+        "additionalProperties": False,
+    }
+
+
+STRING = {"type": "string"}
+OFFSET = {"type": "integer", "minimum": 0}
+SCOPE = {"type": "string", "enum": ["scene", "prefab_asset"]}
+TARGET = {"scope": SCOPE, "path": STRING, "object_id": STRING}
+POSITION = object_schema(dict.fromkeys(("x", "y", "z"), {"type": "number"}))
+OBJECT_REF = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "asset_path": STRING,
+        "scene_object": STRING,
+        "component": STRING,
+        "clear": {"type": "boolean"},
+    },
+}
+PREVIEW_TOOLS = {
+    "unity_preview_add_component",
+    "unity_preview_set_field",
+    "unity_preview_move_object",
+    "unity_preview_transform",
+    "unity_preview_create_object",
+    "unity_preview_set_active",
+    "unity_preview_reparent",
+    "unity_preview_instantiate_prefab",
+    "unity_preview_remove_component",
+    "unity_preview_delete_object",
+}
+TOOLS = {
+    "unity_selection": (
+        "读取当前会话项目的 Unity 选中对象，返回层级路径和预览所需的 selection 标识。"
+        "层级路径中的 [数字] 是从 0 开始的同级序号。回复用户时报告对象和场景即可。",
+        object_schema({}),
+    ),
+    "unity_console": (
+        "读取插件运行期间记录的 Unity Console 和编译状态。首次读取可省略 offset，"
+        "后续将 next_cursor 作为 offset 获取新日志。修改 C# 前先记录游标，编译期间等待再查。",
+        object_schema({"offset": OFFSET}, optional=("offset",)),
+    ),
+    "unity_refresh": (
+        "在 Edit Mode 下主动触发 Unity AssetDatabase.Refresh()，让后台窗口中的 Unity 立即导入新修改的 C# 脚本或资产并返回最新编译状态。",
+        object_schema({}),
+    ),
+    "unity_audit_missing": (
+        "只读扫描已加载场景和/或 Assets 下 Prefab 中的 Missing Script（丢失脚本）与断链 ObjectReference（丢失引用）。"
+        "scope 可选 scene（默认）、prefabs 或 all；folder 可指定 Assets 子目录；max_results 限制返回条数（默认 50，最大 100）。",
+        object_schema(
+            {
+                "scope": {"type": "string", "enum": ["scene", "prefabs", "all"]},
+                "path": STRING,
+                "folder": STRING,
+                "max_results": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            optional=("scope", "path", "folder", "max_results"),
+        ),
+    ),
+    "unity_find_references": (
+        "只读反查指定 Assets 资源（脚本、Prefab、材质、贴图等）的 .meta GUID 在整个项目场景、Prefab、材质、控制器和 ScriptableObject 中的引用位置。"
+        "修改或删除重要资源前可先调用此工具确认影响范围。",
+        object_schema(
+            {
+                "asset_path": STRING,
+                "folder": STRING,
+                "max_results": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            optional=("folder", "max_results"),
+        ),
+    ),
+    "unity_capture_view": (
+        "截取当前 Unity Scene View 或 Game View 画面（JPEG，保存到项目 Temp/HarnessWK_Captures/）。"
+        "若当前模型已启用识图，截图会自动附加到下一轮对话供直接查看画面，同时返回相机位姿供配合 Transform/Bounds 核对。",
+        object_schema(
+            {
+                "view": {"type": "string", "enum": ["scene", "game"]},
+                "width": {"type": "integer", "minimum": 320, "maximum": 1280},
+                "height": {"type": "integer", "minimum": 240, "maximum": 720},
+            },
+            optional=("view", "width", "height"),
+        ),
+    ),
+    "unity_playmode": (
+        "查询、进入或退出 Unity Play Mode（action 可选 status / enter / exit）。"
+        "进入 Play Mode 会返回 cursor_before，等待运行片刻后调用 unity_console(offset=cursor_before) 即可检查运行时报错，验证完记得调用 exit 退出。",
+        object_schema({"action": {"type": "string", "enum": ["status", "enter", "exit"]}}),
+    ),
+    "unity_hierarchy": (
+        "查询已加载场景或 Prefab 资源的对象及 ID。scope=scene 且 path 为空时列出已保存的已加载场景；"
+        "指定场景或 Prefab 路径时，默认只返回根级对象（direct_children=true），每个对象附带 child_count。"
+        "传 parent_id 可只列该父对象的直接子物体；传 name_contains 可在整个层级中按名称或路径关键词搜索（不区分大小写）。"
+        "返回 total_count 与 next_offset（-1 表示读完）。",
+        object_schema(
+            {
+                "scope": SCOPE,
+                "path": STRING,
+                "parent_id": STRING,
+                "name_contains": STRING,
+                "direct_children": {"type": "boolean"},
+                "offset": OFFSET,
+            },
+            optional=("parent_id", "name_contains", "direct_children", "offset"),
+        ),
+    ),
+    "unity_inspector": (
+        "从层级返回的对象 ID 查询组件、完整局部与世界 Transform（位置/旋转/缩放）、激活状态、父级信息、"
+        "渲染包围盒（has_bounds/bounds_center/bounds_size）及来源 Prefab。传 component_index 查看该组件的"
+        "可见序列化字段，传 next_offset 翻页。",
+        object_schema({**TARGET, "component_index": OFFSET, "offset": OFFSET},
+                      optional=("component_index", "offset")),
+    ),
+    "unity_preview_set_field": (
+        "预览修改组件的可编辑标量、枚举或对象引用（ObjectReference）字段。用 Inspector 返回的字段 path 和组件索引。"
+        "标量与布尔传字符串 value，枚举传名称；对象引用传 object_ref（asset_path、scene_object+可选 component，或 clear=true 清空引用）。"
+        "场景实例只产生覆盖；编辑 Prefab 资源时必须先在 Unity 打开该 Prefab 的 Prefab Mode 并重新读取目标。预览后调用 unity_apply_edit 请求审批。",
+        object_schema(
+            {**TARGET, "component_index": OFFSET, "field": STRING, "value": STRING, "object_ref": OBJECT_REF},
+            optional=("value", "object_ref"),
+        ),
+    ),
+    "unity_preview_move_object": (
+        "预览修改对象的局部位置（相对于父级），之后调用 unity_apply_edit 请求审批。"
+        "编辑 Prefab 资源时先在 Prefab Mode 查询子对象。RectTransform 使用 Unity 编辑器手动操作。",
+        object_schema({**TARGET, "position": POSITION}),
+    ),
+    "unity_preview_transform": (
+        "预览同时或分别修改对象的局部位置（position）、局部欧拉角旋转（euler）和局部缩放（scale），至少传其中一项。"
+        "RectTransform 请在 Unity 手动操作。预览后调用 unity_apply_edit 请求审批。",
+        object_schema(
+            {**TARGET, "position": POSITION, "euler": POSITION, "scale": POSITION},
+            optional=("position", "euler", "scale"),
+        ),
+    ),
+    "unity_preview_create_object": (
+        "预览新建一个空 GameObject。object_id 为父对象 ID，场景根级可传空字符串。"
+        "填写局部位置。编辑 Prefab 资源时先在 Prefab Mode 查询父对象。"
+        "预览后调用 unity_apply_edit 请求审批。",
+        object_schema({**TARGET, "name": STRING, "position": POSITION}),
+    ),
+    "unity_preview_set_active": (
+        "预览切换对象的启用/禁用状态（GameObject.SetActive），预览后调用 unity_apply_edit 请求审批。",
+        object_schema({**TARGET, "active": {"type": "boolean"}}),
+    ),
+    "unity_preview_reparent": (
+        "预览更改对象的父级。parent_id 为目标父对象 ID，场景根级传空字符串；world_position_stays 默认为 true。"
+        "预览后调用 unity_apply_edit 请求审批。",
+        object_schema(
+            {**TARGET, "parent_id": STRING, "world_position_stays": {"type": "boolean"}},
+            optional=("world_position_stays",),
+        ),
+    ),
+    "unity_preview_instantiate_prefab": (
+        "预览将 Assets/...prefab 实例化到场景或 Prefab Mode 中。object_id 为目标父对象 ID（场景根级传空字符串），"
+        "可选 name、position（局部位置）、euler（局部旋转）。预览后调用 unity_apply_edit 请求审批。",
+        object_schema(
+            {**TARGET, "asset_path": STRING, "name": STRING, "position": POSITION, "euler": POSITION},
+            optional=("name", "position", "euler"),
+        ),
+    ),
+    "unity_preview_remove_component": (
+        "预览移除对象上指定 component_index 的组件（禁止移除 Transform/RectTransform；场景中的 Prefab 实例仅允许移除覆盖新增组件）。"
+        "预览后调用 unity_apply_edit 请求审批，支持一次 Undo 撤销。",
+        object_schema({**TARGET, "component_index": OFFSET}),
+    ),
+    "unity_preview_delete_object": (
+        "预览删除场景或 Prefab Mode 中的对象及其子物体（禁止删除 Prefab Mode 根物体及场景 Prefab 实例内部子物体）。"
+        "预览后调用 unity_apply_edit 请求审批，支持一次 Undo 撤销。",
+        object_schema({**TARGET}),
+    ),
+    "unity_preview_add_component": (
+        "预览给场景对象（普通物体或场景中的 Prefab 实例）添加已编译的 MonoBehaviour。"
+        "支持两种定位方式：1) 给当前选中物体挂载时，先调用 unity_selection 并传入 selection；"
+        "2) 无需用户手动选中时，直接传入从 unity_hierarchy 获得的 scope、path 和 object_id。"
+        "同时传入 Assets 下的脚本路径和引用绑定（没有绑定传空数组）。"
+        "预览成功后调用 unity_apply_edit，用户将在审批卡片上确认。",
+        object_schema(
+            {
+                "selection": STRING,
+                "scope": SCOPE,
+                "path": STRING,
+                "object_id": STRING,
+                "script": STRING,
+                "bindings": {
+                    "type": "array", "maxItems": 16,
+                    "items": {
+                        "type": "object", "additionalProperties": False,
+                        "required": ["field"],
+                        "properties": dict.fromkeys(("field", "scene_object", "component", "asset_path"), STRING),
+                    },
+                },
+            },
+            optional=("selection", "scope", "path", "object_id"),
+        ),
+    ),
+    "unity_apply_edit": (
+        "申请执行刚刚生成的 Unity 场景或 Prefab 改动。参数必须是工具返回的 preview_id。"
+        "如果用户拒绝，停止这项改动。如果连接中断或结果不明，先让用户确认编辑器状态。",
+        object_schema({"preview_id": STRING}),
+    ),
+}
+
+
+def read_exact(pipe: BinaryIO, size: int) -> bytes:
+    result = bytearray()
+    while len(result) < size:
+        chunk = pipe.read(size - len(result))
+        if not chunk:
+            raise EOFError
+        result.extend(chunk)
+    return bytes(result)
+
+
+def open_pipe(name: str) -> BinaryIO:
+    path = "\\\\.\\pipe\\" + name
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            return open(path, "r+b", buffering=0)
+        except OSError as exc:
+            # Windows CRT maps ERROR_PIPE_BUSY to EINVAL. Retry before sending any bytes.
+            if sys.platform != "win32" or exc.errno != errno.EINVAL or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.025)
+
+
+def exchange(project: Path, name: str, arguments: dict) -> dict:
+    if not (project / "ProjectSettings" / "ProjectVersion.txt").is_file():
+        raise ValueError("请在对话上方选择 Unity 项目根目录。")
+    try:
+        descriptor = (project / "Library" / "HarnessWK.UnityEditor.pipe")
+        with descriptor.open(encoding="utf-8") as stream:
+            pipe_name = stream.read(128).strip()
+    except OSError as exc:
+        raise ValueError("请打开这个 Unity 项目，安装 HarnessWK 编辑器插件并等待编译完成。") from exc
+    if not re.fullmatch(r"HarnessWK-Unity-[0-9a-f]{32}", pipe_name):
+        raise ValueError("Unity 编辑器连接信息无效，请重新打开这个 Unity 项目。")
+    payload = json.dumps({
+        **arguments, "project": str(project), "operation": name,
+    }, ensure_ascii=False).encode("utf-8")
+    if len(payload) > MAX_FRAME:
+        raise ValueError("Unity 请求过大。")
+    try:
+        with open_pipe(pipe_name) as pipe:
+            frame = struct.pack("<I", len(payload)) + payload
+            if pipe.write(frame) != len(frame):
+                raise OSError("Incomplete pipe write")
+            size, = struct.unpack("<I", read_exact(pipe, 4))
+            if not 0 < size <= MAX_FRAME:
+                raise ValueError("Unity 响应长度无效。")
+            body = read_exact(pipe, size)
+            pipe.write(b"\0")
+            result = json.loads(body)
+    except (OSError, EOFError, UnicodeError, json.JSONDecodeError) as exc:
+        if name == "unity_apply_edit":
+            raise ValueError("Unity 连接中断，改动结果可能不明确。请先检查 Inspector。") from exc
+        raise ValueError("无法连接对应的 Unity 编辑器，请确认项目已打开并等待编译完成。") from exc
+    if not isinstance(result, dict):
+        raise ValueError("无法识别 Unity 编辑器的响应。")
+    if result.get("error"):
+        raise EditorReplyError(result["error"])
+    return result
+
+
+REFERENCE_EXTENSIONS = frozenset({
+    ".unity", ".prefab", ".asset", ".mat", ".controller", ".overridecontroller", ".playable", ".anim",
+})
+GUID_META_RE = re.compile(r"^guid:\s*([0-9a-fA-F]{32})\s*$", re.MULTILINE)
+YAML_NAME_RE = re.compile(r"^\s*m_Name:\s*(.+?)\s*$")
+
+
+def _normalize_assets_relpath(raw: str, *, allow_root: bool = False) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("请提供 Assets/ 开头的资源路径。")
+    path = raw.strip().replace("\\", "/").rstrip("/")
+    if allow_root and path == "Assets":
+        return "Assets"
+    if not path.startswith("Assets/"):
+        raise ValueError("请提供 Assets/ 内的相对路径。")
+    parts = path.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError("资源路径不能包含 . 或 ..。")
+    return path
+
+
+def find_asset_references(
+    project: Path,
+    asset_path: str,
+    folder: str = "Assets",
+    max_results: int = 50,
+) -> dict:
+    root = project.resolve()
+    if not (root / "ProjectSettings" / "ProjectVersion.txt").is_file():
+        raise ValueError("请在对话上方选择 Unity 项目根目录。")
+    rel_asset = _normalize_assets_relpath(asset_path)
+    rel_folder = _normalize_assets_relpath(folder, allow_root=True)
+    target = (root / rel_asset).resolve()
+    meta_path = (root / f"{rel_asset}.meta").resolve()
+    if not target.is_relative_to(root / "Assets") or not meta_path.is_relative_to(root / "Assets"):
+        raise ValueError("资源路径必须位于项目 Assets 目录内。")
+    if not meta_path.is_file():
+        raise ValueError(f"找不到资源的 .meta 文件：{rel_asset}.meta")
+    meta_text = meta_path.read_text(encoding="utf-8", errors="ignore")[:4096]
+    match = GUID_META_RE.search(meta_text)
+    if not match:
+        raise ValueError(f"无法从 {rel_asset}.meta 解析 GUID。")
+    guid = match.group(1).lower()
+    needle = f"guid: {guid}"
+
+    scan_root = (root / rel_folder).resolve()
+    if not scan_root.is_relative_to(root / "Assets") or not scan_root.is_dir():
+        raise ValueError(f"找不到扫描目录：{rel_folder}")
+
+    limit = max(1, min(int(max_results or 50), 100))
+    references = []
+    scanned_files = 0
+    total_matches = 0
+    truncated = False
+
+    for candidate in sorted(scan_root.rglob("*")):
+        if not candidate.is_file() or candidate.is_symlink():
+            continue
+        if candidate.suffix.lower() not in REFERENCE_EXTENSIONS:
+            continue
+        try:
+            rel = candidate.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if rel == rel_asset or rel.startswith("Assets/HarnessWK/"):
+            continue
+        scanned_files += 1
+        try:
+            if candidate.stat().st_size > 16 * 1024 * 1024:
+                continue
+            text = candidate.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        lowered = text.lower()
+        count = lowered.count(needle)
+        if not count:
+            continue
+        total_matches += 1
+        if len(references) >= limit:
+            truncated = True
+            continue
+        samples: list[str] = []
+        last_name = ""
+        for line in text.splitlines():
+            name_match = YAML_NAME_RE.match(line)
+            if name_match:
+                candidate_name = name_match.group(1).strip().strip("'\"")
+                if candidate_name:
+                    last_name = candidate_name
+            elif needle in line.lower() and last_name and last_name not in samples:
+                samples.append(last_name)
+                if len(samples) >= 5:
+                    break
+        references.append({
+            "path": rel,
+            "occurrences": count,
+            "sample_objects": samples,
+        })
+
+    return {
+        "asset_path": rel_asset,
+        "guid": guid,
+        "folder": rel_folder,
+        "scanned_files": scanned_files,
+        "reference_count": total_matches,
+        "truncated": truncated,
+        "references": references,
+    }
+
+
+def _validate_vec3(raw: object, label: str = "局部坐标") -> None:
+    if not isinstance(raw, dict) or raw.keys() != {"x", "y", "z"} or any(
+        type(value) not in (int, float) or abs(value) > 3.402823466e38 or not math.isfinite(value)
+        for value in raw.values()
+    ):
+        raise ValueError(f"请分别提供有限的 x、y、z {label}。")
+
+
+def respond(method: str, params: dict, project: Path | None) -> dict:
+    if method == "initialize":
+        return {
+            "protocolVersion": "2025-11-25", "capabilities": {"tools": {}},
+            "serverInfo": {"name": NAME, "version": "1.0.0"},
+        }
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return {"tools": [
+            {"name": name, "description": description, "inputSchema": schema}
+            for name, (description, schema) in TOOLS.items()
+        ]}
+    if method != "tools/call":
+        raise LookupError(method)
+    try:
+        name = params.get("name")
+        if name not in TOOLS and name != STATUS_REQUEST:
+            raise ValueError("未知的 Unity 工具。")
+        if project is None:
+            raise ValueError("请先在对话上方选择 Unity 项目根目录。")
+        if name == STATUS_REQUEST:
+            # Existing plugins reject this operation after validating the project and dispatching
+            # on the editor thread, so the status check works without reinstalling the plugin.
+            try:
+                exchange(project, STATUS_REQUEST, {})
+            except EditorReplyError as exc:
+                if str(exc) != "Unknown Unity operation.":
+                    raise
+            result = {"connected": True}
+        else:
+            try:
+                arguments = params.get("arguments", {})
+                if not isinstance(arguments, dict):
+                    raise ValueError("Unity 工具参数必须是对象。")
+                if name == "unity_find_references":
+                    result = find_asset_references(
+                        project,
+                        arguments.get("asset_path", ""),
+                        folder=arguments.get("folder") or "Assets",
+                        max_results=arguments.get("max_results") or 50,
+                    )
+                    return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
+                if name == "unity_hierarchy":
+                    arguments = dict(arguments)
+                    if (
+                        arguments.get("path")
+                        and not arguments.get("name_contains")
+                        and not arguments.get("parent_id")
+                        and "direct_children" not in arguments
+                    ):
+                        arguments["direct_children"] = True
+                elif name == "unity_preview_add_component":
+                    has_selection = isinstance(arguments.get("selection"), str) and bool(arguments["selection"].strip())
+                    has_target = all(
+                        isinstance(arguments.get(k), str) and bool(arguments[k].strip())
+                        for k in ("scope", "path", "object_id")
+                    )
+                    if not has_selection and not has_target:
+                        raise ValueError("请提供 selection（来自 unity_selection），或同时提供 scope、path 和 object_id（来自 unity_hierarchy）。")
+                elif name in {"unity_preview_move_object", "unity_preview_create_object"}:
+                    _validate_vec3(arguments.get("position"), "局部坐标")
+                elif name == "unity_preview_set_field":
+                    arguments = dict(arguments)
+                    has_value = "value" in arguments and arguments["value"] is not None
+                    has_ref = "object_ref" in arguments and arguments["object_ref"] is not None
+                    if not has_value and not has_ref:
+                        raise ValueError("请提供 value（标量/枚举）或 object_ref（对象/资产引用）。")
+                    if has_ref:
+                        if not isinstance(arguments["object_ref"], dict):
+                            raise ValueError("object_ref 必须是对象。")
+                        arguments["has_object_ref"] = True
+                elif name == "unity_preview_transform":
+                    arguments = dict(arguments)
+                    any_part = False
+                    for key, label in (("position", "局部位置"), ("euler", "局部旋转"), ("scale", "局部缩放")):
+                        if key in arguments and arguments[key] is not None:
+                            _validate_vec3(arguments[key], label)
+                            arguments[f"has_{key}"] = True
+                            any_part = True
+                    if not any_part:
+                        raise ValueError("请至少提供 position、euler 或 scale 之一。")
+                elif name == "unity_preview_instantiate_prefab":
+                    arguments = dict(arguments)
+                    for key, label in (("position", "局部位置"), ("euler", "局部旋转")):
+                        if key in arguments and arguments[key] is not None:
+                            _validate_vec3(arguments[key], label)
+                            arguments[f"has_{key}"] = True
+                elif name == "unity_preview_reparent":
+                    arguments = dict(arguments)
+                    if "world_position_stays" not in arguments:
+                        arguments["world_position_stays"] = True
+                elif name == "unity_preview_set_active":
+                    if type(arguments.get("active")) is not bool:
+                        raise ValueError("请提供布尔值 active。")
+                result = exchange(project, name, arguments)
+            except EditorReplyError as exc:
+                if str(exc) == "Unknown Unity operation.":
+                    raise ValueError("请在对话工作目录重新安装 Unity MCP，并等待 Unity 编译。") from exc
+                raise
+        if name == "unity_selection":
+            result = {
+                "project": result.get("project"),
+                "scene": result.get("scene"),
+                "hierarchy_path": result.get("target"),
+                "hierarchy_path_index_meaning": "方括号中的数字表示从 0 开始的同级序号。",
+                "selection": result.get("selection"),
+            }
+        return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
+    except (ValueError, TypeError) as exc:
+        return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
+
+
+def main() -> None:
+    project = Path(sys.argv[1]) if len(sys.argv) == 2 else None
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")
+    for line in sys.stdin:
+        request_id = None
+        try:
+            request = json.loads(line)
+            if "id" not in request:
+                continue
+            request_id = request["id"]
+            response = {"result": respond(request["method"], request.get("params") or {}, project)}
+        except LookupError:
+            response = {"error": {"code": -32601, "message": "Method not found"}}
+        except (TypeError, ValueError, AttributeError):
+            response = {"error": {"code": -32600, "message": "Invalid request"}}
+        print(json.dumps({"jsonrpc": "2.0", "id": request_id, **response}, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,554 @@
+from __future__ import annotations
+
+import base64
+import inspect
+import json
+import os
+import uuid
+from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
+from typing import Any, Literal
+
+from harness.core.types import Message, ModelResponse, ToolCall, ToolSchema, Usage
+
+StreamCallback = Callable[[str], Awaitable[None] | None]
+ReasoningEffort = Literal["low", "medium", "high"]
+
+
+async def _emit_delta(callback: StreamCallback | None, text: str) -> None:
+    if callback is None or not text:
+        return
+    result = callback(text)
+    if inspect.isawaitable(result):
+        await result
+
+
+def _safe_parse_json(raw: str) -> dict[str, Any]:
+    if not raw or not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"value": parsed}
+    except json.JSONDecodeError:
+        return {"_raw": raw, "_parse_error": "Invalid JSON arguments from model"}
+
+
+class ModelProvider(ABC):
+    """Abstract base class for unified LLM provider adapters."""
+
+    context_window: int | None = None
+
+    def __init__(self, model: str) -> None:
+        self.model = model
+
+    @abstractmethod
+    async def generate(
+        self,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        system_prompt: str = "",
+        stream_callback: StreamCallback | None = None,
+        thinking_callback: StreamCallback | None = None,
+    ) -> ModelResponse:
+        """Generate a response, optionally streaming text deltas via stream_callback."""
+
+
+class OpenAIProvider(ModelProvider):
+    """Adapter for OpenAI and OpenAI-compatible APIs (NewAPI, DeepSeek, Qwen, vLLM, Ollama)."""
+
+    def __init__(
+        self,
+        model: str,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
+    ) -> None:
+        super().__init__(model)
+        self.reasoning_effort = reasoning_effort
+        from openai import AsyncOpenAI
+
+        self.client = AsyncOpenAI(
+            api_key=api_key or os.getenv("OPENAI_API_KEY", ""),
+            base_url=provider_base_url("openai", base_url),
+        )
+
+    @staticmethod
+    def _to_openai_messages(messages: list[Message], system_prompt: str) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        if system_prompt:
+            result.append({"role": "system", "content": system_prompt})
+
+        for msg in messages:
+            if msg.role == "tool" and msg.tool_result is not None:
+                result.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": msg.tool_result.tool_call_id,
+                        "content": msg.tool_result.content,
+                    }
+                )
+            elif msg.role == "assistant" and msg.tool_calls:
+                entry: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": msg.content or None,
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.name,
+                                "arguments": json.dumps(tc.arguments, ensure_ascii=False),
+                            },
+                        }
+                        for tc in msg.tool_calls
+                    ],
+                }
+                result.append(entry)
+            elif msg.role == "user" and any(part.is_image for part in msg.attachments):
+                parts = [{"type": "text", "text": msg.content}] if msg.content else []
+                for part in msg.attachments:
+                    if part.is_image:
+                        parts.append({"type": "image_url", "image_url": {
+                            "url": f"data:{part.media_type};base64,{part.data}",
+                        }})
+                    else:
+                        parts.append({"type": "text", "text": part.model_text()})
+                result.append({"role": "user", "content": parts})
+            elif msg.role == "user" and msg.attachments:
+                content = "\n\n".join(filter(None, (msg.content, *(part.model_text() for part in msg.attachments))))
+                result.append({"role": "user", "content": content})
+            else:
+                result.append({"role": msg.role, "content": msg.content})
+        return result
+
+    @staticmethod
+    def _to_openai_tools(tools: list[ToolSchema] | None) -> list[dict[str, Any]] | None:
+        if not tools:
+            return None
+        return [
+            {
+                "type": "function",
+                "function": {
+                    "name": t.name,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                },
+            }
+            for t in tools
+        ]
+
+    async def generate(
+        self,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        system_prompt: str = "",
+        stream_callback: StreamCallback | None = None,
+        thinking_callback: StreamCallback | None = None,
+    ) -> ModelResponse:
+        from openai import APIStatusError
+
+        oai_messages = self._to_openai_messages(messages, system_prompt)
+        oai_tools = self._to_openai_tools(tools)
+
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": oai_messages,
+            "stream": True,
+        }
+        if oai_tools:
+            kwargs["tools"] = oai_tools
+        if self.reasoning_effort:
+            kwargs["extra_body"] = {"reasoning_effort": self.reasoning_effort}
+
+        text_parts: list[str] = []
+        tool_buffers: dict[int, dict[str, str]] = {}
+        usage = Usage()
+        stop_reason = ""
+
+        try:
+            stream = await self.client.chat.completions.create(
+                **kwargs, stream_options={"include_usage": True}
+            )
+        except APIStatusError as exc:
+            # Some compatible servers reject stream_options entirely.
+            if exc.status_code not in {400, 422} or not any(
+                field in str(exc).lower() for field in ("stream_options", "include_usage")
+            ):
+                raise
+            stream = await self.client.chat.completions.create(**kwargs)
+        async for chunk in stream:
+            if getattr(chunk, "usage", None):
+                stats = chunk.usage
+                details = getattr(stats, "prompt_tokens_details", None)
+                cached = getattr(details, "cached_tokens", None)
+                input_tokens = stats.prompt_tokens or 0
+                output_tokens = stats.completion_tokens or 0
+                usage = Usage(
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    total_tokens=stats.total_tokens or input_tokens + output_tokens,
+                    cached_input_tokens=cached if cached is not None else getattr(stats, "prompt_cache_hit_tokens", None),
+                    reported_calls=1,
+                )
+
+            if not chunk.choices:
+                continue
+
+            choice = chunk.choices[0]
+            if choice.finish_reason:
+                stop_reason = choice.finish_reason
+
+            delta = choice.delta
+            if not delta:
+                continue
+
+            reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+            if isinstance(reasoning, str) and reasoning:
+                await _emit_delta(thinking_callback, reasoning)
+
+            if delta.content:
+                text_parts.append(delta.content)
+                await _emit_delta(stream_callback, delta.content)
+
+            if delta.tool_calls:
+                for tc_delta in delta.tool_calls:
+                    idx = tc_delta.index
+                    buf = tool_buffers.setdefault(
+                        idx, {"id": "", "name": "", "arguments": ""}
+                    )
+                    if tc_delta.id:
+                        buf["id"] = tc_delta.id
+                    if tc_delta.function:
+                        if tc_delta.function.name:
+                            buf["name"] += tc_delta.function.name
+                        if tc_delta.function.arguments:
+                            buf["arguments"] += tc_delta.function.arguments
+
+        tool_calls = [
+            ToolCall(
+                id=buf["id"] or f"call_{uuid.uuid4().hex[:12]}",
+                name=buf["name"],
+                arguments=_safe_parse_json(buf["arguments"]),
+            )
+            for _, buf in sorted(tool_buffers.items())
+            if buf["name"]
+        ]
+
+        return ModelResponse(
+            content="".join(text_parts),
+            tool_calls=tool_calls,
+            usage=usage,
+            stop_reason=stop_reason,
+        )
+
+
+class AnthropicProvider(ModelProvider):
+    """Adapter for Anthropic Messages API."""
+
+    def __init__(
+        self,
+        model: str,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        max_tokens: int = 8192,
+    ) -> None:
+        super().__init__(model)
+        from anthropic import AsyncAnthropic
+
+        self.max_tokens = max_tokens
+        self.client = AsyncAnthropic(
+            api_key=api_key or os.getenv("ANTHROPIC_API_KEY", ""),
+            base_url=provider_base_url("anthropic", base_url),
+        )
+
+    @staticmethod
+    def _to_anthropic_messages(messages: list[Message]) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        for msg in messages:
+            if msg.role == "system":
+                continue
+            if msg.role == "tool" and msg.tool_result is not None:
+                block = {
+                    "type": "tool_result",
+                    "tool_use_id": msg.tool_result.tool_call_id,
+                    "content": msg.tool_result.content,
+                    "is_error": msg.tool_result.is_error,
+                }
+                previous = result[-1]["content"] if result and result[-1]["role"] == "user" else None
+                if isinstance(previous, list) and previous and previous[0]["type"] == "tool_result":
+                    previous.append(block)
+                else:
+                    result.append({"role": "user", "content": [block]})
+            elif msg.role == "assistant" and msg.tool_calls:
+                blocks: list[dict[str, Any]] = []
+                if msg.content:
+                    blocks.append({"type": "text", "text": msg.content})
+                for tc in msg.tool_calls:
+                    blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": tc.id,
+                            "name": tc.name,
+                            "input": tc.arguments,
+                        }
+                    )
+                result.append({"role": "assistant", "content": blocks})
+            elif msg.role == "user" and msg.attachments:
+                blocks = [{"type": "text", "text": msg.content}] if msg.content else []
+                for part in msg.attachments:
+                    if part.is_image:
+                        blocks.append({"type": "image", "source": {
+                            "type": "base64", "media_type": part.media_type, "data": part.data,
+                        }})
+                    else:
+                        blocks.append({"type": "text", "text": part.model_text()})
+                result.append({"role": "user", "content": blocks})
+            else:
+                result.append({"role": msg.role, "content": msg.content})
+        return result
+
+    @staticmethod
+    def _to_anthropic_tools(tools: list[ToolSchema] | None) -> list[dict[str, Any]] | None:
+        if not tools:
+            return None
+        return [
+            {
+                "name": t.name,
+                "description": t.description,
+                "input_schema": t.parameters,
+            }
+            for t in tools
+        ]
+
+    async def generate(
+        self,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        system_prompt: str = "",
+        stream_callback: StreamCallback | None = None,
+        thinking_callback: StreamCallback | None = None,
+    ) -> ModelResponse:
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "max_tokens": self.max_tokens,
+            "messages": self._to_anthropic_messages(messages),
+        }
+        if system_prompt:
+            kwargs["system"] = system_prompt
+        ant_tools = self._to_anthropic_tools(tools)
+        if ant_tools:
+            kwargs["tools"] = ant_tools
+
+        text_parts: list[str] = []
+        async with self.client.messages.stream(**kwargs) as stream:
+            async for event in stream:
+                if getattr(event, "type", "") == "content_block_delta":
+                    delta = getattr(event, "delta", None)
+                    delta_type = getattr(delta, "type", "")
+                    if delta_type == "text_delta" and getattr(delta, "text", ""):
+                        text_parts.append(delta.text)
+                        await _emit_delta(stream_callback, delta.text)
+                    elif delta_type == "thinking_delta" and getattr(delta, "thinking", ""):
+                        await _emit_delta(thinking_callback, delta.thinking)
+            final_msg = await stream.get_final_message()
+
+        tool_calls: list[ToolCall] = []
+        for block in final_msg.content:
+            if block.type == "tool_use":
+                tool_calls.append(
+                    ToolCall(
+                        id=block.id,
+                        name=block.name,
+                        arguments=block.input if isinstance(block.input, dict) else {},
+                    )
+                )
+
+        stats = final_msg.usage
+        cached = getattr(stats, "cache_read_input_tokens", None)
+        cache_written = getattr(stats, "cache_creation_input_tokens", None)
+        input_tokens = stats.input_tokens + (cached or 0) + (cache_written or 0)
+        usage = Usage(
+            input_tokens=input_tokens,
+            output_tokens=stats.output_tokens,
+            total_tokens=input_tokens + stats.output_tokens,
+            cached_input_tokens=cached if cached is not None or cache_written is None else 0,
+            reported_calls=1,
+        )
+        return ModelResponse(
+            content="".join(text_parts),
+            tool_calls=tool_calls,
+            usage=usage,
+            stop_reason=final_msg.stop_reason or "",
+        )
+
+
+class GeminiProvider(ModelProvider):
+    """Adapter for Google Gemini API via google-genai SDK."""
+
+    def __init__(
+        self, model: str, api_key: str | None = None, base_url: str | None = None
+    ) -> None:
+        super().__init__(model)
+        from google import genai
+
+        from google.genai import types
+
+        self.client = genai.Client(
+            api_key=api_key or os.getenv("GEMINI_API_KEY", ""),
+            http_options=types.HttpOptions(base_url=base_url) if base_url else None,
+        )
+
+    @staticmethod
+    def _to_gemini_contents(messages: list[Message]) -> list[Any]:
+        from google.genai import types
+
+        contents: list[types.Content] = []
+        for msg in messages:
+            if msg.role == "system":
+                continue
+            if msg.role == "tool" and msg.tool_result is not None:
+                part = types.Part.from_function_response(
+                    name=msg.tool_result.name,
+                    response={"result": msg.tool_result.content, "is_error": msg.tool_result.is_error},
+                )
+                if contents and contents[-1].role == "user":
+                    contents[-1].parts.append(part)
+                else:
+                    contents.append(types.Content(role="user", parts=[part]))
+            elif msg.role == "assistant":
+                parts: list[types.Part] = []
+                if msg.content:
+                    parts.append(types.Part.from_text(text=msg.content))
+                for tc in msg.tool_calls:
+                    parts.append(types.Part.from_function_call(name=tc.name, args=tc.arguments))
+                contents.append(types.Content(role="model", parts=parts))
+            else:
+                parts = [types.Part.from_text(text=msg.content)] if msg.content or not msg.attachments else []
+                for attachment in msg.attachments:
+                    if attachment.is_image:
+                        parts.append(types.Part.from_bytes(
+                            data=base64.b64decode(attachment.data), mime_type=attachment.media_type,
+                        ))
+                    else:
+                        parts.append(types.Part.from_text(text=attachment.model_text()))
+                contents.append(types.Content(role="user", parts=parts))
+        return contents
+
+    @staticmethod
+    def _to_gemini_tools(tools: list[ToolSchema] | None) -> list[Any] | None:
+        if not tools:
+            return None
+        from google.genai import types
+
+        declarations = [
+            types.FunctionDeclaration(
+                name=t.name,
+                description=t.description,
+                **({"parameters_json_schema": t.parameters}
+                   if t.name.startswith("mcp_") and "parameters_json_schema" in types.FunctionDeclaration.model_fields
+                   else {"parameters": t.parameters}),
+            )
+            for t in tools
+        ]
+        return [types.Tool(function_declarations=declarations)]
+
+    async def generate(
+        self,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        system_prompt: str = "",
+        stream_callback: StreamCallback | None = None,
+        thinking_callback: StreamCallback | None = None,
+    ) -> ModelResponse:
+        from google.genai import types
+
+        config = types.GenerateContentConfig(
+            system_instruction=system_prompt or None,
+            tools=self._to_gemini_tools(tools),
+        )
+        contents = self._to_gemini_contents(messages)
+
+        text_parts: list[str] = []
+        tool_calls: list[ToolCall] = []
+        usage = Usage()
+
+        stream = await self.client.aio.models.generate_content_stream(
+            model=self.model,
+            contents=contents,
+            config=config,
+        )
+        async for chunk in stream:
+            if chunk.text:
+                text_parts.append(chunk.text)
+                await _emit_delta(stream_callback, chunk.text)
+
+            if chunk.function_calls:
+                for fc in chunk.function_calls:
+                    tool_calls.append(
+                        ToolCall(
+                            id=f"call_{uuid.uuid4().hex[:12]}",
+                            name=fc.name,
+                            arguments=dict(fc.args) if fc.args else {},
+                        )
+                    )
+
+            if chunk.usage_metadata:
+                stats = chunk.usage_metadata
+                input_tokens = (stats.prompt_token_count or 0) + (getattr(stats, "tool_use_prompt_token_count", None) or 0)
+                output_tokens = (stats.candidates_token_count or 0) + (getattr(stats, "thoughts_token_count", None) or 0)
+                usage = Usage(
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    total_tokens=stats.total_token_count or input_tokens + output_tokens,
+                    cached_input_tokens=getattr(stats, "cached_content_token_count", None),
+                    reported_calls=1,
+                )
+
+        return ModelResponse(
+            content="".join(text_parts),
+            tool_calls=tool_calls,
+            usage=usage,
+            stop_reason="tool_use" if tool_calls else "stop",
+        )
+
+
+OPENAI_COMPATIBLE_PROVIDERS = ("openai", "openai-compatible", "newapi", "deepseek", "qwen")
+SUPPORTED_PROVIDERS = (*OPENAI_COMPATIBLE_PROVIDERS, "anthropic", "gemini")
+
+
+def provider_base_url(provider: str, configured: str | None = None) -> str | None:
+    if configured:
+        return configured
+    if provider in OPENAI_COMPATIBLE_PROVIDERS:
+        return os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+    if provider == "anthropic":
+        return os.getenv("ANTHROPIC_BASE_URL") or "https://api.anthropic.com"
+    if provider == "gemini":
+        vertex_mode = any(
+            os.getenv(name, "").lower() == "true"
+            for name in ("GOOGLE_GENAI_USE_ENTERPRISE", "GOOGLE_GENAI_USE_VERTEXAI")
+        )
+        if vertex_mode:
+            return os.getenv("GOOGLE_VERTEX_BASE_URL") or None
+        return os.getenv("GOOGLE_GEMINI_BASE_URL") or "https://generativelanguage.googleapis.com"
+    return None
+
+
+def create_provider(
+    provider_name: str,
+    model: str,
+    api_key: str | None = None,
+    base_url: str | None = None,
+    reasoning_effort: ReasoningEffort | None = None,
+) -> ModelProvider:
+    """Factory to instantiate a ModelProvider by name."""
+    name = provider_name.strip().lower()
+    if name in OPENAI_COMPATIBLE_PROVIDERS:
+        return OpenAIProvider(model=model, api_key=api_key, base_url=base_url, reasoning_effort=reasoning_effort)
+    if reasoning_effort:
+        raise ValueError("当前接口类型不支持通过此设置调整思考强度。")
+    if name == "anthropic":
+        return AnthropicProvider(model=model, api_key=api_key, base_url=base_url)
+    if name == "gemini":
+        return GeminiProvider(model=model, api_key=api_key, base_url=base_url)
+    raise ValueError(f"Unsupported provider: {provider_name}")

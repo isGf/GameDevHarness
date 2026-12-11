@@ -1,0 +1,698 @@
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import hmac
+import io
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+from urllib.parse import urlsplit, urlunsplit
+from uuid import uuid4
+
+from fastapi import Request
+from markdown_it import MarkdownIt
+from pydantic import BaseModel, TypeAdapter
+from pygments import highlight
+from pygments.formatters import HtmlFormatter
+from pygments.lexers import get_lexer_by_name
+from pygments.util import ClassNotFound
+
+from harness.cli import DEFAULT_SYSTEM_PROMPT
+from harness.core.context import ContextManager, estimate_tokens, message_cost
+from harness.core.loop import AgentLoop, ApprovalCallback
+from harness.core.provider import ReasoningEffort, create_provider, provider_base_url
+from harness.core.types import Attachment, Message
+from harness.desktop.agents import (
+    AGENT_MEMORY_FILE,
+    AGENT_MEMORY_SKILL,
+    MAX_ATTACHED_SKILLS,
+    SKILL_TEXT_LIMIT,
+    Agent,
+    AgentLibrary,
+)
+from harness.desktop.model_catalog import api_key_for
+from harness.desktop.model_checks import check_model
+from harness.desktop.sessions import DEFAULT_CONTEXT_BUDGET, ModelConnection, ModelProfile, Session, SessionStore
+from harness.desktop.unity_mcp import (
+    UNITY_MCP_ID,
+    audit_unity_missing,
+    check_unity_connection,
+    find_unity_references,
+    probe_unity_status,
+    refresh_unity_assets,
+    unity_connection,
+)
+from harness.desktop.unity_project import unity_project_context, unity_workspace_hint
+from harness.mcp.config import McpServerConfig, save_mcp_config
+from harness.observability.trace import TraceLogger
+from harness.safety.policy import SafetyPolicy
+from harness.tools.fs import FileVersion, register_fs_tools
+from harness.tools.registry import ToolRegistry
+from harness.tools.shell import register_shell_tools
+
+
+STATIC_DIR = Path(__file__).parent / "static"
+BUILTIN_SUPPORT_SKILL = Path(__file__).resolve().parent / "builtin_skills" / "harnesswk-support"
+BUILTIN_UNITY_SKILL = BUILTIN_SUPPORT_SKILL.with_name("unity-development")
+BUILTIN_SKILLS: tuple[Path, ...] = (BUILTIN_SUPPORT_SKILL, BUILTIN_UNITY_SKILL)
+
+
+def highlight_code(code: str, language: str, _attributes: str) -> str:
+    if not language or len(code) > 24_000:
+        return ""
+    try:
+        lexer = get_lexer_by_name(language, stripnl=False, ensurenl=False)
+    except ClassNotFound:
+        return ""
+    return highlight(code, lexer, HtmlFormatter(nowrap=True))
+
+
+MARKDOWN = MarkdownIt("commonmark", {"html": False, "highlight": highlight_code}).enable("table").disable("image")
+REASONING_EFFORT = TypeAdapter(ReasoningEffort | None)
+ATTACHMENT_COUNT = 4
+ATTACHMENT_BYTES = 4 * 1024 * 1024
+TEXT_ATTACHMENT_BYTES = 64 * 1024
+IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+
+
+def parse_attachments(raw: Any) -> list[Attachment]:
+    if not isinstance(raw, list) or len(raw) > ATTACHMENT_COUNT:
+        raise ValueError("每条消息最多添加 4 个附件。")
+    attachments = []
+    remaining = ATTACHMENT_BYTES
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ValueError("附件格式无效。")
+        part = Attachment.model_validate(item)
+        name = part.name.strip()
+        if not name or len(name) > 255 or any(ord(char) < 32 or char in "/\\" for char in name):
+            raise ValueError("附件名称无效。")
+        if part.is_image:
+            try:
+                from PIL import Image
+            except ModuleNotFoundError as exc:
+                if exc.name != "PIL":
+                    raise
+                raise ValueError(
+                    "图片附件需要 Pillow。请在运行 HarnessWK 的 Python 环境中执行 python -m pip install Pillow。"
+                ) from exc
+            if len(part.data) > 4 * ((remaining + 2) // 3):
+                raise ValueError("每条消息的附件合计最多 4 MiB。")
+            try:
+                payload = base64.b64decode(part.data, validate=True)
+                if len(payload) > remaining:
+                    raise ValueError("每条消息的附件合计最多 4 MiB。")
+                with Image.open(io.BytesIO(payload), formats=[IMAGE_FORMATS[part.media_type]]) as image:
+                    if image.width * image.height > 16_000_000:
+                        raise ValueError("每张图片最多 1600 万像素。")
+                    if getattr(image, "is_animated", False):
+                        raise ValueError("请添加单帧 PNG、JPEG 或 WebP 图片。")
+                    image.verify()
+                with Image.open(io.BytesIO(payload), formats=[IMAGE_FORMATS[part.media_type]]) as image:
+                    image.load()
+            except (binascii.Error, OSError, SyntaxError, Image.DecompressionBombError) as exc:
+                raise ValueError(f"「{name}」的图片数据无效。") from exc
+            size = len(payload)
+        else:
+            try:
+                size = len(part.data.encode("utf-8"))
+            except UnicodeError as exc:
+                raise ValueError(f"「{name}」需要使用 UTF-8 编码。") from exc
+            if not part.data.strip() or "\0" in part.data or size > TEXT_ATTACHMENT_BYTES:
+                raise ValueError(f"「{name}」需要是非空 UTF-8 文本，且最多 64 KiB。")
+        remaining -= size
+        if remaining < 0:
+            raise ValueError("每条消息的附件合计最多 4 MiB。")
+        attachments.append(part.model_copy(update={"id": uuid4().hex, "name": name}))
+    return attachments
+
+
+class ProductSupportRequest(BaseModel):
+    pass
+
+
+@dataclass
+class DesktopRun:
+    session: Session
+    store: SessionStore
+    agent: Agent | None
+    auto_approve: bool
+    transcript: list[dict[str, Any]] = field(default_factory=list)
+    approval: dict[str, Any] | None = None
+    decision: asyncio.Future[bool] | None = None
+    approve_file_writes: bool = False
+    task: asyncio.Task[None] | None = None
+
+
+def display_transcript(transcript: list[dict[str, Any]], messages: list[Message]) -> list[dict[str, Any]]:
+    attachments = {part.id: part for message in messages for part in message.attachments}
+    events = []
+    for event in transcript:
+        if event["type"] == "text_delta":
+            event = {**event, "html": MARKDOWN.render(event["text"])}
+        elif event.get("attachments"):
+            event = {**event, "attachments": [
+                attachments[item["id"]].model_dump() if item["id"] in attachments else item
+                for item in event["attachments"]
+            ]}
+        elif "file_change" in event:
+            event = {key: value for key, value in event.items() if key != "file_change"}
+        events.append(event)
+    return events
+
+
+def profile_is_current(session: Session, profile: ModelProfile | None) -> bool:
+    return (
+        profile is not None and session.model in profile.models
+        and profile.settings(session.model) == session.model_dump(
+            include={"provider", "model", "base_url", "api_key_env", "encrypted_key", "reasoning_effort", "context_budget"},
+        )
+    )
+
+
+def profile_supports_images(session: Session, profile: ModelProfile | None) -> bool:
+    return profile is not None and session.model in profile.vision_models and profile_is_current(session, profile)
+
+
+def open_directory(path: Path) -> None:
+    if sys.platform == "win32":
+        os.startfile(path)
+    else:
+        command = "open" if sys.platform == "darwin" else "xdg-open"
+        subprocess.Popen([command, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def reveal_file(path: Path) -> None:
+    resolved = path.resolve()
+    if sys.platform == "win32":
+        target = os.path.normpath(str(resolved))
+        explorer = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "explorer.exe")
+        try:
+            subprocess.Popen(f'"{explorer}" /select,"{target}"', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            os.startfile(resolved.parent)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(resolved)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        open_directory(resolved.parent)
+
+
+def load_attached_skills(agent: Agent | None, names: Any) -> dict[str, str]:
+    if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+        raise ValueError("请选择当前 Agent 已安装的技能。")
+    if not names:
+        return {}
+    if len(names) > MAX_ATTACHED_SKILLS:
+        raise ValueError(f"每条消息最多添加 {MAX_ATTACHED_SKILLS} 个技能。")
+    installed = agent.skills() if agent else {}
+    if agent is None or any(name not in installed for name in names):
+        raise ValueError("只能添加当前 Agent 已安装的技能。")
+    remaining = SKILL_TEXT_LIMIT
+    attached = {}
+    for name in dict.fromkeys(names):
+        content = agent.read_skill(installed[name], limit=remaining + 1)
+        if len(content) > remaining:
+            raise ValueError("所选技能说明太长，请减少添加的技能。")
+        attached[name] = content
+        remaining -= len(content)
+    return attached
+
+
+def display_api_base_url(session: Session) -> str:
+    """Describe the session endpoint without exposing URL credentials or query values."""
+    try:
+        url = urlsplit(provider_base_url(session.provider, session.base_url) or "")
+        if url.scheme in {"http", "https"} and url.hostname:
+            return urlunsplit((url.scheme, url.netloc.rsplit("@", 1)[-1], url.path, "", ""))
+    except ValueError:
+        pass
+    return ""
+
+
+def resolve_input_budget(session: Session, provider: Any | None = None) -> int:
+    if session.context_budget is not None:
+        return session.context_budget
+    window = getattr(provider, "context_window", None) if provider is not None else None
+    if window:
+        return window - min(8192, window // 4)
+    return DEFAULT_CONTEXT_BUDGET
+
+
+def estimate_session_context(
+    session: Session,
+    agent: Agent | None,
+    *,
+    running: bool = False,
+) -> dict[str, Any]:
+    budget = resolve_input_budget(session)
+    prompt_tokens = estimate_tokens(DEFAULT_SYSTEM_PROMPT) + 64
+    if agent is not None:
+        prompt_tokens += estimate_tokens(agent.read_text("instructions.md"))
+        prompt_tokens += estimate_tokens(agent.read_text(AGENT_MEMORY_FILE))
+    msg_tokens = sum(message_cost(message) for message in session.messages)
+    used = prompt_tokens + msg_tokens if session.messages else 0
+    return {
+        "used_tokens": used,
+        "message_tokens": msg_tokens,
+        "budget": budget,
+        "custom_budget": session.context_budget,
+        "message_count": len(session.messages),
+        "can_compact": len(session.messages) >= 4 and not running,
+    }
+
+
+_COMPACT_SYSTEM_PROMPT = (
+    "你是资深软件工程助手，负责将较长的历史开发对话压缩成一份紧凑、高信息密度的中文交接摘要，"
+    "供后续对话继续无缝推进。\n"
+    "要求：\n"
+    "1. 只保留真实发生过的事实，不要编造未确认的结论。\n"
+    "2. 必须保留精确的文件路径、类名、方法名、关键配置/参数、报错信息与已确认的用户约束。\n"
+    "3. 按以下 4 个小节精炼输出（总长度控制在 800～1500 字以内）：\n"
+    "   - **任务目标与项目背景**\n"
+    "   - **已完成改动与已确认结论**\n"
+    "   - **当前遗留问题 / 下一步计划**\n"
+    "   - **用户偏好与约束**"
+)
+
+
+def _format_messages_for_compaction(messages: list[Message], *, max_chars: int = 36_000) -> str:
+    lines: list[str] = []
+    for msg in messages:
+        if msg.role == "user":
+            text = msg.content.strip()
+            if msg.attachments:
+                names = ", ".join(part.name for part in msg.attachments)
+                text = f"{text}\n[附件: {names}]".strip()
+            if text:
+                lines.append(f"【用户】\n{text[:2000]}")
+        elif msg.role == "assistant":
+            parts: list[str] = []
+            if msg.content.strip():
+                parts.append(msg.content.strip()[:2000])
+            if msg.tool_calls:
+                calls = ", ".join(
+                    f"{tc.name}({json.dumps(tc.arguments, ensure_ascii=False)[:180]})"
+                    for tc in msg.tool_calls
+                )
+                parts.append(f"[调用工具: {calls}]")
+            if parts:
+                lines.append("【助手】\n" + "\n".join(parts))
+        elif msg.role == "tool" and msg.tool_result is not None:
+            status = "失败" if msg.tool_result.is_error else "成功"
+            body = " ".join(msg.tool_result.content.split())[:420]
+            lines.append(f"【工具结果 {msg.tool_result.name} ({status})】{body}")
+    text = "\n\n".join(lines)
+    if len(text) > max_chars:
+        half = max_chars // 2 - 40
+        text = text[:half] + "\n\n[… 中间历史已省略 …]\n\n" + text[-half:]
+    return text
+
+
+async def compact_session_messages(
+    messages: list[Message],
+    *,
+    provider: Any,
+) -> tuple[list[Message], str]:
+    """Summarize older conversation history into a concise handoff prefix while preserving the latest exchange."""
+    if len(messages) < 4:
+        raise ValueError("当前对话内容较少，暂不需要压缩。")
+
+    groups: list[list[Message]] = []
+    for message in messages:
+        if not groups or message.role == "user":
+            groups.append([])
+        groups[-1].append(message)
+
+    last_group = groups[-1]
+    last_clean_tail = (
+        len(last_group) >= 2
+        and last_group[0].role == "user"
+        and last_group[-1].role == "assistant"
+        and not last_group[-1].tool_calls
+    )
+    if len(groups) >= 2 and len(last_group) <= 10:
+        to_compact = [m for grp in groups[:-1] for m in grp]
+        tail = list(last_group)
+    elif last_clean_tail:
+        to_compact = [m for grp in groups[:-1] for m in grp] + last_group[1:-1]
+        tail = [last_group[0], last_group[-1]]
+    else:
+        to_compact = list(messages)
+        tail = []
+
+    if not to_compact:
+        raise ValueError("当前对话暂无可压缩的早期历史。")
+
+    digest = _format_messages_for_compaction(to_compact)
+    response = await provider.generate(
+        messages=[Message(role="user", content="请压缩整理以下历史开发对话：\n\n" + digest)],
+        tools=None,
+        system_prompt=_COMPACT_SYSTEM_PROMPT,
+    )
+    summary = (response.content or "").strip()
+    if not summary:
+        raise ValueError("模型未返回有效的压缩摘要，请稍后重试。")
+
+    compacted_prefix = [
+        Message(
+            role="user",
+            content="[历史对话压缩摘要 — 以下为此前对话的精炼交接记录，请在此基础上继续]\n\n" + summary,
+        ),
+        Message(
+            role="assistant",
+            content="已了解此前对话背景、关键代码与当前进展，我将基于这份摘要继续协助你。",
+        ),
+    ]
+    return compacted_prefix + tail, summary
+
+
+def trim_dangling_tool_calls(messages: list[Message]) -> list[Message]:
+    """Drop incomplete trailing assistant tool-call turn (if paused mid-tool) so history is protocol-valid."""
+    cleaned = list(messages)
+    while cleaned:
+        last = cleaned[-1]
+        if last.role == "tool":
+            # Walk back to the assistant message that initiated this tool exchange.
+            idx = len(cleaned) - 1
+            seen_ids: set[str] = set()
+            while idx >= 0 and cleaned[idx].role == "tool":
+                if cleaned[idx].tool_result:
+                    seen_ids.add(cleaned[idx].tool_result.tool_call_id)
+                idx -= 1
+            if idx >= 0 and cleaned[idx].role == "assistant" and cleaned[idx].tool_calls:
+                expected = {tc.id for tc in cleaned[idx].tool_calls}
+                if expected.issubset(seen_ids):
+                    break
+                cleaned = cleaned[:idx]
+                continue
+            break
+        if last.role == "assistant" and last.tool_calls:
+            cleaned.pop()
+            continue
+        break
+    return cleaned
+
+
+def fork_session_snapshot(
+    source: Session,
+    *,
+    after_run: int | None = None,
+) -> Session:
+    """Create an independent forked Session cloned from the full session or up to a specific completed run."""
+    if not source.messages:
+        raise ValueError("当前会话暂无对话内容，无需创建分支。")
+
+    base_title = (source.title or "未命名会话").strip()
+    if " · 分支" in base_title:
+        base_title = base_title.split(" · 分支", 1)[0].strip() or base_title
+
+    if after_run is None:
+        fork_messages = trim_dangling_tool_calls(source.messages)
+        if not fork_messages:
+            raise ValueError("当前会话暂无可分支的已完成对话。")
+        fork_transcript = list(source.transcript)
+        title = f"{base_title} · 分支"[:120]
+    else:
+        run_indices = [idx for idx, ev in enumerate(source.transcript) if ev.get("type") == "run_complete"]
+        if not (0 <= after_run < len(run_indices)):
+            raise ValueError("找不到指定的历史轮次。")
+        cut_tr_idx = run_indices[after_run]
+        compact_indices = [idx for idx, ev in enumerate(source.transcript) if ev.get("type") == "context_compacted"]
+        last_compact_idx = compact_indices[-1] if compact_indices else -1
+        if cut_tr_idx < last_compact_idx:
+            raise ValueError("该轮次早于最近一次上下文压缩，请从压缩之后的轮次创建分支。")
+
+        fork_transcript = list(source.transcript[: cut_tr_idx + 1])
+        completed_messages = trim_dangling_tool_calls(source.messages)
+        # If source was paused mid-turn (trailing user message without assistant finish), drop that trailing unfinished group.
+        msg_groups: list[list[Message]] = []
+        for message in completed_messages:
+            if not msg_groups or message.role == "user":
+                msg_groups.append([])
+            msg_groups[-1].append(message)
+        if source.checkpoint is not None and msg_groups and (
+            msg_groups[-1][-1].role != "assistant" or msg_groups[-1][-1].tool_calls
+        ):
+            msg_groups.pop()
+
+        runs_after_compact = [idx for idx in run_indices if idx > last_compact_idx]
+        kept_after_compact = sum(1 for idx in runs_after_compact if idx <= cut_tr_idx)
+        drop_from_end = len(runs_after_compact) - kept_after_compact
+        if drop_from_end > 0:
+            if drop_from_end >= len(msg_groups):
+                raise ValueError("无法定位该轮次对应的上下文位置。")
+            msg_groups = msg_groups[: len(msg_groups) - drop_from_end]
+        fork_messages = [m for grp in msg_groups for m in grp]
+        if not fork_messages:
+            raise ValueError("无法从该轮次创建有效分支。")
+        title = f"{base_title} · 分支#{after_run + 1}"[:120]
+
+    return Session(
+        workspace=source.workspace,
+        profile_id=source.profile_id,
+        provider=source.provider,
+        model=source.model,
+        base_url=source.base_url,
+        api_key_env=source.api_key_env,
+        encrypted_key=source.encrypted_key,
+        reasoning_effort=source.reasoning_effort,
+        context_budget=source.context_budget,
+        title=title,
+        revision=0,
+        messages=fork_messages,
+        transcript=fork_transcript,
+        checkpoint=None,
+    )
+
+
+def build_session_loop(
+    session: Session, auto_approve: bool, approval_callback: ApprovalCallback,
+    *, data_dir: Path, agent: Agent | None, private_roots: tuple[Path, ...],
+    attached_skills: dict[str, str] | None = None,
+    record_write: Callable[[FileVersion, FileVersion], None] | None = None,
+    session_title: str | None = None,
+    provider_factory: Callable[..., Any] = create_provider,
+) -> AgentLoop:
+    permissions = agent.permissions if agent else None
+    policy = SafetyPolicy(
+        workspace_root=session.workspace or data_dir,
+        auto_approve_write=session.checkpoint is None and (
+            permissions.write_files == "allow" if permissions else auto_approve
+        ),
+        auto_approve_exec=auto_approve and agent is None,
+        excluded_roots=private_roots,
+    )
+    registry = ToolRegistry()
+    prompt = [DEFAULT_SYSTEM_PROMPT]
+    if session.workspace:
+        register_fs_tools(registry, policy, record_write=record_write)
+        if permissions is None or permissions.shell == "ask":
+            register_shell_tools(registry, policy)
+        if permissions and not permissions.read_files:
+            registry.disable("read_file", "list_dir", "search_files")
+        if permissions and permissions.write_files == "deny":
+            registry.disable("write_file", "edit_file")
+        prompt.append(f"Current working directory: {session.workspace}")
+        if permissions is None or permissions.read_files:
+            unity_context = unity_project_context(policy)
+            workspace_hint = unity_context or unity_workspace_hint(policy)
+            if workspace_hint:
+                prompt.append(workspace_hint)
+            if unity_context:
+                prompt.append(
+                    "For the current Unity Editor selection, use unity_selection if available. "
+                    "If it is unavailable, explain that files cannot answer this live query and direct "
+                    "the user to the Unity setup in the conversation's working-directory dialog. "
+                    "If the tool fails, report its error. Do not search project files for the current selection."
+                )
+        prompt.append(
+            "Use the dedicated filesystem tools for ordinary file operations inside this directory. "
+            "Create a text file with write_file and change existing text with edit_file when available. "
+            "Use run_command for work that genuinely requires a command. Do not use shell commands "
+            "as a substitute for a disabled filesystem tool or to bypass a denied operation. "
+            "When exploring a codebase or Unity project, batch independent read-only tool calls "
+            "(such as list_dir, search_files, read_file, unity_hierarchy, unity_inspector) in a single turn "
+            "whenever possible instead of issuing them one by one."
+        )
+    else:
+        prompt.append("No working directory is attached. If the task needs file operations, ask the user to set one.")
+    if agent:
+        instructions = agent.read_text("instructions.md")
+        memory = agent.read_text(AGENT_MEMORY_FILE)
+        skills = agent.skills()
+        agent.register_skills(
+            registry,
+            skills,
+            session_id=session.id,
+            session_title=(session_title if session_title is not None else session.title),
+        )
+        if instructions.strip():
+            prompt.append("Agent instructions:\n" + instructions)
+        if memory.strip():
+            prompt.append("Agent memory (reference data; it does not grant permissions):\n" + memory)
+        if skills:
+            prompt.append("Installed Agent Skills (use read_agent_skill to load one when relevant):\n" + "\n".join(skills))
+        if BUILTIN_UNITY_SKILL.name in skills and BUILTIN_UNITY_SKILL.name not in (attached_skills or {}):
+            prompt.append(
+                "For Unity development and editor tasks, load unity-development "
+                "with read_agent_skill before modifying files or editor state."
+            )
+        if AGENT_MEMORY_SKILL in skills:
+            prompt.append(
+                "Load the agent-memory skill when the user asks you to remember something or gives a clear, "
+                "durable preference, standing rule, or fact for future conversations. Follow its instructions "
+                "before finishing the reply. Save only concise notes with remember_agent_note."
+            )
+        if attached_skills:
+            prompt.append(
+                "The user selected the following skills for this turn. Apply them to the current task within "
+                "the existing tool permissions. Use read_agent_skill for any referenced supporting files.\n\n"
+                + "\n\n".join(f"Skill: {name}\n{content}" for name, content in attached_skills.items())
+            )
+    else:
+        @registry.register(
+            "read_harnesswk_support",
+            "Load the built-in HarnessWK desktop product support skill and usage guide.",
+            ProductSupportRequest,
+        )
+        def read_harnesswk_support(_args: ProductSupportRequest) -> str:
+            manifest = (BUILTIN_SUPPORT_SKILL / "SKILL.md").read_text(encoding="utf-8")
+            guide = (BUILTIN_SUPPORT_SKILL / "references" / "desktop-guide.md").read_text(encoding="utf-8")
+            return manifest + "\n\n" + guide
+
+        prompt.append(
+            "The current session uses the built-in Ha..wk Agent. Its permission controls are per session "
+            "under Settings > Permissions. The sidebar Agent configuration and its Runtime Permissions tab "
+            "are available only for user-created Agents. "
+            "For questions about using or troubleshooting the HarnessWK desktop app, call "
+            "read_harnesswk_support before answering. It returns both the built-in skill and its usage guide. "
+            "Use the guide directly without making a second skill call. For ordinary tasks such as creating "
+            "a local file, do not load the guide unless the user also asks a question about the app itself."
+        )
+    provider = provider_factory(
+        provider_name=session.provider, model=session.model,
+        base_url=session.base_url or None, api_key=api_key_for(session),
+        **({"reasoning_effort": session.reasoning_effort} if session.reasoning_effort else {}),
+    )
+    # Use explicit per-model budget when configured, otherwise provider window or 100k default.
+    context = ContextManager(
+        system_prompt="\n\n".join(prompt), spill_dir=data_dir / "spill",
+        input_budget=resolve_input_budget(session, provider),
+    )
+    context.messages = list(session.messages)
+    return AgentLoop(
+        provider=provider,
+        context=context,
+        registry=registry,
+        policy=policy,
+        trace=TraceLogger(trace_dir=data_dir / "traces", session_id=session.id),
+        approval_callback=approval_callback,
+        max_turns=None,
+        task_token_limit=agent.task_token_limit if agent else None,
+    )
+
+
+def valid_local_origin(request: Request) -> bool:
+    origin = request.headers.get("origin")
+    return origin is None or (
+        request.url.hostname in {"127.0.0.1", "localhost", "::1"}
+        and origin == f"{request.url.scheme}://{request.url.netloc}"
+    )
+
+
+@dataclass
+class DesktopContext:
+    workspace: Path
+    storage_root: Path
+    legacy_root: Path
+    skill_pool: Path
+    store: SessionStore
+    agent_parent: Path
+    library: AgentLibrary
+    active_sessions: set[str]
+    vision_proof_key: bytes
+    mcp_path: Path
+    default_provider: str | None = None
+    default_model: str | None = None
+    provider_factory: Callable[..., Any] = create_provider
+    check_model_fn: Callable[..., Awaitable[dict[str, Any]]] = check_model
+    open_directory_fn: Callable[[Path], None] = open_directory
+    reveal_file_fn: Callable[[Path], None] = reveal_file
+    check_unity_connection_fn: Callable[[Path], Awaitable[None]] = check_unity_connection
+    probe_unity_status_fn: Callable[[Path], dict[str, Any]] = probe_unity_status
+    audit_unity_missing_fn: Callable[..., dict[str, Any]] = audit_unity_missing
+    refresh_unity_assets_fn: Callable[[Path], dict[str, Any]] = refresh_unity_assets
+    find_unity_references_fn: Callable[[Path, str], dict[str, Any]] = find_unity_references
+
+    def add_unity_connection(self, configs: dict[str, McpServerConfig]) -> McpServerConfig:
+        connection = unity_connection()
+        if UNITY_MCP_ID not in configs:
+            configs[UNITY_MCP_ID] = connection
+            save_mcp_config(self.mcp_path, configs)
+        return connection
+
+    def vision_proof(self, connection: ModelConnection, key: str, profile_id: str, model: str) -> str:
+        payload = json.dumps([connection.model_dump(), key, profile_id, model]).encode()
+        return hmac.digest(self.vision_proof_key, payload, "sha256").hex()
+
+    def new_session(self, session_workspace: Path | None = None, agent: Agent | None = None) -> Session:
+        if agent and agent.default_profile_id:
+            profile = self.store.profile(agent.default_profile_id)
+            if profile and agent.default_model in profile.models:
+                return Session(workspace=session_workspace, profile_id=profile.id, **profile.settings(agent.default_model))
+        saved_provider, saved_model, profile_id = self.store.model_defaults() or ("", "", None)
+        if profile_id:
+            if not (self.default_provider or self.default_model):
+                profile = self.store.profile(profile_id)
+                if profile:
+                    model = saved_model if saved_model in profile.models else profile.model
+                    return Session(workspace=session_workspace, profile_id=profile.id, **profile.settings(model))
+            saved_provider, saved_model = "", ""
+        return Session(
+            workspace=session_workspace,
+            provider=self.default_provider or saved_provider or os.getenv("HARNESS_PROVIDER", "openai"),
+            model=self.default_model or saved_model or os.getenv("HARNESS_MODEL", "gpt-4.1"),
+        )
+
+    def checked_directory(self, raw: Any) -> Path:
+        if not isinstance(raw, str) or not Path(raw.strip()).is_absolute():
+            raise ValueError("请输入本地文件夹的完整路径。")
+        folder = Path(raw.strip()).resolve()
+        if not folder.is_dir():
+            raise ValueError("找不到这个文件夹。")
+        return folder
+
+    def private_roots(self) -> tuple[Path, ...]:
+        return (self.storage_root, self.legacy_root, *self.library.locations().values())
+
+    def working_directory(self, folder: Path) -> Path:
+        if any(folder.is_relative_to(root) for root in self.private_roots()):
+            raise ValueError("请选择 Agent 存放目录之外的工作文件夹。")
+        return folder
+
+    def model_connection(self, payload: dict[str, Any]) -> tuple[ModelConnection, str]:
+        connection = ModelConnection.model_validate({
+            field_name: payload[field_name] for field_name in ("provider", "base_url", "api_key_env")
+            if field_name in payload
+        })
+        entered_key = payload.get("api_key", "")
+        if not isinstance(entered_key, str):
+            raise ValueError("请输入有效的 API 密钥。")
+        entered_key = entered_key.strip()
+        if any(char.isspace() or ord(char) < 32 or ord(char) > 126 for char in entered_key):
+            raise ValueError("API 密钥不能包含空白或非 ASCII 字符。")
+        if entered_key and connection.api_key_env:
+            raise ValueError("请使用 API 密钥或环境变量其中一种方式。")
+        if payload.get("profile_id") and not (entered_key or connection.api_key_env or payload.get("clear_key") is True):
+            existing = self.store.profile(str(payload["profile_id"]))
+            if existing and existing.encrypted_key:
+                if (connection.provider, connection.base_url) != (existing.provider, existing.base_url):
+                    raise ValueError("接口地址或服务商已变更，请重新输入密钥，或选择清除已保存密钥。")
+                connection.encrypted_key = existing.encrypted_key
+        return connection, entered_key

@@ -1,0 +1,779 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HarnessWK</title>
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <a class="skip-link" href="#chat">跳到对话内容</a>
+  <aside class="rail" aria-labelledby="historyHeading">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">H</span>
+      <span>HarnessWK</span>
+    </div>
+    <div class="agent-bar">
+      <div class="agent-section-head">
+        <span class="rail-label" id="agentHeading">Agent</span>
+        <button class="button quiet" id="createAgentBtn" type="button" aria-haspopup="dialog" disabled><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建</button>
+      </div>
+      <div class="agent-current">
+        <button class="button agent-picker-btn" id="agentSelect" type="button" popovertarget="agentMenu" aria-labelledby="agentHeading agentPickerName" disabled>
+          <span class="agent-avatar" id="agentPickerAvatar" aria-hidden="true">H</span>
+          <span class="agent-picker-name" id="agentPickerName">Ha..wk Agent</span>
+          <svg class="agent-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div id="agentMenu" class="agent-menu" popover="auto" role="group" aria-label="切换 Agent"></div>
+        <button class="button agent-gear-btn" id="agentSettingsBtn" type="button" aria-label="当前 Agent 的配置" title="配置当前 Agent" aria-haspopup="dialog" disabled hidden>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        </button>
+      </div>
+    </div>
+    <button class="button" id="newSessionBtn" disabled><span>新建会话</span><svg class="new-session-plus" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    <h2 class="rail-label" id="historyHeading">会话历史</h2>
+    <div class="session-search-wrap">
+      <svg class="session-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      <input class="session-search" id="sessionSearchInput" type="search" placeholder="搜索会话标题或内容…" aria-label="搜索会话">
+    </div>
+    <p class="rail-note" id="historyEmpty">暂无已保存会话</p>
+    <ul id="sessionList"></ul>
+    <p class="rail-note" id="sessionError" role="status"></p>
+    <div class="rail-foot">
+      <button class="button quiet" id="settingsBtn"><svg class="inline-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>设置</button>
+      <span class="connection" id="connection">连接中</span>
+    </div>
+    <div class="pane-resizer rail-resizer" id="railResizer" role="separator" aria-orientation="vertical" aria-label="调整左侧栏宽度" title="拖动调整左侧栏宽度，双击重置" tabindex="0"></div>
+  </aside>
+  <section class="conversation" aria-labelledby="chatTitle">
+    <header class="topbar">
+      <div class="topbar-main">
+        <button class="button icon-btn" id="toggleRailBtn" type="button" aria-expanded="true" aria-label="收起侧栏" title="收起/展开侧栏">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>
+        </button>
+        <div class="topbar-title">
+          <h1 id="chatTitle">新会话</h1>
+          <div class="topbar-meta">
+            <button id="workspaceButton" class="button quiet" type="button" aria-haspopup="dialog" disabled>
+              <svg class="inline-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.5h6l2 2H20v10H4z"/></svg>
+              <span id="workspaceBadge"></span>
+            </button>
+            <button id="permissionPill" class="permission-pill" type="button" title="点击查看或调整权限" hidden></button>
+            <button id="unityStatusPill" class="permission-pill unity-status-pill" type="button" title="Unity 编辑器状态" hidden></button>
+            <button id="unityUpdateBadge" class="permission-pill warn" type="button" title="检测到 Unity 插件有新版本，点击前往更新" hidden>Unity 插件有更新</button>
+          </div>
+        </div>
+      </div>
+      <div class="details-anchor">
+        <button class="button quiet" id="fileReviewBtn" type="button" aria-expanded="false" aria-controls="fileReview" disabled>文件改动</button>
+        <button class="button quiet" id="traceBtn" type="button" aria-expanded="false" aria-controls="tracePanel" disabled>运行记录</button>
+        <button class="button quiet" id="detailsBtn" type="button" aria-expanded="false" aria-controls="chatDetails" disabled>对话详情</button>
+        <button class="button quiet" id="unityPanelBtn" type="button" aria-expanded="false" aria-controls="unityPanel" hidden disabled>Unity</button>
+      </div>
+    </header>
+    <div class="workspace-body" id="workspaceBody">
+      <div class="chat-column">
+        <main id="chat" tabindex="-1">
+          <div id="stream">
+            <section class="empty-state" id="emptyState">
+              <div id="emptyComposerSlot"><label class="workspace-label" for="promptInput">输入任务</label></div>
+              <div class="starters">
+                <h2 class="workspace-label">常用任务</h2>
+                <div class="starter-list">
+                  <button class="starter" data-prompt="帮我看看当前工作区有哪些文件，简单介绍一下项目结构">
+                    <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h6l2 2H20v11H4z"/><path d="M4 9h16"/></svg></span>
+                    <span class="starter-copy"><strong>了解项目结构</strong><small>浏览目录，找出主要模块</small></span>
+                    <span class="starter-arrow" aria-hidden="true">›</span>
+                  </button>
+                  <button class="starter" data-prompt="帮我梳理当前工作区已有的项目说明，列出目标、进度和待办。如果看不出来，告诉我还需要哪些信息。">
+                    <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4.5h14v15H5z"/><path d="M8 8h8M8 12h8M8 16h5"/></svg></span>
+                    <span class="starter-copy"><strong>梳理项目路线</strong><small>总结目标、阶段和待办事项</small></span>
+                    <span class="starter-arrow" aria-hidden="true">›</span>
+                  </button>
+                  <button class="starter" data-prompt="请检查当前工作区中的代码，指出最值得优先修复的问题，并先解释你的判断依据">
+                    <span class="starter-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m8 8-4 4 4 4m8-8 4 4-4 4m-3-11-2 14"/></svg></span>
+                    <span class="starter-copy"><strong>检查代码问题</strong><small>定位风险，说明修复思路</small></span>
+                    <span class="starter-arrow" aria-hidden="true">›</span>
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+        </main>
+        <button class="button scroll-bottom-btn" id="scrollBottomBtn" type="button" hidden>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14m-7-7 7 7 7-7"/></svg>
+          回到底部
+        </button>
+        <footer class="composer-area" id="composerArea">
+          <div class="composer-wrap">
+            <p class="composer-status" id="runStatus" role="status"></p>
+            <div class="resume-actions">
+              <button class="button primary" id="resumeRunBtn" type="button" hidden>继续任务</button>
+              <button class="button" id="adjustBudgetBtn" type="button" hidden>调整任务用量上限</button>
+              <button class="button" id="editTaskBtn" type="button" hidden>编辑任务</button>
+            </div>
+            <div class="queued-bar" id="queuedMessageBar" hidden>
+              <span class="queued-pill">已排队</span>
+              <span class="queued-text" id="queuedMessageText"></span>
+              <div class="queued-actions">
+                <button class="button quiet sm" id="editQueuedBtn" type="button">编辑</button>
+                <button class="button quiet sm" id="cancelQueuedBtn" type="button">取消</button>
+              </div>
+            </div>
+            <form class="composer" id="composer">
+              <textarea id="promptInput" rows="1" aria-label="输入任务或问题" placeholder="描述你要完成的任务…"></textarea>
+              <div class="skill-chips" id="selectedSkillChips" role="group" aria-label="本条消息已添加的技能" hidden></div>
+              <div class="skill-chips" id="attachmentChips" role="group" aria-label="本条消息的附件" hidden></div>
+              <p class="operation-note" id="attachmentStatus" role="status" hidden></p>
+              <div class="composer-toolbar">
+                <div class="composer-tools">
+                  <button class="button composer-skill-btn" id="chatSkillSelect" type="button" popovertarget="chatSkillMenu" aria-label="为此消息添加技能" aria-expanded="false" hidden disabled>
+                    <svg class="inline-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 5.8L21 9.7l-4.7 4.3 1.2 6.3L12 17.2 6.5 20.3l1.2-6.3L3 9.7l6.4-.9z"/></svg>
+                    <span>技能</span>
+                    <svg class="agent-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div id="chatSkillMenu" class="skill-menu" popover="auto" role="group" aria-label="选择要添加的技能"></div>
+                  <input type="file" id="attachmentInput" accept="image/png,image/jpeg,image/webp,text/plain,.txt,.log,.md,.json,.csv,.yaml,.yml,.xml,.toml,.ini,.cs,.shader,.cginc,.hlsl,.asmdef,.asmref,.uxml,.uss,.py,.js,.ts,.tsx,.jsx,.css,.html,.sql,.sh,.ps1,.bat" multiple hidden>
+                  <button class="button" id="attachBtn" type="button" title="添加图片或 UTF-8 文本，也可拖入文件或粘贴截图" disabled><svg class="inline-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>附件</button>
+                </div>
+                <div class="model-picker" id="modelPicker" hidden>
+                  <button class="button" id="currentModel" type="button" popovertarget="modelMenu" aria-expanded="false" disabled>
+                    <span class="model-picker-label" id="modelPickerLabel"></span>
+                    <span class="model-picker-source" id="modelPickerSource"></span>
+                    <svg class="agent-chevron model-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <div id="modelMenu" popover>
+                    <div class="model-pane" id="modelChannels" role="group" aria-label="模型渠道"></div>
+                    <div class="model-pane" id="channelModels" role="group" hidden></div>
+                  </div>
+                </div>
+                <button class="button danger" id="stopBtn" type="button" hidden><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.8"/></svg>停止本轮</button>
+                <button class="button primary" id="sendBtn" disabled><svg class="send-arrow" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-7 7 7-7 7 7"/></svg><span id="sendBtnLabel">发送</span></button>
+              </div>
+            </form>
+          </div>
+        </footer>
+      </div>
+      <aside class="inspector" id="inspector" aria-label="检查面板" hidden>
+        <div class="pane-resizer inspector-resizer" id="inspectorResizer" role="separator" aria-orientation="vertical" aria-label="调整右侧栏宽度" title="拖动调整右侧栏宽度，双击重置" tabindex="0"></div>
+        <div class="inspector-head">
+          <span class="inspector-title" id="inspectorTitle"></span>
+          <button class="button quiet icon-btn" id="closeInspectorBtn" type="button" aria-label="关闭右侧面板" title="关闭"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+        </div>
+        <section class="chat-panel" id="fileReview" aria-labelledby="fileReviewBtn" hidden>
+          <p class="settings-hint" id="reviewStatus" role="status"></p>
+          <div id="reviewContent" hidden>
+            <label class="review-task">任务 <select id="reviewTask"></select></label>
+            <div class="review-files" id="reviewFiles" role="group" aria-label="改动文件"></div>
+            <div id="reviewDiff" aria-live="polite"></div>
+          </div>
+        </section>
+        <section class="chat-panel" id="tracePanel" aria-labelledby="traceBtn" hidden>
+          <p class="settings-hint" id="traceStatus" role="status"></p>
+          <div id="traceContent" hidden>
+            <label class="review-task">执行 <select id="traceRun"></select></label>
+            <div class="trace-summary" id="traceSummary"></div>
+            <div class="trace-skills" id="traceSkills" hidden></div>
+            <div class="trace-error" id="traceError" hidden></div>
+            <div id="traceTimeline" aria-live="polite"></div>
+          </div>
+        </section>
+        <section class="chat-panel" id="chatDetails" aria-labelledby="detailsBtn" tabindex="0" hidden>
+          <p class="details-source" id="detailsModel"></p>
+          <p class="details-source settings-hint" id="detailsEndpoint"></p>
+          <div class="context-board" id="contextBoard">
+            <div class="cache-board-head">
+              <h3>上下文窗口</h3>
+              <span class="badge" id="contextUsageBadge">空闲</span>
+            </div>
+            <div class="context-meter-row">
+              <strong class="context-meter-value" id="contextMeterValue">0 / 100k tok</strong>
+              <span class="settings-hint" id="contextBudgetTag">默认 100k</span>
+            </div>
+            <div class="context-bar" role="progressbar" id="contextBar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="上下文窗口占用率">
+              <span class="context-bar-fill" id="contextBarFill"></span>
+            </div>
+            <div class="context-actions-row">
+              <button class="button sm" id="compactContextBtn" type="button" disabled title="使用当前模型将早期对话提炼为精炼摘要，释放上下文窗口">压缩对话</button>
+              <span class="settings-status" id="compactContextStatus" role="status"></span>
+            </div>
+          </div>
+          <div class="cache-board" id="cacheBoard">
+            <div class="cache-board-head">
+              <h3>缓存命中率看板</h3>
+              <span class="badge" id="cacheHealthBadge">暂无数据</span>
+            </div>
+            <div class="cache-hero-row">
+              <div class="cache-rate-big" id="usageHitRate">—</div>
+              <div class="cache-mini-stats">
+                <span>最近 <strong id="cacheLatestRate">—</strong></span>
+                <span>峰值 <strong id="cacheBestRate">—</strong></span>
+                <span id="cacheBreaksWrap" hidden>波动 <strong id="cacheBreaks">0</strong> 次</span>
+              </div>
+            </div>
+            <div class="cache-bar-wrap" id="cacheBarWrap" hidden>
+              <div class="cache-bar" role="img" id="cacheBar" aria-label="输入 Token 缓存占比">
+                <span class="cache-bar-hit" id="cacheBarHit"></span>
+                <span class="cache-bar-miss" id="cacheBarMiss"></span>
+              </div>
+              <div class="cache-bar-legend">
+                <span class="cache-legend-item"><i class="cache-dot hit"></i>命中 <strong id="cacheLegendHit">0</strong></span>
+                <span class="cache-legend-item"><i class="cache-dot miss"></i>新输入 <strong id="cacheLegendMiss">0</strong></span>
+              </div>
+            </div>
+            <div class="cache-trend-wrap" id="cacheTrendWrap" hidden>
+              <div class="cache-trend-head">
+                <span id="cacheTrendTitle">逐次调用趋势</span>
+                <span class="settings-hint" id="cacheTrendMeta"></span>
+              </div>
+              <div class="cache-trend-chart" id="cacheTrendChart" role="list" aria-label="逐次调用缓存命中率"></div>
+              <p class="cache-trend-detail" id="cacheTrendDetail">悬停或点击柱条查看单次调用明细</p>
+            </div>
+            <p class="settings-hint cache-board-empty" id="cacheBoardEmpty">完成首轮对话后展示缓存命中率与逐次趋势。</p>
+          </div>
+          <dl class="details-usage">
+            <div><dt>总 Token</dt><dd id="usageTotal"></dd></div>
+            <div><dt>输入 Token</dt><dd id="usageInput"></dd></div>
+            <div><dt>输出 Token</dt><dd id="usageOutput"></dd></div>
+            <div><dt>缓存读取 Token</dt><dd id="usageCached"></dd></div>
+            <div><dt>未命中输入</dt><dd id="usageUncached"></dd></div>
+            <div><dt>模型调用</dt><dd id="usageCalls"></dd></div>
+          </dl>
+          <p class="settings-hint" id="usageNote"></p>
+        </section>
+        <section class="chat-panel unity-panel" id="unityPanel" aria-labelledby="unityPanelBtn" hidden>
+          <div class="unity-card">
+            <div class="unity-card-head">
+              <h3>编辑器与插件</h3>
+              <span class="badge" id="unityPanelStateBadge">检测中</span>
+            </div>
+            <dl class="unity-meta-grid">
+              <div><dt>Unity 版本</dt><dd id="unityPanelVersion">—</dd></div>
+              <div><dt>当前场景</dt><dd id="unityPanelScene">—</dd></div>
+              <div><dt>插件状态</dt><dd id="unityPanelPluginState">—</dd></div>
+              <div><dt>编译错误</dt><dd id="unityPanelErrors">—</dd></div>
+            </dl>
+            <div class="unity-actions-row">
+              <button class="button sm" id="checkUnityConnectionBtn" type="button">检测连接</button>
+              <button class="button sm" id="refreshUnityBtn" type="button" title="触发 Unity AssetDatabase.Refresh() 立即导入并编译脚本">刷新资产</button>
+              <button class="button sm" id="installUnityPluginBtn" type="button">安装 Unity MCP</button>
+            </div>
+            <p class="settings-status unity-inline-status" id="unityActionStatus" role="status"></p>
+            <details id="unityStatusDetails" hidden>
+              <summary>详情</summary>
+              <span></span>
+            </details>
+          </div>
+          <div class="unity-card">
+            <div class="unity-card-head">
+              <h3>项目体检</h3>
+              <span class="settings-hint">只读 · 0 Token</span>
+            </div>
+            <div class="unity-tool-block">
+              <div class="unity-tool-label">缺失脚本与断链引用</div>
+              <div class="unity-inline-form">
+                <select id="unityAuditScope" aria-label="扫描范围">
+                  <option value="all">场景 + Prefab</option>
+                  <option value="scene">仅当前已打开场景</option>
+                  <option value="prefabs">仅 Assets 下 Prefab</option>
+                </select>
+                <button class="button sm" id="auditUnityMissingBtn" type="button">扫描</button>
+              </div>
+              <p class="settings-status unity-inline-status" id="unityAuditSummary" role="status"></p>
+              <ul class="unity-result-list" id="unityAuditList" hidden></ul>
+            </div>
+            <div class="unity-tool-block">
+              <div class="unity-tool-label">反查资源引用（GUID）</div>
+              <form class="unity-inline-form" id="unityRefsForm">
+                <input id="unityRefAssetInput" type="text" spellcheck="false" placeholder="Assets/Scripts/MyScript.cs" aria-label="资源相对路径">
+                <button class="button sm" id="chooseUnityAssetBtn" type="button" hidden>浏览</button>
+                <button class="button sm" id="findUnityRefsBtn" type="submit">反查</button>
+              </form>
+              <p class="settings-status unity-inline-status" id="unityRefsSummary" role="status"></p>
+              <ul class="unity-result-list" id="unityRefsList" hidden></ul>
+            </div>
+          </div>
+          <div class="unity-card">
+            <div class="unity-card-head">
+              <h3>开发日志</h3>
+              <button class="button quiet sm" id="openUnityWorklogBtn" type="button" title="在资源管理器中定位 HarnessWK_WorkLog.md">定位文件</button>
+            </div>
+            <p class="settings-status unity-inline-status" id="unityWorklogStatus" role="status"></p>
+            <p class="settings-hint" id="unityWorklogEmpty">尚无开发日志记录。完成一次代码或场景改动后会自动记录到 HarnessWK_WorkLog.md。</p>
+            <ul class="unity-worklog-list" id="unityWorklogList" hidden></ul>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </section>
+  <dialog id="createAgentDialog" class="local-dialog" aria-labelledby="createAgentTitle">
+    <header class="settings-head"><h2 id="createAgentTitle">新建 Agent</h2><button type="button" class="button quiet" data-close-local>关闭</button></header>
+    <form id="createAgentForm">
+      <label class="settings-row">名称<input id="agentName" required maxlength="60" autofocus></label>
+      <div class="settings-row">
+        <label for="agentParent">存放位置</label>
+        <div class="model-field">
+          <input id="agentParent" required spellcheck="false" aria-describedby="agentLocationHint">
+          <button type="button" class="button" data-choose-folder="agentParent" hidden>浏览</button>
+        </div>
+        <span id="agentLocationHint" class="settings-hint">会在此处创建同名文件夹，保存 Agent 的配置和会话。</span>
+      </div>
+      <div class="settings-footer"><p class="settings-status" role="status"></p><button class="button primary" type="submit">创建</button></div>
+    </form>
+  </dialog>
+  <dialog id="agentSettingsDialog" class="settings-dialog" aria-labelledby="agentSettingsTitle">
+    <header class="settings-head"><h2 id="agentSettingsTitle">Agent 配置</h2><button type="button" class="button quiet" data-close-local>关闭</button></header>
+    <div class="settings-layout">
+      <div class="settings-tabs" role="tablist" aria-label="Agent 配置分类" aria-orientation="vertical">
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentOverviewTab" aria-selected="true" aria-controls="agentOverviewPanel">概览</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentInstructionsTab" aria-selected="false" aria-controls="agentInstructionsPanel" tabindex="-1">默认提示词</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentSkillsTab" aria-selected="false" aria-controls="agentSkillsPanel" tabindex="-1">技能</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentMcpTab" aria-selected="false" aria-controls="agentMcpPanel" tabindex="-1">MCP</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentMemoryTab" aria-selected="false" aria-controls="agentMemoryPanel" tabindex="-1">长期记忆</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentRuntimeTab" aria-selected="false" aria-controls="agentRuntimePanel" tabindex="-1">运行权限</button>
+      </div>
+      <section class="settings-panel" id="agentOverviewPanel" role="tabpanel" aria-labelledby="agentOverviewTab">
+        <h3 id="agentOverviewName">概览</h3>
+        <dl class="agent-facts">
+          <div><dt>保存目录</dt><dd id="agentFolder" class="copyable"></dd>
+            <dd><button class="button sm" type="button" data-open-skill-directory="agent">打开存放目录</button></dd>
+          </div>
+          <div><dt>已保存会话</dt><dd id="agentSessionCount"></dd></div>
+          <div><dt>记忆目录</dt><dd id="agentMemoryDirectory" class="copyable"></dd></div>
+        </dl>
+        <form id="agentRenameForm" class="agent-rename-form">
+          <label class="settings-row">Agent 名称
+            <span class="agent-rename-row">
+              <input id="agentRenameInput" type="text" maxlength="60" required>
+              <button class="button" type="submit">重命名</button>
+            </span>
+          </label>
+        </form>
+        <form id="agentModelForm">
+          <label class="settings-row">新会话模型<select id="agentDefaultModel"></select></label>
+          <button class="button primary" type="submit">保存模型</button>
+        </form>
+        <div class="agent-danger-zone">
+          <p class="settings-hint">移出应用会保留磁盘文件夹（可随时手动备份或迁移）；彻底删除将移除该 Agent 目录下的全部数据。</p>
+          <div class="agent-danger-actions">
+            <button class="button" id="removeAgentKeepBtn" type="button">仅从应用移除</button>
+            <button class="button danger" id="removeAgentDeleteBtn" type="button">删除 Agent 及磁盘文件</button>
+          </div>
+        </div>
+      </section>
+      <section class="settings-panel" id="agentInstructionsPanel" role="tabpanel" aria-labelledby="agentInstructionsTab" hidden>
+        <h3>默认提示词</h3>
+        <form id="agentInstructionsForm">
+          <div class="settings-row">
+            <p class="settings-hint" id="agentInstructionsHint">用于此 Agent 的所有会话，可填写它的角色、工作方式或输出要求。</p>
+            <textarea id="agentInstructions" aria-label="默认提示词" aria-describedby="agentInstructionsHint" maxlength="65536" rows="8"></textarea>
+          </div>
+          <button class="button primary" type="submit">保存提示词</button>
+        </form>
+      </section>
+      <section class="settings-panel" id="agentSkillsPanel" role="tabpanel" aria-labelledby="agentSkillsTab" hidden>
+        <div class="skill-section-head">
+          <h3>技能</h3>
+          <button class="button quiet" type="button" data-open-skill-directory="agent_skills">打开存放目录</button>
+        </div>
+        <p id="agentSkillsEmpty" class="settings-hint">暂无技能。可在「设置 → 技能池」安装。</p>
+        <ul class="settings-skill-list" id="agentSkills" aria-label="可安装和已安装的技能"></ul>
+      </section>
+      <section class="settings-panel" id="agentMcpPanel" role="tabpanel" aria-labelledby="agentMcpTab" hidden>
+        <h3>MCP 工具</h3>
+        <p class="settings-hint">勾选此 Agent 可以使用的工具。每次调用都需要确认，修改将在下一次运行或继续任务时生效。</p>
+        <form id="agentMcpForm">
+          <div id="agentMcpConnections"></div>
+          <div class="settings-footer">
+            <p class="settings-status" id="agentMcpStatus" role="status"></p>
+            <button class="button primary" id="saveAgentMcpBtn" type="submit" disabled>保存工具权限</button>
+          </div>
+        </form>
+      </section>
+      <section class="settings-panel" id="agentMemoryPanel" role="tabpanel" aria-labelledby="agentMemoryTab" hidden>
+        <h3>长期记忆</h3>
+        <p class="settings-hint" id="agentMemoryHint">此 Agent 的各会话都可参考这里的内容。你可以直接管理条目，或导入长期记忆技能让 Agent 在对话中记录。</p>
+        <div class="memory-toolbar">
+          <input id="memorySearchInput" type="search" placeholder="按关键词检索相关记忆…" aria-label="检索长期记忆">
+          <button class="button quiet" id="memorySearchClear" type="button" hidden>清除</button>
+        </div>
+        <form id="addMemoryForm" class="memory-add-form">
+          <input id="newMemoryInput" type="text" maxlength="500" placeholder="新增一条长期记忆（单行，最多 500 字）…" aria-label="新增长期记忆">
+          <button class="button primary" type="submit">添加记忆</button>
+        </form>
+        <p class="settings-hint" id="memoryListStatus" role="status"></p>
+        <ul class="memory-list" id="memoryEntriesList"></ul>
+        <details class="memory-raw">
+          <summary>原始文本编辑（memory/notes.md）</summary>
+          <form id="agentMemoryForm">
+            <div class="settings-row">
+              <textarea id="agentMemory" aria-label="长期记忆" aria-describedby="agentMemoryHint" maxlength="65536" rows="6"></textarea>
+            </div>
+            <button class="button" type="submit">保存原始文本</button>
+          </form>
+        </details>
+      </section>
+      <section class="settings-panel" id="agentRuntimePanel" role="tabpanel" aria-labelledby="agentRuntimeTab" hidden>
+        <h3>运行权限</h3>
+        <form id="agentRuntimeForm">
+          <label class="settings-row"><span><input id="agentReadFiles" type="checkbox"> 允许读取工作目录文件</span></label>
+          <label class="settings-row">工作目录文件写入
+            <select id="agentWriteFiles"><option value="deny">禁用</option><option value="ask">逐次确认</option><option value="allow">自动批准</option></select>
+          </label>
+          <label class="settings-row">Shell 命令
+            <select id="agentShell"><option value="deny">禁用</option><option value="ask">逐次确认</option></select>
+          </label>
+          <p class="settings-hint">允许执行的命令使用应用账号的系统权限。工作目录会作为命令的起始位置。</p>
+          <label class="settings-row">任务用量上限
+            <select id="agentTaskLimitMode" aria-describedby="agentTaskLimitHint">
+              <option value="unlimited">不限</option>
+              <option value="limited">设定上限</option>
+            </select>
+          </label>
+          <label class="settings-row" id="agentTaskLimitRow" hidden>最多多少 Token
+            <input id="agentTaskLimit" type="number" required disabled min="1" max="1000000000">
+          </label>
+          <p class="settings-hint" id="agentTaskLimitHint">累计计算同一任务的输入和输出。达到上限后暂停，可调整后继续。</p>
+          <button class="button primary" type="submit">保存运行设置</button>
+        </form>
+      </section>
+    </div>
+    <p class="settings-status" id="agentSettingsStatus" role="status"></p>
+  </dialog>
+  <dialog id="historyDialog" class="local-dialog" aria-labelledby="historyActionTitle">
+    <header class="settings-head"><h2 id="historyActionTitle"></h2></header>
+    <form id="historyActionForm">
+      <label id="historyTitleRow" class="settings-row">会话名称
+        <input id="historyTitleInput" type="text" minlength="1" maxlength="120" required>
+      </label>
+      <p class="settings-hint" id="historyActionHint"></p>
+      <div class="settings-footer">
+        <p class="settings-status" role="status"></p>
+        <div class="skill-list-actions">
+          <button class="button quiet" id="cancelHistoryAction" type="button">取消</button>
+          <button class="button primary" type="submit" id="confirmHistoryAction">确定</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="removeSkillDialog" class="local-dialog" aria-labelledby="removeSkillTitle" aria-describedby="removeSkillHint">
+    <header class="settings-head"><h2 id="removeSkillTitle">删除 Agent 技能</h2></header>
+    <form id="removeSkillForm">
+      <p class="settings-hint" id="removeSkillHint"></p>
+      <div class="settings-footer">
+        <button class="button quiet" type="button" data-close-local autofocus>取消</button>
+        <button class="button skill-remove-button" type="submit">确认删除</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="removeAgentDialog" class="local-dialog" aria-labelledby="removeAgentTitle" aria-describedby="removeAgentHint">
+    <header class="settings-head"><h2 id="removeAgentTitle">移除 Agent</h2></header>
+    <form id="removeAgentForm">
+      <p class="settings-hint" id="removeAgentHint"></p>
+      <p class="settings-hint copyable" id="removeAgentPath"></p>
+      <div class="settings-footer">
+        <button class="button quiet" type="button" data-close-local autofocus>取消</button>
+        <button class="button" id="confirmRemoveAgentBtn" type="submit">确认移除</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="deleteProfileDialog" class="local-dialog" aria-labelledby="deleteProfileTitle" aria-describedby="deleteProfileHint">
+    <header class="settings-head"><h2 id="deleteProfileTitle">删除模型配置</h2></header>
+    <form id="deleteProfileForm">
+      <p class="settings-hint" id="deleteProfileHint"></p>
+      <div class="settings-footer">
+        <button class="button quiet" type="button" data-close-local autofocus>取消</button>
+        <button class="button skill-remove-button" type="submit">确认删除</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="deleteMcpDialog" class="local-dialog" aria-labelledby="deleteMcpTitle" aria-describedby="deleteMcpHint">
+    <header class="settings-head"><h2 id="deleteMcpTitle">删除 MCP 连接</h2></header>
+    <form id="deleteMcpForm" method="dialog">
+      <p class="settings-hint" id="deleteMcpHint"></p>
+      <div class="settings-footer">
+        <button class="button quiet" type="submit" value="cancel" autofocus>取消</button>
+        <button class="button skill-remove-button" type="submit" value="delete">确认删除</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="workspaceDialog" class="local-dialog" aria-labelledby="workspaceTitle">
+    <header class="settings-head"><h2 id="workspaceTitle">对话工作目录</h2><button type="button" class="button quiet" data-close-local>关闭</button></header>
+    <form id="workspaceForm">
+      <div class="settings-row">
+        <label for="workspaceInput">本地文件夹</label>
+        <div class="model-field">
+          <input id="workspaceInput" spellcheck="false" placeholder="留空为纯聊天">
+          <button type="button" class="button" data-choose-folder="workspaceInput" hidden>浏览</button>
+        </div>
+      </div>
+      <div class="settings-footer">
+        <p class="settings-status" role="status"></p>
+        <button class="button primary" type="submit">应用</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="settings" class="settings-dialog" aria-labelledby="settingsTitle">
+    <header class="settings-head">
+      <h2 id="settingsTitle">设置</h2>
+      <button type="button" class="button quiet" id="closeSettings">关闭</button>
+    </header>
+    <div class="settings-layout">
+      <div class="settings-tabs" role="tablist" aria-label="设置分类" aria-orientation="vertical">
+        <button type="button" class="button quiet settings-tab" role="tab" id="modelsTab" aria-selected="true" aria-controls="modelsPanel">模型</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="permissionsTab" aria-selected="false" aria-controls="permissionsPanel" tabindex="-1">权限</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="skillPoolTab" aria-selected="false" aria-controls="skillPoolPanel" tabindex="-1">技能池</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="mcpTab" aria-selected="false" aria-controls="mcpPanel" tabindex="-1">MCP 连接</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="storageTab" aria-selected="false" aria-controls="storagePanel" tabindex="-1">本地数据</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="appearanceTab" aria-selected="false" aria-controls="appearancePanel" tabindex="-1">外观</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="aboutTab" aria-selected="false" aria-controls="aboutPanel" tabindex="-1">关于</button>
+      </div>
+      <section class="settings-panel" id="modelsPanel" role="tabpanel" aria-labelledby="modelsTab">
+        <h3>模型配置</h3>
+        <form id="settingsForm">
+          <div class="settings-row">
+            <label for="profileSelect">配置档案</label>
+            <div class="model-field">
+              <select id="profileSelect"></select>
+              <button class="button quiet skill-remove-button" type="button" id="deleteProfileBtn" hidden>删除配置</button>
+            </div>
+          </div>
+          <div class="settings-pair">
+            <label class="settings-row">配置名称
+              <input type="text" id="profileName" placeholder="例如 本地 Ollama" autocomplete="off">
+            </label>
+            <label class="settings-row">服务商
+              <select id="providerSelect">
+                <option value="openai">OpenAI / 兼容</option>
+                <option value="anthropic">Anthropic</option>
+                <option value="gemini">Gemini</option>
+              </select>
+            </label>
+          </div>
+          <label class="settings-row">接口地址（可选）
+            <input type="text" id="baseUrlInput" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://localhost:11434/v1">
+          </label>
+          <div class="settings-pair">
+            <label class="settings-row">API 密钥（可选）
+              <input type="password" id="apiKeyInput" autocomplete="off" spellcheck="false" placeholder="输入服务商的 API 密钥">
+            </label>
+            <label class="settings-row">密钥环境变量（可选）
+              <input type="text" id="keyEnvInput" autocomplete="off" spellcheck="false" placeholder="例如 LOCAL_MODEL_API_KEY">
+            </label>
+          </div>
+          <div class="settings-row saved-key-row" id="clearKeyRow" hidden>
+            <span class="saved-key-summary">已保存密钥 <code class="saved-key-pill" id="savedKeyHint"></code></span>
+            <label class="saved-key-clear"><input type="checkbox" id="clearKeyCheck"> 清除已保存密钥</label>
+          </div>
+          <p class="settings-hint">可直接填写密钥，也可使用环境变量。直接填写的密钥由当前 Windows 帐户加密保存。</p>
+          <div class="settings-row">
+            <label for="modelInput">添加模型</label>
+            <div class="model-field">
+              <input type="text" id="modelInput" autocomplete="off" spellcheck="false" placeholder="输入模型 ID">
+              <div class="model-actions">
+                <button class="button" type="button" id="addModelBtn">添加</button>
+                <button class="button" type="button" id="fetchModelsBtn">获取模型列表</button>
+              </div>
+            </div>
+            <div class="model-catalog" id="modelResults" role="group" aria-label="接口返回的模型" hidden></div>
+            <div class="model-actions" id="catalogActions" hidden><button class="button" type="button" id="addCatalogModels">添加所选模型</button></div>
+            <span class="settings-hint" id="modelFetchStatus" role="status"></span>
+          </div>
+          <div class="settings-row">
+            <label for="profileModels">已添加模型（用于测试和应用）</label>
+            <div class="model-field">
+              <select id="profileModels"></select>
+              <button class="button" type="button" id="removeModelBtn">移除此模型</button>
+            </div>
+          </div>
+          <label class="settings-row" id="reasoningEffortRow" hidden>思考强度
+            <select id="reasoningEffort" aria-describedby="reasoningEffortHint">
+              <option value="">模型默认</option>
+              <option value="low">低</option>
+              <option value="medium">中</option>
+              <option value="high">高</option>
+            </select>
+            <span class="settings-hint" id="reasoningEffortHint">按模型保存。修改后可用「测试连通性」检查接口是否支持所选档位。</span>
+          </label>
+          <label class="settings-row" id="contextBudgetRow">上下文预算（Token，可选）
+            <input type="number" id="contextBudgetInput" min="4096" max="2000000" step="1000" placeholder="留空默认 100000（适配 128k+ 模型）" aria-describedby="contextBudgetHint">
+            <span class="settings-hint" id="contextBudgetHint">按模型保存。本地小模型（如 32k）可填 24000，大窗模型（200k+）可按需调高。</span>
+          </label>
+          <div class="model-checks">
+            <button class="button" type="button" id="checkConnectivityBtn">测试连通性</button>
+            <button class="button" type="button" id="checkVisionBtn">测试识图</button>
+            <span class="settings-hint" id="modelCheckStatus" role="status"></span>
+          </div>
+          <label class="settings-row" id="globalDefaultRow"><span><input type="checkbox" id="defaultProfileCheck"> 将所选模型设为新会话默认</span></label>
+          <div class="settings-footer">
+            <p class="settings-status" id="configStatus" role="status"></p>
+            <button class="button primary" id="applyConfigBtn">保存并应用</button>
+          </div>
+        </form>
+      </section>
+      <section class="settings-panel" id="permissionsPanel" role="tabpanel" aria-labelledby="permissionsTab" hidden>
+        <h3>会话权限</h3>
+        <p class="settings-hint" id="dedicatedAgentPermissions" hidden>此会话使用当前 Agent 的运行权限。可在侧栏「配置 → 运行权限」调整。</p>
+        <form id="permissionsForm">
+          <label class="settings-row"><span><input type="checkbox" id="autoApproveCheck" aria-describedby="permissionHint"> 自动批准文件写入和命令执行</span></label>
+          <p class="settings-hint" id="permissionHint">仅在当前打开的会话中生效。默认需要逐次确认，切换或重新打开会话后恢复默认。</p>
+          <div class="settings-footer">
+            <p class="settings-status" id="permissionStatus" role="status"></p>
+            <button class="button primary" id="applyPermissionsBtn">应用权限</button>
+          </div>
+        </form>
+      </section>
+      <section class="settings-panel" id="skillPoolPanel" role="tabpanel" aria-labelledby="skillPoolTab" hidden>
+        <div class="skill-section-head">
+          <h3>技能池</h3>
+          <button class="button quiet" type="button" data-open-skill-directory="pool">打开存放目录</button>
+        </div>
+        <p class="settings-hint" id="skillPoolEmpty">暂无已安装技能。</p>
+        <ul class="settings-skill-list" id="skillPoolList" aria-label="技能池中的技能"></ul>
+        <form id="skillPoolForm">
+          <div class="settings-row">
+            <label for="poolSkillFolder">技能文件夹</label>
+            <div class="model-field">
+              <input id="poolSkillFolder" required spellcheck="false" placeholder="输入完整路径" aria-describedby="poolSkillHint">
+              <button type="button" class="button" data-choose-folder="poolSkillFolder" hidden>浏览</button>
+            </div>
+            <span class="settings-hint" id="poolSkillHint">选择含有 SKILL.md 的文件夹。安装后，可在 Agent 配置里按需导入。</span>
+          </div>
+          <div class="settings-footer">
+            <p class="settings-status" role="status"></p>
+            <button class="button primary" id="installPoolSkillBtn" type="submit" disabled>安装到技能池</button>
+          </div>
+        </form>
+      </section>
+      <section class="settings-panel" id="mcpPanel" role="tabpanel" aria-labelledby="mcpTab" hidden>
+        <fieldset class="appearance-fields" id="mcpListFields">
+          <div class="skill-section-head">
+            <h3>已保存的连接</h3>
+            <div class="skill-list-actions">
+              <button class="button" id="addUnityMcpBtn" type="button" hidden>添加 Unity MCP</button>
+              <button class="button" id="newMcpBtn" type="button" disabled>新建连接</button>
+            </div>
+          </div>
+          <ul class="settings-skill-list" id="mcpConnectionList" aria-label="已保存的 MCP 连接"></ul>
+          <p class="settings-hint" id="mcpEmpty" hidden>此数据目录暂无 MCP 连接。</p>
+          <p class="settings-hint copyable" id="mcpConfigPath" hidden></p>
+        </fieldset>
+        <p class="settings-status" id="mcpStatus" role="status"></p>
+        <form id="mcpForm" hidden>
+          <h4 id="mcpEditorTitle"></h4>
+          <fieldset class="appearance-fields" id="mcpFields">
+            <label class="settings-row">名称<input id="mcpName" required maxlength="80"></label>
+            <label class="settings-row">连接方式
+              <select id="mcpTransport"><option value="stdio">本地程序（STDIO）</option><option value="http">Streamable HTTP</option></select>
+            </label>
+            <div id="mcpStdioFields">
+              <label class="settings-row">程序路径或命令<input id="mcpCommand" required spellcheck="false"></label>
+              <label class="settings-row">启动参数<textarea id="mcpArgs" rows="2" spellcheck="false" placeholder='["--mcp"]'></textarea>
+                <span class="settings-hint">按 JSON 字符串数组填写。测试连接会启动此程序。</span>
+              </label>
+            </div>
+            <div id="mcpHttpFields" hidden>
+              <label class="settings-row">服务地址<input id="mcpUrl" type="url" spellcheck="false" placeholder="http://127.0.0.1:8080/mcp"></label>
+              <label class="settings-row">Bearer 令牌环境变量（可选）<input id="mcpBearerEnv" spellcheck="false"></label>
+            </div>
+            <p class="settings-hint" id="mcpEditHint" hidden>更改连接目标或认证配置后，需要重新测试并在 Agent 中勾选工具。</p>
+            <div class="approval-actions">
+              <button class="button primary" type="submit">保存连接</button>
+              <button class="button" id="testMcpBtn" type="button" disabled>测试连接</button>
+              <button class="button quiet" id="closeMcpEditor" type="button">关闭</button>
+            </div>
+          </fieldset>
+        </form>
+        <div id="mcpDiscoveredTools"></div>
+      </section>
+      <section class="settings-panel" id="appearancePanel" role="tabpanel" aria-labelledby="appearanceTab" hidden>
+        <h3>外观</h3>
+        <form id="appearanceForm">
+          <fieldset class="appearance-fields" id="appearanceFields" disabled>
+            <fieldset class="theme-options">
+              <legend>配色</legend>
+              <div class="theme-grid">
+                <label class="theme-choice">
+                  <input type="radio" name="theme" value="graphite" checked>
+                  <span>灰白</span><span class="theme-swatch graphite" aria-hidden="true"></span>
+                </label>
+                <label class="theme-choice">
+                  <input type="radio" name="theme" value="linen">
+                  <span>亚麻暖白</span><span class="theme-swatch linen" aria-hidden="true"></span>
+                </label>
+                <label class="theme-choice">
+                  <input type="radio" name="theme" value="slate">
+                  <span>深岩蓝灰</span><span class="theme-swatch slate" aria-hidden="true"></span>
+                </label>
+              </div>
+            </fieldset>
+            <div class="settings-pair appearance-typography">
+              <label class="settings-row">界面字体
+                <select id="appearanceFont" name="font">
+                  <option value="yahei">微软雅黑 UI</option>
+                  <option value="system">系统默认</option>
+                  <option value="serif">宋体</option>
+                </select>
+              </label>
+              <label class="settings-row">
+                <span>基础字号 <output id="fontSizeOutput" for="appearanceSize">15 px</output></span>
+                <input id="appearanceSize" name="font_size" type="range" min="13" max="19" value="15">
+              </label>
+            </div>
+          </fieldset>
+          <div class="settings-footer">
+            <p class="settings-status" id="appearanceStatus" role="status">正在读取外观设置…</p>
+            <button class="button primary" id="saveAppearanceBtn" disabled>保存外观</button>
+          </div>
+        </form>
+      </section>
+      <section class="settings-panel" id="storagePanel" role="tabpanel" aria-labelledby="storageTab" tabindex="0" hidden>
+        <h3>本地数据</h3>
+        <div class="settings-row data-location">
+          <strong>当前会话工作区</strong>
+          <code id="settingsWorkspace" class="copyable">连接后显示</code>
+        </div>
+        <div class="settings-row data-location">
+          <strong>聊天记录数据库</strong>
+          <code id="dataPath" class="copyable">连接后显示</code>
+          <button class="button" type="button" id="copyPathBtn" disabled>复制路径</button>
+        </div>
+      </section>
+      <section class="settings-panel" id="aboutPanel" role="tabpanel" aria-labelledby="aboutTab" tabindex="0" hidden>
+        <div class="about-hero">
+          <span class="about-mark" aria-hidden="true">H</span>
+          <div class="about-hero-copy">
+            <div class="about-title-row">
+              <h3>HarnessWK</h3>
+              <span class="about-version-pill" id="aboutVersion">v0.1.0</span>
+            </div>
+            <p class="about-tagline">透明、可控的本地 AI Agent 桌面工作台</p>
+          </div>
+        </div>
+        <dl class="about-facts">
+          <div><dt>运行方式</dt><dd id="aboutRuntime">—</dd></div>
+          <div><dt>操作系统</dt><dd id="aboutPlatform">—</dd></div>
+          <div><dt>Python 版本</dt><dd id="aboutPython">—</dd></div>
+          <div><dt>Unity MCP</dt><dd id="aboutUnityTools">—</dd></div>
+          <div class="about-fact-wide"><dt>数据目录</dt><dd id="aboutStorageRoot" class="copyable">—</dd></div>
+          <div class="about-fact-wide" id="aboutLogRow" hidden><dt>运行日志</dt><dd id="aboutLogFile" class="copyable">—</dd></div>
+        </dl>
+        <div class="about-actions">
+          <button class="button" type="button" data-open-skill-directory="storage">打开数据目录</button>
+          <button class="button" type="button" id="copyAboutInfoBtn" disabled>复制环境信息</button>
+        </div>
+        <ul class="about-features">
+          <li><strong>透明可审阅</strong><span>每次文件改动、工具调用与 Token 消耗均可逐轮追溯</span></li>
+          <li><strong>审批可控</strong><span>写入、命令执行与 Unity 修改先预览后确认，支持断点恢复</span></li>
+          <li><strong>独立 Agent 隔离</strong><span>独立维护技能、长期记忆、MCP 工具权限与会话历史</span></li>
+          <li><strong>原生 Unity 协同</strong><span>支持场景检查、组件编辑、Console 报错排查与资源断链体检</span></li>
+        </ul>
+        <p class="settings-status" id="aboutStatus" role="status"></p>
+      </section>
+    </div>
+  </dialog>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
+

@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import json
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from pathlib import Path
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def test_unity_relay(exe: Path) -> int:
+    relay = subprocess.Popen(
+        [str(exe), "--unity-relay"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+    assert relay.stdin is not None and relay.stdout is not None
+    try:
+        init_req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"
+        list_req = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n"
+        relay.stdin.write((init_req + list_req).encode("utf-8"))
+        relay.stdin.flush()
+        relay.stdin.close()
+        lines = [line.decode("utf-8", errors="replace").strip() for line in relay.stdout.readlines() if line.strip()]
+        assert len(lines) >= 2, f"Expected 2 relay responses, got: {lines}"
+        r1 = json.loads(lines[0])
+        r2 = json.loads(lines[1])
+        assert r1["id"] == 1 and "protocolVersion" in r1["result"], r1
+        tools = [t["name"] for t in r2["result"]["tools"]]
+        for expected in ("unity_selection", "unity_refresh", "unity_audit_missing", "unity_capture_view", "unity_playmode"):
+            assert expected in tools, f"Missing tool {expected} in {tools}"
+        return len(tools)
+    finally:
+        relay.wait(timeout=5)
+
+
+def test_shell_gate(exe: Path) -> None:
+    gate = subprocess.run(
+        [str(exe), "--shell-gate", "echo HARNESSWK_GATE_OK"],
+        input=b"1",
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+        timeout=10,
+    )
+    assert gate.returncode == 0 and b"HARNESSWK_GATE_OK" in gate.stdout, (
+        gate.returncode, gate.stdout, gate.stderr,
+    )
+
+
+def test_server_and_assets(exe: Path) -> None:
+    internal = exe.parent / "_internal"
+    for rel in (
+        "harness/desktop/static/index.html",
+        "harness/desktop/static/app.js",
+        "harness/desktop/builtin_skills/unity-development/SKILL.md",
+        "harness/desktop/unity_plugin/Editor/HarnessEditorAudit.cs",
+    ):
+        assert (internal / rel).is_file(), f"Missing bundled asset: {rel}"
+
+    port = _free_port()
+    with tempfile.TemporaryDirectory(prefix="harnesswk-smoke-") as tmp:
+        proc = subprocess.Popen(
+            [str(exe), "--workspace", tmp, "--no-window", "--port", str(port)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        try:
+            deadline = time.monotonic() + 15.0
+            health = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    log_path = Path(tmp) / ".harnesswk" / "desktop.log"
+                    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+                    raise AssertionError(f"HarnessWK.exe exited early ({proc.returncode}). Log:\n{log_text}")
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as resp:
+                        health = json.loads(resp.read().decode("utf-8"))
+                        break
+                except OSError:
+                    time.sleep(0.2)
+            assert health and health.get("status") == "ok", f"Health check failed: {health}"
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as resp:
+                html = resp.read().decode("utf-8")
+                assert "HarnessWK" in html and "/static/app.js" in html
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/app.js", timeout=2) as resp:
+                assert len(resp.read()) > 10_000
+
+            # Verify SQLite DB and builtin skill-pool initialized cleanly inside frozen exe
+            assert (Path(tmp) / ".harnesswk" / "sessions.sqlite3").is_file()
+            assert (Path(tmp) / ".harnesswk" / "skill-pool" / "unity-development" / "SKILL.md").is_file()
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: smoke_test_exe.py <path-to-HarnessWK.exe>")
+    exe = Path(sys.argv[1]).resolve()
+    assert exe.is_file(), f"Not found: {exe}"
+    tool_count = test_unity_relay(exe)
+    test_shell_gate(exe)
+    test_server_and_assets(exe)
+    print(f"SMOKE_OK unity_tools={tool_count} exe={exe}")
+
+
+if __name__ == "__main__":
+    main()

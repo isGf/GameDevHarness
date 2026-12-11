@@ -1,0 +1,200 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
+
+from harness.core.provider import OPENAI_COMPATIBLE_PROVIDERS
+from harness.desktop.model_catalog import fetch_model_ids
+from harness.desktop.runtime import REASONING_EFFORT, STATIC_DIR, DesktopContext, valid_local_origin
+from harness.desktop.sessions import AppearancePreferences
+from harness.desktop.unity_mcp import UNITY_MCP_ID, unity_connection
+from harness.mcp.client import McpError
+from harness.mcp.config import McpConnection, McpServerConfig, load_mcp_config, save_mcp_config
+from harness.mcp.tools import discover_tools
+
+
+def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.middleware("http")
+    async def no_cache_ui(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/")
+    async def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/api/health")
+    async def health() -> JSONResponse:
+        initial = ctx.new_session()
+        return JSONResponse({
+            "status": "ok",
+            "workspace": str(ctx.workspace),
+            "provider": initial.provider,
+            "model": initial.model,
+        })
+
+    @app.post("/api/mcp")
+    async def configure_mcp(request: Request, payload: dict[str, Any]) -> JSONResponse:
+        if request.url.hostname not in {"127.0.0.1", "localhost", "::1"} or not valid_local_origin(request):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        try:
+            configs = load_mcp_config(ctx.mcp_path)
+            action = payload.get("action")
+            connection_id = payload.get("id")
+            if connection_id is not None and (not isinstance(connection_id, str) or connection_id not in configs):
+                raise ValueError("找不到这个 MCP 连接，请刷新列表。")
+            existing = configs.get(connection_id)
+            if action == "list":
+                pass
+            elif action == "add_unity" and os.name == "nt":
+                ctx.add_unity_connection(configs)
+            elif action == "save":
+                if connection_id == UNITY_MCP_ID:
+                    raise ValueError("Unity MCP 使用内置连接。")
+                settings = McpConnection.model_validate(payload.get("connection"))
+                if any(
+                    item.id != connection_id and item.name.casefold() == settings.name.casefold()
+                    for item in configs.values()
+                ):
+                    raise ValueError("已有同名 MCP 连接。")
+                # Keep grants for cosmetic edits. A changed destination needs fresh tool selections.
+                cosmetic = {"name", "timeout_seconds"}
+                same_target = existing and (
+                    existing.model_dump(exclude=cosmetic | {"id", "tools", "server_name"})
+                    == settings.model_dump(exclude=cosmetic)
+                )
+                if existing and same_target:
+                    config = existing.model_copy(update=settings.model_dump())
+                else:
+                    config = McpServerConfig(**settings.model_dump())
+                    if existing:
+                        del configs[existing.id]
+                configs[config.id] = config
+                save_mcp_config(ctx.mcp_path, configs)
+            elif action == "delete" and existing:
+                del configs[existing.id]
+                save_mcp_config(ctx.mcp_path, configs)
+            elif action == "test" and existing:
+                if connection_id == UNITY_MCP_ID:
+                    await discover_tools(unity_connection())
+                else:
+                    server_name, tools = await discover_tools(existing)
+                    configs = load_mcp_config(ctx.mcp_path)
+                    if configs.get(existing.id) != existing:
+                        raise ValueError("测试期间连接配置已更改，请重新测试。")
+                    updated = McpServerConfig.model_validate({
+                        **existing.model_dump(), "server_name": server_name, "tools": tools,
+                    })
+                    configs[existing.id] = updated
+                    save_mcp_config(ctx.mcp_path, configs)
+            else:
+                raise ValueError("无效的 MCP 操作。")
+            if UNITY_MCP_ID in configs:
+                configs[UNITY_MCP_ID] = unity_connection()
+            return JSONResponse({
+                "connections": [config.model_dump() for config in configs.values()],
+                "config_path": str(ctx.mcp_path),
+                "unity_available": os.name == "nt",
+                "unity_id": UNITY_MCP_ID,
+            })
+        except ValidationError as exc:
+            error = exc.errors(include_input=False)[0]["msg"].removeprefix("Value error, ")
+        except (ValueError, McpError, TimeoutError) as exc:
+            error = str(exc) or "MCP 连接超时。"
+        except OSError:
+            error = "无法读取或保存 MCP 配置。"
+        return JSONResponse({"error": error}, status_code=400)
+
+    @app.get("/api/appearance")
+    def get_appearance() -> AppearancePreferences:
+        return ctx.store.appearance()
+
+    @app.put("/api/appearance", response_model=None)
+    def put_appearance(request: Request, preferences: AppearancePreferences) -> AppearancePreferences | JSONResponse:
+        if not valid_local_origin(request):
+            return JSONResponse({"error": "请求来源无效。"}, status_code=403)
+        ctx.store.save_appearance(preferences)
+        return preferences
+
+    @app.post("/api/models")
+    async def list_models(request: Request, payload: dict[str, Any]) -> JSONResponse:
+        if not valid_local_origin(request):
+            return JSONResponse({"error": "请求来源无效。"}, status_code=403)
+        try:
+            connection, key = ctx.model_connection(payload)
+            return JSONResponse({"models": await fetch_model_ids(connection, key)})
+        except ValidationError as exc:
+            message = exc.errors(include_input=False)[0]["msg"].removeprefix("Value error, ")
+        except httpx.HTTPStatusError as exc:
+            message = f"获取失败（HTTP {exc.response.status_code}），请检查接口地址和密钥。"
+        except (httpx.TimeoutException, TimeoutError):
+            message = "获取模型列表超时，请检查接口是否可访问。"
+        except (httpx.HTTPError, sqlite3.Error):
+            message = "无法获取模型列表，请检查接口地址和网络。"
+        except json.JSONDecodeError:
+            message = "服务端返回了无法识别的模型列表。"
+        except ValueError as exc:
+            message = str(exc)
+        return JSONResponse({"error": message}, status_code=400)
+
+    @app.post("/api/models/check")
+    async def model_check(request: Request, payload: dict[str, Any]) -> JSONResponse:
+        if not valid_local_origin(request):
+            return JSONResponse({"error": "请求来源无效。"}, status_code=403)
+        model = payload.get("model")
+        kind = payload.get("kind")
+        if not isinstance(model, str) or not model.strip():
+            return JSONResponse({"error": "请填写模型名称。"}, status_code=400)
+        if kind not in ("connectivity", "vision"):
+            return JSONResponse({"error": "无效的测试类型。"}, status_code=400)
+        try:
+            connection, key = ctx.model_connection(payload)
+            model = model.strip()
+            effort = REASONING_EFFORT.validate_python(payload.get("reasoning_effort"))
+            if effort and connection.provider not in OPENAI_COMPATIBLE_PROVIDERS:
+                raise ValueError("当前接口类型不支持设置思考强度。")
+            result = await ctx.check_model_fn(
+                connection, model, vision=kind == "vision", entered_key=key,
+                reasoning_effort=effort,
+            )
+            if kind == "vision":
+                profile_id = str(payload.get("profile_id") or "")
+                saved = not key and bool(profile_id) and ctx.store.record_vision_check(
+                    profile_id, connection, model, result["passed"]
+                )
+                result["vision_saved"] = saved
+                if result["passed"] and not saved:
+                    result["vision_proof"] = ctx.vision_proof(connection, key, profile_id, model)
+            return JSONResponse(result)
+        except ValidationError as exc:
+            message = exc.errors(include_input=False)[0]["msg"].removeprefix("Value error, ")
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            hint = {
+                401: "请检查 API 密钥。",
+                403: "请检查 API 密钥及模型权限。",
+                404: "请检查接口地址和模型名称。",
+                429: "请检查服务商的请求频率或额度限制。",
+            }.get(status, "请检查接口地址和模型配置。")
+            message = f"服务商拒绝了请求（HTTP {status}）。{hint}"
+        except (httpx.TimeoutException, TimeoutError):
+            return JSONResponse({"error": "测试超时，请检查接口是否可访问。"}, status_code=504)
+        except (httpx.HTTPError, httpx.InvalidURL, sqlite3.Error):
+            message = "无法完成测试，请检查接口地址和网络。"
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            message = "服务端返回了无法识别的响应。"
+        except ValueError as exc:
+            message = str(exc)
+        return JSONResponse({"error": message}, status_code=400)

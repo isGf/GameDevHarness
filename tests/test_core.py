@@ -1,0 +1,2456 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from harness.core.context import ContextManager
+from harness.core.loop import AgentLoop
+from harness.core.provider import ModelProvider, StreamCallback
+from harness.core.types import (
+    Message,
+    ModelResponse,
+    RunCompleteEvent,
+    TextDeltaEvent,
+    ToolCall,
+    ToolCallEvent,
+    ToolResult,
+    ToolResultEvent,
+    ToolSchema,
+    Usage,
+)
+from harness.observability.trace import TraceLogger
+from harness.safety.policy import SafetyPolicy
+from harness.tools.fs import register_fs_tools
+from harness.tools.registry import ToolRegistry
+
+
+class MockProvider(ModelProvider):
+    def __init__(self, responses: list[ModelResponse]) -> None:
+        super().__init__(model="mock-model")
+        self._responses = list(responses)
+        self.calls: list[list[Message]] = []
+
+    async def generate(
+        self,
+        messages: list[Message],
+        tools: list[ToolSchema] | None = None,
+        system_prompt: str = "",
+        stream_callback: StreamCallback | None = None,
+    ) -> ModelResponse:
+        self.calls.append(list(messages))
+        resp = self._responses.pop(0)
+        if stream_callback and resp.content:
+            res = stream_callback(resp.content)
+            if hasattr(res, "__await__"):
+                await res
+        return resp
+
+
+def test_safety_policy_workspace_containment(tmp_path: Path) -> None:
+    policy = SafetyPolicy(workspace_root=tmp_path)
+    inside = policy.resolve_path("sub/file.txt")
+    assert inside == (tmp_path / "sub" / "file.txt").resolve()
+
+    with pytest.raises(PermissionError):
+        policy.resolve_path("../outside.txt")
+
+    assert not policy.requires_approval("read")
+    assert policy.requires_approval("write")
+    assert policy.requires_approval("exec")
+
+
+def test_context_truncation_and_spill(tmp_path: Path) -> None:
+    ctx = ContextManager(max_tool_output_chars=2500, spill_dir=tmp_path / "spill")
+    long_text = "A" * 5000
+    ctx.add_tool_result(
+        ToolResult(tool_call_id="tc_1", name="read_file", content=long_text)
+    )
+    stored = ctx.messages[0].content
+    assert "TRUNCATED" in stored
+    assert (tmp_path / "spill" / "tc_1.txt").read_text(encoding="utf-8") == long_text
+
+
+@pytest.mark.asyncio
+async def test_fs_tools_and_registry(tmp_path: Path) -> None:
+    policy = SafetyPolicy(workspace_root=tmp_path, auto_approve_write=True)
+    registry = ToolRegistry()
+    register_fs_tools(registry, policy)
+
+    res_write = await registry.execute(
+        ToolCall(id="1", name="write_file", arguments={"path": "hello.py", "content": "x = 1\ny = 2\n"})
+    )
+    assert not res_write.is_error
+
+    res_edit = await registry.execute(
+        ToolCall(id="2", name="edit_file", arguments={"path": "hello.py", "target": "x = 1", "replacement": "x = 42"})
+    )
+    assert not res_edit.is_error
+
+    res_read = await registry.execute(
+        ToolCall(id="3", name="read_file", arguments={"path": "hello.py"})
+    )
+    assert "1: x = 42" in res_read.content
+
+    res_bad = await registry.execute(
+        ToolCall(id="4", name="read_file", arguments={})
+    )
+    assert res_bad.is_error
+    assert "validation error" in res_bad.content.lower()
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_tool_call_and_trace(tmp_path: Path) -> None:
+    policy = SafetyPolicy(workspace_root=tmp_path, auto_approve_write=True)
+    registry = ToolRegistry()
+    register_fs_tools(registry, policy)
+    context = ContextManager(system_prompt="test")
+    trace = TraceLogger(trace_dir=tmp_path / "traces", session_id="test_sess")
+
+    provider = MockProvider(
+        responses=[
+            ModelResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(
+                        id="call_1",
+                        name="write_file",
+                        arguments={"path": "note.txt", "content": "hello harness"},
+                    )
+                ],
+                usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15, cached_input_tokens=4),
+            ),
+            ModelResponse(
+                content="Done writing note.txt.",
+                tool_calls=[],
+                usage=Usage(input_tokens=20, output_tokens=8, total_tokens=28),
+            ),
+        ]
+    )
+
+    loop = AgentLoop(
+        provider=provider,
+        context=context,
+        registry=registry,
+        policy=policy,
+        trace=trace,
+    )
+
+    events = [ev async for ev in loop.run("Create note.txt")]
+    assert any(isinstance(e, ToolCallEvent) for e in events)
+    assert any(isinstance(e, ToolResultEvent) and not e.tool_result.is_error for e in events)
+    assert any(isinstance(e, TextDeltaEvent) and "Done" in e.text for e in events)
+    complete = [e for e in events if isinstance(e, RunCompleteEvent)]
+    assert len(complete) == 1
+    assert complete[0].turns == 2
+    assert complete[0].total_usage.total_tokens == 43
+    assert complete[0].total_usage.cached_input_tokens == 4
+    assert complete[0].total_usage.cache_reported_input_tokens == 10
+    assert complete[0].total_usage.reported_calls == 2
+    assert (tmp_path / "note.txt").read_text(encoding="utf-8") == "hello harness"
+
+    trace_lines = [json.loads(line) for line in trace.file_path.read_text(encoding="utf-8").splitlines()]
+    event_names = [r["event"] for r in trace_lines]
+    assert "run_start" in event_names
+    assert "tool_call" in event_names
+    assert "tool_result" in event_names
+    assert "run_complete" in event_names
+
+
+def test_desktop_server_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi import WebSocketDisconnect
+    from fastapi.testclient import TestClient
+    from harness.desktop.server import create_app
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    app = create_app(
+        default_workspace=tmp_path,
+        default_provider="openai",
+        default_model="gpt-4.1",
+    )
+    client = TestClient(app)
+
+    res_health = client.get("/api/health")
+    assert res_health.status_code == 200
+    assert res_health.json()["status"] == "ok"
+
+    res_index = client.get("/")
+    assert res_index.status_code == 200
+    assert "HarnessWK" in res_index.text
+
+    with pytest.raises(WebSocketDisconnect) as rejected:
+        with client.websocket_connect("/ws", headers={"origin": "https://example.com"}):
+            pytest.fail("An unrelated browser origin opened the desktop WebSocket")
+    assert rejected.value.code == 1008
+
+    with client.websocket_connect(
+        "ws://127.0.0.1:9999/ws", headers={"origin": "http://127.0.0.1:9999"}
+    ) as ws:
+        info = ws.receive_json()
+        assert info["type"] == "session_info"
+        assert info["model"] == "gpt-4.1"
+        ws.send_json({"type": "clear"})
+        cleared = ws.receive_json()
+        assert cleared["type"] == "cleared"
+
+
+def test_desktop_restores_session_and_continues_in_saved_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    first = MockProvider([
+        ModelResponse(tool_calls=[
+            ToolCall(id="write", name="write_file", arguments={"path": "note.txt", "content": "hello"})
+        ]),
+        ModelResponse(content="已创建 note.txt。"),
+    ])
+    resumed = MockProvider([
+        ModelResponse(tool_calls=[
+            ToolCall(id="read", name="read_file", arguments={"path": "note.txt"})
+        ]),
+        ModelResponse(content="已验证 note.txt。"),
+    ])
+    providers = iter([first, resumed])
+    monkeypatch.setattr(server, "create_provider", lambda **_: next(providers))
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            assert ws.receive_json()["sessions"] == []
+            ws.send_json({
+                "type": "update_config", "workspace": str(workspace), "model": "saved-model",
+            })
+            assert ws.receive_json()["workspace"] == str(workspace)
+            ws.send_json({"type": "user_message", "text": "创建 note.txt"})
+            assert ws.receive_json()["type"] == "tool_call"
+            assert ws.receive_json()["type"] == "approval_request"
+            ws.send_json({"type": "approval_response", "id": "write", "approved": True})
+            assert ws.receive_json()["is_error"] is False
+            assert ws.receive_json()["text"] == "已创建 note.txt。"
+            completed = ws.receive_json()
+            session_id = completed["id"]
+            assert completed["sessions"][0]["title"] == "创建 note.txt"
+            ws.send_json({"type": "new_session"})
+            new = ws.receive_json()
+            assert new["id"] is None
+            assert new["transcript"] == []
+            assert new["sessions"][0]["id"] == session_id
+
+    assert (workspace / "note.txt").read_text(encoding="utf-8") == "hello"
+    assert not (tmp_path / "note.txt").exists()
+    assert (tmp_path / ".harnesswk" / "sessions.sqlite3").is_file()
+
+    with TestClient(server.create_app(default_workspace=tmp_path, default_model="other")) as client:
+        with client.websocket_connect("/ws") as ws:
+            assert ws.receive_json()["sessions"][0]["id"] == session_id
+            ws.send_json({"type": "open_session", "id": session_id})
+            restored = ws.receive_json()
+            assert restored["workspace"] == str(workspace)
+            assert restored["model"] == "saved-model"
+            assert restored["auto_approve"] is False
+            assert [event["type"] for event in restored["transcript"]] == [
+                "user_message", "tool_call", "tool_result", "text_delta", "run_complete",
+            ]
+            assert restored["transcript"][2]["id"] == "write"
+            ws.send_json({"type": "user_message", "text": "继续验证"})
+            assert ws.receive_json()["type"] == "tool_call"
+            assert "hello" in ws.receive_json()["content"]
+            assert ws.receive_json()["text"] == "已验证 note.txt。"
+            assert ws.receive_json()["id"] == session_id
+
+    restored_messages = resumed.calls[0]
+    assert [message.role for message in restored_messages] == [
+        "user", "assistant", "tool", "assistant", "user",
+    ]
+    assert restored_messages[2].tool_result.tool_call_id == "write"
+    assert restored_messages[-1].content == "继续验证"
+
+
+def test_desktop_config_feedback_and_defaults_survive_restart(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop.server import create_app
+
+    with TestClient(create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            initial = ws.receive_json()
+            assert Path(initial["data_path"]) == tmp_path / ".harnesswk" / "sessions.sqlite3"
+            ws.send_json({"type": "update_config", "provider": "gemini", "model": " "})
+            assert ws.receive_json()["type"] == "session_error"
+            ws.send_json({
+                "type": "update_config", "provider": "gemini", "model": "custom-model",
+                "auto_approve": True,
+            })
+            applied = ws.receive_json()
+            assert applied["config_applied"] is True
+            assert applied["model"] == "custom-model"
+            assert applied["auto_approve"] is True
+            assert applied["sessions"] == []
+
+    with TestClient(create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            restored = ws.receive_json()
+            assert restored["provider"] == "gemini"
+            assert restored["model"] == "custom-model"
+            assert restored["auto_approve"] is False
+
+
+def test_desktop_permission_changes_apply_to_current_session_only(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop.server import create_app
+
+    with TestClient(create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            initial = ws.receive_json()
+            assert initial["auto_approve"] is False
+            for enabled in (True, False, True):
+                ws.send_json({"type": "update_permissions", "auto_approve": enabled})
+                assert ws.receive_json() == {"type": "permissions_updated", "auto_approve": enabled}
+            ws.send_json({"type": "new_session"})
+            new = ws.receive_json()
+            assert new["auto_approve"] is False
+            assert new["profiles"] == initial["profiles"]
+            assert new["model"] == initial["model"]
+
+
+def test_desktop_can_stop_waiting_for_model_and_send_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+    from threading import Event
+
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    started = Event()
+    cancelled = Event()
+
+    class SlowProvider(MockProvider):
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+    slow = SlowProvider([])
+    quick = MockProvider([ModelResponse(content="已重新开始。")])
+    providers = iter([slow, quick])
+    monkeypatch.setattr(server, "create_provider", lambda **_: next(providers))
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "等很久的消息"})
+            assert started.wait(3)
+            ws.send_json({"type": "stop_run"})
+            assert ws.receive_json()["type"] == "run_stopped"
+            assert cancelled.is_set()
+            ws.send_json({"type": "user_message", "text": "新消息"})
+            assert ws.receive_json()["text"] == "已重新开始。"
+            assert ws.receive_json()["type"] == "run_complete"
+            assert [message.content for message in quick.calls[0]] == ["新消息"]
+
+
+def test_checkpoint_resumes_pending_tool_without_replaying_completed_write(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    first = MockProvider([ModelResponse(tool_calls=[
+        ToolCall(id="first", name="write_file", arguments={"path": "first.txt", "content": "first"}),
+        ToolCall(id="second", name="write_file", arguments={"path": "second.txt", "content": "second"}),
+    ], usage=Usage(total_tokens=10))])
+    second = MockProvider([ModelResponse(content="完成", usage=Usage(total_tokens=5))])
+    providers = iter([first, second])
+    monkeypatch.setattr(server, "create_provider", lambda **_: next(providers))
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "set_workspace", "workspace": str(workspace)})
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "写两个文件", "checkpoint_updates": True})
+            started = ws.receive_json()
+            assert started["type"] == "checkpoint_started"
+            ws.receive_json()
+            assert ws.receive_json()["type"] == "approval_request"
+            ws.send_json({"type": "approval_response", "id": "first", "approved": True})
+            assert ws.receive_json()["type"] == "tool_result"
+            assert ws.receive_json()["id"] == "second"
+            assert ws.receive_json()["type"] == "approval_request"
+            ws.send_json({"type": "stop_run"})
+            stopped = ws.receive_json()
+            assert stopped["id"] == started["id"] and stopped["can_resume"]
+    (workspace / "first.txt").write_text("user edit", encoding="utf-8")
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "open_session", "id": started["id"]})
+            assert ws.receive_json()["can_resume"]
+            ws.send_json({"type": "resume_run"})
+            assert ws.receive_json()["id"] == "second"
+            assert ws.receive_json()["type"] == "approval_request"
+            ws.send_json({"type": "approval_response", "id": "second", "approved": True})
+            assert not ws.receive_json()["is_error"]
+            assert ws.receive_json()["text"] == "完成"
+            complete = ws.receive_json()
+            assert complete["turns"] == 2 and complete["total_tokens"] == 15
+            ws.send_json({"type": "file_review", "conversation_id": started["id"]})
+            review = ws.receive_json()
+            assert review["tasks"] == [{"id": 0, "title": "写两个文件", "count": 2}]
+            assert [item["path"] for item in review["files"]] == [
+                str(workspace / "first.txt"), str(workspace / "second.txt"),
+            ]
+            assert "+first" in review["segments"][0]["lines"]
+    assert (workspace / "first.txt").read_text(encoding="utf-8") == "user edit"
+    assert (workspace / "second.txt").read_text(encoding="utf-8") == "second"
+
+
+async def test_resuming_uncertain_tool_does_not_execute_it(tmp_path):
+    context = ContextManager()
+    context.add_user("continue")
+    context.add_assistant(tool_calls=[ToolCall(
+        id="uncertain", name="write_file", arguments={"path": "out.txt", "content": "duplicate"},
+    )])
+    policy = SafetyPolicy(tmp_path, auto_approve_write=True)
+    registry = ToolRegistry()
+    register_fs_tools(registry, policy)
+    loop = AgentLoop(MockProvider([ModelResponse(content="done")]), context, registry, policy)
+    events = [event async for event in loop.run(None, interrupted_tool="uncertain")]
+    result = next(event.tool_result for event in events if isinstance(event, ToolResultEvent))
+    assert result.is_error and "Outcome unknown" in result.content
+    assert not (tmp_path / "out.txt").exists()
+
+
+def test_input_budget_preserves_tool_protocol_and_current_task():
+    context = ContextManager(input_budget=1500)
+    context.add_user("Retain this convention. " * 400)
+    context.add_assistant(content="A decision was made.")
+    context.add_user("Finish the current task")
+    context.add_assistant(tool_calls=[ToolCall(id="result", name="read_file")])
+    context.add_tool_result(ToolResult(tool_call_id="result", name="read_file", content="File evidence " * 500))
+    messages, prompt = context.model_context([])
+    assert [message.role for message in messages] == ["user", "assistant", "tool"]
+    assert messages[0].content == "Finish the current task"
+    assert "Earlier conversation excerpts" in prompt
+    assert messages[-1].tool_result.tool_call_id == "result"
+    assert "output compacted" in messages[-1].tool_result.content
+    assert len(context.messages[-1].content) > len(messages[-1].content)
+
+
+def test_long_current_task_compacts_finished_writes():
+    context = ContextManager(input_budget=1500)
+    context.add_user("Update both files")
+    context.add_assistant(tool_calls=[ToolCall(
+        id="large", name="write_file", arguments={"path": "first.txt", "content": "a" * 6000},
+    )])
+    context.add_tool_result(ToolResult(tool_call_id="large", name="write_file", content="File written"))
+    context.add_assistant(tool_calls=[ToolCall(id="last", name="read_file")])
+    context.add_tool_result(ToolResult(tool_call_id="last", name="read_file", content="Second file"))
+    messages, prompt = context.model_context([])
+    assert [message.role for message in messages] == ["user", "assistant", "tool"]
+    assert messages[-1].tool_result.tool_call_id == "last"
+    assert "Completed: write_file first.txt: File written" in prompt
+    assert len(context.messages) == 5
+
+
+def test_desktop_runs_across_agents_and_routes_approvals_by_session(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+
+    def provider_factory(**kwargs):
+        file = kwargs["model"]
+        return MockProvider([
+            ModelResponse(tool_calls=[ToolCall(
+                id="same-id", name="write_file", arguments={"path": f"{file}.txt", "content": file},
+            )]),
+            ModelResponse(content=f"{file} complete"),
+        ])
+
+    monkeypatch.setattr(server, "create_provider", provider_factory)
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+
+            def start(name):
+                ws.send_json({"type": "create_agent", "name": name, "parent": str(tmp_path)})
+                agent = ws.receive_json()
+                ws.send_json({"type": "set_workspace", "workspace": str(workspace)})
+                ws.receive_json()
+                ws.send_json({"type": "update_config", "provider": "openai", "model": name})
+                ws.receive_json()
+                ws.send_json({"type": "user_message", "text": name, "checkpoint_updates": True})
+                started = ws.receive_json()
+                assert started["type"] == "checkpoint_started"
+                assert ws.receive_json()["type"] == "tool_call"
+                assert ws.receive_json()["type"] == "approval_request"
+                return agent["agent_id"], started["id"]
+
+            first_agent, first_id = start("First")
+            second_agent, second_id = start("Second")
+
+            ws.send_json({"type": "approval_response", "conversation_id": first_id, "id": "same-id", "approved": True})
+            assert ws.receive_json()["conversation_id"] == first_id
+            assert ws.receive_json()["text"] == "First complete"
+            finished = ws.receive_json()
+            assert finished["id"] == first_id
+            assert finished["agent_activity"][second_agent]["approval"] == 1
+            assert (workspace / "First.txt").is_file()
+            assert not (workspace / "Second.txt").exists()
+
+            ws.send_json({"type": "open_session", "id": second_id})
+            info = ws.receive_json()
+            assert info["running"]
+            assert info["approval"]["id"] == "same-id"
+            assert info["sessions"][0]["run_status"] == "approval"
+            ws.send_json({"type": "stop_run", "conversation_id": second_id})
+            stopped = ws.receive_json()
+            assert stopped["type"] == "run_stopped" and stopped["can_resume"]
+            assert stopped["sessions"][0]["run_status"] == "paused"
+
+            ws.send_json({"type": "select_agent", "id": first_agent})
+            assert ws.receive_json()["sessions"][0]["id"] == first_id
+            ws.send_json({"type": "rename_session", "id": first_id, "title": "Renamed"})
+            assert ws.receive_json()["sessions"][0]["title"] == "Renamed"
+            ws.send_json({"type": "open_session", "id": first_id})
+            opened = ws.receive_json()
+            assert opened["transcript"][-2]["text"] == "First complete"
+            ws.send_json({"type": "delete_session", "id": first_id})
+            deleted = ws.receive_json()
+            assert deleted["id"] is None and deleted["sessions"] == [] and deleted["transcript"] == []
+            ws.send_json({"type": "open_session", "id": first_id})
+            assert ws.receive_json()["type"] == "session_error"
+
+
+def test_desktop_reasoning_effort_is_saved_per_model_and_applied(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    requests = []
+
+    def provider_factory(**kwargs):
+        requests.append(kwargs)
+        return MockProvider([ModelResponse(content="OK")])
+
+    monkeypatch.setattr(server, "create_provider", provider_factory)
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({
+                "type": "save_profile", "name": "Gateway", "provider": "openai-compatible",
+                "model": "a", "models": ["a", "b"], "model_reasoning": {"a": "high", "b": "low"},
+                "make_default": True,
+            })
+            saved = ws.receive_json()
+            assert saved["reasoning_effort"] == "high"
+            ws.send_json({"type": "new_session"})
+            assert ws.receive_json()["reasoning_effort"] == "high"
+            ws.send_json({"type": "select_profile", "profile_id": saved["profile_id"], "model": "b"})
+            assert ws.receive_json()["reasoning_effort"] == "low"
+            ws.send_json({"type": "user_message", "text": "Check"})
+            assert ws.receive_json()["text"] == "OK"
+            assert ws.receive_json()["type"] == "run_complete"
+    assert [(call["model"], call["reasoning_effort"]) for call in requests] == [("b", "low")]
+
+
+def test_session_history_migrates_paused_flag_and_rejects_a_stale_save(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from harness.desktop.sessions import RunCheckpoint, Session, SessionConflict, SessionStore
+
+    path = tmp_path / "legacy-sessions.db"
+    saved = Session(model="model", provider="openai", title="Old", revision=1, checkpoint=RunCheckpoint())
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                   updated_at TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL)""")
+        db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?, ?)",
+                   (saved.id, saved.title, "2026-01-01", saved.revision, saved.model_dump_json()))
+    store = SessionStore(path)
+    store.initialize()
+    assert store.list()[0]["run_status"] == "paused"
+    store.delete(saved.id)
+    with pytest.raises(SessionConflict):
+        store.save(saved)
+    assert store.list() == []
+
+
+def test_desktop_batch_approval_expires_after_the_run(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+
+    def write(file):
+        return ModelResponse(tool_calls=[ToolCall(
+            id=file, name="write_file", arguments={"path": file, "content": file},
+        )])
+
+    providers = iter([
+        MockProvider([write("one"), write("two"), ModelResponse(content="**Complete**")]),
+        MockProvider([write("three"), ModelResponse(content="Done")]),
+    ])
+    monkeypatch.setattr(server, "create_provider", lambda **_: next(providers))
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "set_workspace", "workspace": str(workspace)})
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "Write two files"})
+            assert ws.receive_json()["type"] == "tool_call"
+            assert ws.receive_json()["can_batch"]
+            ws.send_json({"type": "approval_response", "id": "one", "approved": True, "batch": True})
+            assert ws.receive_json()["type"] == "tool_result"
+            assert ws.receive_json()["id"] == "two"
+            assert ws.receive_json()["type"] == "tool_result"
+            assert ws.receive_json()["text"] == "**Complete**"
+            complete = ws.receive_json()
+            assert "<strong>Complete</strong>" in complete["preceding_html"]
+            ws.send_json({"type": "open_session", "id": complete["id"]})
+            assert "<strong>Complete</strong>" in ws.receive_json()["transcript"][-2]["html"]
+            ws.send_json({"type": "user_message", "text": "Write a third file"})
+            assert ws.receive_json()["type"] == "tool_call"
+            assert ws.receive_json()["type"] == "approval_request"
+            ws.send_json({"type": "approval_response", "id": "three", "approved": False})
+            assert ws.receive_json()["is_error"]
+            assert ws.receive_json()["text"] == "Done"
+            assert ws.receive_json()["type"] == "run_complete"
+    assert sorted(file.name for file in workspace.iterdir()) == ["one", "two"]
+
+
+def test_desktop_write_requires_fresh_approval_if_previewed_file_changes(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    target = workspace / "example.txt"
+    target.write_text("old\n", encoding="utf-8")
+    provider = MockProvider([
+        ModelResponse(tool_calls=[ToolCall(
+            id="overwrite", name="write_file", arguments={"path": target.name, "content": "new\n"},
+        )]),
+        ModelResponse(content="```python\nprint('<script>')\n```"),
+    ])
+    monkeypatch.setattr(server, "create_provider", lambda **_: provider)
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "set_workspace", "workspace": str(workspace)})
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "更新文件"})
+            assert ws.receive_json()["type"] == "tool_call"
+            approval = ws.receive_json()
+            assert approval["type"] == "approval_request"
+            assert approval["preview"]["lines"][-2:] == ["-old", "+new"]
+            target.write_text("external edit\n", encoding="utf-8")
+            ws.send_json({"type": "approval_response", "id": "overwrite", "approved": True, "batch": True})
+            renewed = ws.receive_json()
+            assert renewed["type"] == "approval_request" and renewed["preview"]["changed"]
+            assert renewed["preview"]["lines"][-2:] == ["-external edit", "+new"]
+            assert target.read_text(encoding="utf-8") == "external edit\n"
+            ws.send_json({"type": "approval_response", "id": "overwrite", "approved": True})
+            assert not ws.receive_json()["is_error"]
+            ws.receive_json()
+            complete = ws.receive_json()
+            assert 'class="nb">print</span>' in complete["preceding_html"]
+            assert "&lt;script&gt;" in complete["preceding_html"]
+    assert target.read_text(encoding="utf-8") == "new\n"
+
+
+def test_file_review_uses_saved_versions_for_batched_edits(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    target = workspace / "example.txt"
+    target.write_text("original\n", encoding="utf-8")
+
+    def edit(id, before, after):
+        return ToolCall(id=id, name="edit_file", arguments={
+            "path": target.name, "target": before, "replacement": after,
+        })
+
+    provider = MockProvider([ModelResponse(tool_calls=[
+        edit("first", "original", "intermediate"),
+        edit("second", "intermediate", "agent edit"),
+        ToolCall(id="create", name="write_file", arguments={"path": "new.txt", "content": ""}),
+    ]), ModelResponse(content="Done")])
+    monkeypatch.setattr(server, "create_provider", lambda **_: provider)
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "set_workspace", "workspace": str(workspace)})
+            session_id = ws.receive_json()["conversation_id"]
+            ws.send_json({"type": "user_message", "text": "Edit existing and create empty file"})
+            assert ws.receive_json()["type"] == "tool_call"
+            assert ws.receive_json()["type"] == "approval_request"
+            ws.send_json({"type": "approval_response", "id": "first", "approved": True, "batch": True})
+            for call_id in ("first", "second", "create"):
+                if call_id != "first":
+                    assert ws.receive_json()["id"] == call_id
+                result = ws.receive_json()
+                assert result["id"] == call_id and not result["is_error"]
+                assert "file_change" not in result
+            ws.receive_json()
+            assert ws.receive_json()["type"] == "run_complete"
+
+        target.write_text("later user edit\n", encoding="utf-8")
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "open_session", "id": session_id})
+            assert all("file_change" not in event for event in ws.receive_json()["transcript"])
+            ws.send_json({"type": "file_review", "conversation_id": session_id, "request_id": 1})
+            review = ws.receive_json()
+            assert review["request_id"] == 1
+            assert review["tasks"][0]["count"] == 2
+            assert review["files"] == [
+                {"path": str(target), "creating": False},
+                {"path": str(workspace / "new.txt"), "creating": True},
+            ]
+            assert len(review["segments"]) == 1
+            assert review["segments"][0]["lines"][-2:] == ["-original", "+agent edit"]
+            ws.send_json({"type": "file_review", "conversation_id": session_id, "task": review["task"], "file": 1})
+            selected = ws.receive_json()
+            assert selected["file"] == 1 and selected["segments"] == [{"note": "新建了空文件。"}]
+    assert target.read_text(encoding="utf-8") == "later user edit\n"
+
+
+def test_file_review_does_not_attribute_edits_between_agent_writes_to_agent(tmp_path):
+    from harness.desktop.file_review import file_review, record_file_change
+    from harness.tools.fs import FileVersion
+
+    target = tmp_path / "example.txt"
+
+    def version(content):
+        target.write_text(content + "\n", encoding="utf-8")
+        return FileVersion.read(target)
+
+    transcript = [
+        {"type": "user_message", "text": "First task"},
+        {"type": "tool_result", "file_change": record_file_change(version("original"), version("first edit"))},
+        {"type": "tool_result", "file_change": record_file_change(version("user edit"), version("second edit"))},
+        {"type": "user_message", "text": "Second task"},
+        {"type": "tool_result", "file_change": record_file_change(version("second edit"), version("third edit"))},
+    ]
+    assert file_review(transcript, None, None)["task"] == 3
+    first_task = file_review(transcript, 0, None)
+    assert first_task["tasks"][1]["count"] == 1
+    assert [part["lines"][-2:] for part in first_task["segments"]] == [
+        ["-original", "+first edit"],
+        ["-user edit", "+second edit"],
+    ]
+
+
+def test_desktop_context_error_survives_reopen(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    provider = MockProvider([ModelResponse(content="Recovered")])
+    provider.context_window = 5400
+    monkeypatch.setattr(server, "create_provider", lambda **_: provider)
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "create_agent", "name": "Budget", "parent": str(tmp_path)})
+            assert ws.receive_json()["agent"]["name"] == "Budget"
+            task = "x" * 15000
+            ws.send_json({"type": "user_message", "text": task})
+            error = ws.receive_json()
+            assert error["type"] == "error" and error["can_resume"]
+            assert error["required_input_budget"] > 4096
+            assert provider.calls == []
+            ws.send_json({"type": "open_session", "id": error["id"]})
+            assert ws.receive_json()["required_input_budget"] == error["required_input_budget"]
+            provider.context_window = 14000
+            ws.send_json({"type": "resume_run"})
+            assert ws.receive_json()["text"] == "Recovered"
+            assert ws.receive_json()["type"] == "run_complete"
+    assert [message.content for message in provider.calls[0]] == [task]
+
+
+def test_desktop_task_limit_counts_across_reopen_and_stops_pending_writes(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    call = ToolCall(id="write", name="write_file", arguments={"path": "out.txt", "content": "done"})
+    provider = MockProvider([
+        ModelResponse(tool_calls=[call], usage=Usage(input_tokens=75, output_tokens=25)),
+        ModelResponse(content="Done", usage=Usage(total_tokens=10)),
+    ])
+    monkeypatch.setattr(server, "create_provider", lambda **_: provider)
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "create_agent", "name": "Limited", "parent": str(tmp_path)})
+            assert ws.receive_json()["agent"]["task_token_limit"] is None
+            ws.send_json({"type": "set_workspace", "workspace": str(workspace)})
+            ws.receive_json()
+            ws.send_json({"type": "save_agent", "task_token_limit": 100})
+            assert ws.receive_json()["agent"]["task_token_limit"] == 100
+            ws.send_json({"type": "user_message", "text": "Write a file"})
+            error = ws.receive_json()
+            assert error["task_limit_reached"] and error["can_resume"]
+            ws.send_json({"type": "open_session", "id": error["id"]})
+            assert ws.receive_json()["task_limit_reached"]
+            ws.send_json({"type": "resume_run"})
+            assert ws.receive_json()["task_limit_reached"]
+            assert len(provider.calls) == 1
+            assert not (workspace / "out.txt").exists()
+            ws.send_json({"type": "save_agent", "task_token_limit": 200})
+            adjusted = ws.receive_json()
+            assert adjusted["agent"]["task_token_limit"] == 200
+            assert adjusted["can_resume"] and not adjusted["task_limit_reached"]
+            ws.send_json({"type": "resume_run"})
+            assert ws.receive_json()["type"] == "tool_call"
+            assert ws.receive_json()["type"] == "approval_request"
+            ws.send_json({"type": "approval_response", "id": "write", "approved": True})
+            assert not ws.receive_json()["is_error"]
+            assert ws.receive_json()["text"] == "Done"
+            assert ws.receive_json()["type"] == "run_complete"
+    assert (workspace / "out.txt").read_text() == "done"
+
+
+async def test_unlimited_loop_runs_past_twenty_turns_but_pauses_on_repetition(tmp_path):
+    policy = SafetyPolicy(tmp_path)
+    registry = ToolRegistry()
+    register_fs_tools(registry, policy)
+    for repeat, limit in [(False, 22), (True, 3)]:
+        responses = [
+            ModelResponse(tool_calls=[ToolCall(
+                id=f"call-{index}", name="read_file",
+                arguments={"path": "same.txt" if repeat else f"{index}.txt"},
+            )])
+            for index in range(22)
+        ] + [ModelResponse(content="Done")]
+        loop = AgentLoop(MockProvider(responses), ContextManager(), registry, policy, max_turns=None)
+        events = [event async for event in loop.run("Read files")]
+        assert sum(isinstance(event, ToolResultEvent) for event in events) == limit
+        assert events[-1].type == ("error" if repeat else "run_complete")
+
+
+def test_agent_runtime_permissions_apply_independently(tmp_path, monkeypatch):
+    from harness.desktop import server
+    from harness.desktop.agents import AgentLibrary, AgentPermissions
+    from harness.desktop.sessions import Session
+
+    library = AgentLibrary(tmp_path / "agents.sqlite3")
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    first = library.create("First", tmp_path)
+    second = library.create("Second", tmp_path)
+    first.permissions = AgentPermissions(read_files=False, write_files="deny", shell="ask")
+    first.write_text("agent.json", first.model_dump_json())
+    first = library.load(first.id)
+    monkeypatch.setattr(server, "create_provider", lambda **_: MockProvider([]))
+
+    def runtime(agent):
+        return server.build_session_loop(
+            Session(provider="openai", model="mock", workspace=workspace), True, None,
+            data_dir=tmp_path, agent=agent, private_roots=(first.folder, second.folder),
+        )
+
+    restricted = runtime(first)
+    assert restricted.registry.get("read_file") is None
+    assert restricted.registry.get("write_file") is None
+    shell = restricted.registry.get("run_command")
+    assert shell is not None and restricted.policy.requires_approval(shell.risk_level)
+    defaults = runtime(second)
+    assert defaults.registry.get("read_file") is not None
+    assert defaults.registry.get("run_command") is None
+    assert defaults.policy.requires_approval("write")
+
+
+def test_unity_project_detection_and_skill_respect_agent_permissions(tmp_path, monkeypatch):
+    from harness.desktop import server
+    from harness.desktop.agents import AgentLibrary, AgentPermissions, copy_skill
+    from harness.desktop.sessions import Session
+
+    workspace = tmp_path / "game"
+    for directory in ("Assets", "Packages", "ProjectSettings"):
+        (workspace / directory).mkdir(parents=True)
+    (workspace / "ProjectSettings" / "ProjectVersion.txt").write_text(
+        "m_EditorVersion: 2022.3.62f3\nm_EditorVersionWithRevision: ignored\n", encoding="utf-8",
+    )
+    library = AgentLibrary(tmp_path / "agents.sqlite3")
+    agent = library.create("Unity", tmp_path)
+    monkeypatch.setattr(server, "create_provider", lambda **_: MockProvider([]))
+
+    def prompt(folder=workspace, attached=None):
+        return server.build_session_loop(
+            Session(provider="openai", model="mock", workspace=folder), False, None,
+            data_dir=tmp_path, agent=agent, private_roots=(agent.folder,), attached_skills=attached,
+        ).context.system_prompt
+
+    assert "Editor version: 2022.3.62f3." in prompt()
+    assert "load unity-development" not in prompt()
+    copy_skill(server.BUILTIN_UNITY_SKILL, agent.file("skills"), "duplicate")
+    assert "load unity-development" in prompt()
+    assert "load unity-development" not in prompt(attached={"unity-development": "already loaded"})
+    assert "selected workspace is a Unity project" not in prompt(tmp_path)
+    assets_prompt = prompt(workspace / "Assets")
+    assert "select the Unity project root" in assets_prompt
+    assert "Editor version:" not in assets_prompt
+    assert "load unity-development" in assets_prompt
+    agent.permissions = AgentPermissions(read_files=False)
+    assert "Editor version:" not in prompt()
+
+
+def test_desktop_model_profiles_switch_endpoint_and_keep_context(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    monkeypatch.setenv("WORK_MODEL_KEY", "test-profile-secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "test-existing-provider-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://gateway.example.test/v1?token=private-value")
+    factory_calls = []
+
+    def provider_factory(**settings):
+        provider = MockProvider([ModelResponse(
+            content="收到。",
+            usage=Usage(input_tokens=40, output_tokens=8, total_tokens=48, cached_input_tokens=15),
+        )])
+        factory_calls.append((settings, provider))
+        return provider
+
+    monkeypatch.setattr(server, "create_provider", provider_factory)
+    with TestClient(server.create_app(default_workspace=tmp_path, default_provider="openai")) as client:
+        with client.websocket_connect("/ws") as ws:
+            initial = ws.receive_json()
+            assert initial["profiles"] == []
+            assert initial["api_base_url"] == "https://gateway.example.test/v1"
+            assert "private-value" not in json.dumps(initial)
+            ws.send_json({
+                "type": "save_profile", "name": "网关", "provider": "openai",
+                "model": "model-a", "models": ["model-other", "model-a", " model-a "],
+                "base_url": "http://localhost:9900/v1",
+                "api_key_env": "WORK_MODEL_KEY", "make_default": True,
+            })
+            saved = ws.receive_json()
+            assert saved["config_applied"] is True
+            first_id = saved["profile_id"]
+            assert first_id == saved["default_profile_id"]
+            assert saved["api_base_url"] == "http://localhost:9900/v1"
+            assert saved["profiles"][0]["api_key_env"] == "WORK_MODEL_KEY"
+            assert saved["profiles"][0]["models"] == ["model-other", "model-a"]
+            assert saved["default_model"] == "model-a"
+            assert "test-profile-secret" not in json.dumps(saved)
+            ws.send_json({"type": "select_profile", "profile_id": first_id, "model": "unknown"})
+            assert ws.receive_json()["type"] == "session_error"
+            ws.send_json({"type": "select_profile", "profile_id": first_id, "model": "model-other"})
+            switched = ws.receive_json()
+            assert switched["model"] == "model-other"
+            assert switched["profile_current"] is True
+            assert switched["default_model"] == "model-a"
+            ws.send_json({"type": "user_message", "text": "第一轮"})
+            assert ws.receive_json()["text"] == "收到。"
+            completed = ws.receive_json()
+            session_id = completed["id"]
+            assert completed["usage"] == {
+                "input_tokens": 40, "output_tokens": 8, "total_tokens": 48,
+                "cached_input_tokens": 15, "cache_reported_input_tokens": 40, "reported_calls": 1,
+            }
+
+            ws.send_json({
+                "type": "save_profile", "name": "本地", "provider": "openai",
+                "model": "model-b", "base_url": "http://localhost:11434/v1",
+            })
+            local = ws.receive_json()
+            second_id = local["profile_id"]
+            assert local["id"] == session_id
+            assert local["default_profile_id"] == first_id
+            ws.send_json({"type": "user_message", "text": "第二轮"})
+            assert ws.receive_json()["text"] == "收到。"
+            assert ws.receive_json()["id"] == session_id
+            ws.send_json({"type": "select_profile", "profile_id": first_id})
+            assert ws.receive_json()["profile_id"] == first_id
+            ws.send_json({"type": "select_profile", "profile_id": second_id})
+            assert ws.receive_json()["profile_id"] == second_id
+
+            ws.send_json({
+                "type": "save_profile", "name": "错误地址", "provider": "openai",
+                "model": "model-b", "base_url": "http://user:sample@localhost:11434/v1",
+            })
+            assert ws.receive_json()["type"] == "session_error"
+
+    assert factory_calls[0][0] == {
+        "provider_name": "openai", "model": "model-other",
+        "base_url": "http://localhost:9900/v1", "api_key": "test-profile-secret",
+    }
+    assert factory_calls[1][0]["api_key"] == "not-required"
+    assert factory_calls[1][0]["base_url"] == "http://localhost:11434/v1"
+    assert [message.content for message in factory_calls[1][1].calls[0]] == ["第一轮", "收到。", "第二轮"]
+    assert b"test-profile-secret" not in (tmp_path / ".harnesswk" / "sessions.sqlite3").read_bytes()
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            restored = ws.receive_json()
+            assert restored["profile_id"] == first_id
+            assert restored["profile_current"] is True
+            assert restored["model"] == "model-a"
+            assert restored["api_base_url"] == "http://localhost:9900/v1"
+            assert len(restored["profiles"]) == 2
+            ws.send_json({"type": "open_session", "id": session_id})
+            reopened = ws.receive_json()
+            assert reopened["profile_id"] == second_id
+            assert reopened["base_url"] == "http://localhost:11434/v1"
+            assert reopened["api_base_url"] == "http://localhost:11434/v1"
+            assert reopened["transcript"][-1]["usage"] == completed["usage"]
+
+
+def test_desktop_model_profiles_migrate_existing_database(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    from fastapi.testclient import TestClient
+    from harness.desktop.server import create_app
+
+    data_dir = tmp_path / ".harness"
+    data_dir.mkdir()
+    with closing(sqlite3.connect(data_dir / "sessions.sqlite3")) as db, db:
+        db.execute("CREATE TABLE model_defaults (id INTEGER PRIMARY KEY, provider TEXT, model TEXT)")
+        db.execute("INSERT INTO model_defaults VALUES (1, 'anthropic', 'legacy-model')")
+
+    with TestClient(create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            info = ws.receive_json()
+            assert info["provider"] == "anthropic"
+            assert info["model"] == "legacy-model"
+            assert info["profiles"] == []
+            assert Path(info["data_path"]) == tmp_path / ".harnesswk" / "sessions.sqlite3"
+    assert not data_dir.exists()
+
+
+def test_model_catalog_and_saved_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    import httpx
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+    from harness.desktop import model_catalog
+
+    if os.name != "nt":
+        pytest.skip("Direct key persistence uses Windows DPAPI")
+
+    def model_endpoint(request):
+        assert request.headers["Authorization"] == "Bearer test-catalog-key"
+        if request.url.path == "/v1/chat/completions":
+            return httpx.Response(200, json={"choices": [{"message": {"content": "Hello"}}]})
+        assert request.url.path == "/v1/models"
+        return httpx.Response(200, json={"data": [{"id": "z-model"}, {"id": "a-model"}, {"id": "a-model"}]})
+
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        model_catalog.httpx, "AsyncClient",
+        lambda **kwargs: async_client(transport=httpx.MockTransport(model_endpoint), **kwargs),
+    )
+    connection = {"provider": "openai", "base_url": "http://localhost:9090/v1"}
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        response = client.post("/api/models", json={**connection, "api_key": "test-catalog-key"})
+        assert response.json() == {"models": ["a-model", "z-model"]}
+        rejected = client.post("/api/models", json=connection, headers={"Origin": "https://example.com"})
+        assert rejected.status_code == 403
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({
+                "type": "save_profile", "name": "Catalog", "model": "a-model",
+                "api_key": "test-catalog-key", **connection,
+            })
+            saved = ws.receive_json()
+            assert saved["has_saved_key"] is True
+            assert saved["saved_key_hint"] == "tes••••-key"
+            assert saved["profiles"][0]["saved_key_hint"] == "tes••••-key"
+            assert "test-catalog-key" not in str(saved)
+            assert "encrypted_key" not in saved
+            assert "encrypted_key" not in saved["profiles"][0]
+            profile_id = saved["profile_id"]
+
+    assert b"test-catalog-key" not in (tmp_path / ".harnesswk" / "sessions.sqlite3").read_bytes()
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        response = client.post("/api/models", json={**connection, "profile_id": profile_id})
+        assert response.json() == {"models": ["a-model", "z-model"]}
+        response = client.post("/api/models/check", json={
+            **connection, "profile_id": profile_id, "kind": "connectivity", "model": "a-model",
+        })
+        assert response.json()["passed"] is True
+        response = client.post("/api/models", json={
+            **connection, "profile_id": profile_id, "base_url": "http://localhost:9091/v1",
+        })
+        assert response.status_code == 400
+        assert "已变更" in response.json()["error"]
+
+
+@pytest.mark.parametrize(("provider", "path", "header", "key"), [
+    ("openai", "/v1/chat/completions", "Authorization", "Bearer test-key"),
+    ("anthropic", "/v1/messages", "x-api-key", "test-key"),
+    ("gemini", "/v1beta/models/test-model:generateContent", "x-goog-api-key", "test-key"),
+])
+def test_desktop_model_checks(tmp_path, monkeypatch, provider, path, header, key):
+    import json
+    from base64 import b64decode
+
+    import httpx
+    from fastapi.testclient import TestClient
+    from harness.desktop import model_checks, server
+
+    monkeypatch.setattr(model_checks.secrets, "randbelow", lambda limit: 1345)
+    replies = iter(["Hello", "2345", "4321", "", httpx.Response(401, text="test-key"), None])
+
+    def model_endpoint(request):
+        assert request.method == "POST"
+        assert request.url.path == path
+        assert request.headers[header] == key
+        assert request.headers["content-type"] == "application/json"
+        body = json.loads(request.content)
+        reply = next(replies)
+        if reply is None:
+            raise httpx.ReadTimeout("timed out", request=request)
+        if isinstance(reply, httpx.Response):
+            return reply
+
+        if provider == "openai":
+            assert body["model"] == "test-model"
+            assert body["reasoning_effort"] == "high"
+            parts = body["messages"][0]["content"]
+            if isinstance(parts, list):
+                assert parts[1]["type"] == "image_url"
+                prefix, image = parts[1]["image_url"]["url"].split(",", 1)
+                assert prefix == "data:image/png;base64"
+                prompt = parts[0]["text"]
+            else:
+                prompt, image = parts, ""
+            response = {"choices": [{"message": {"content": reply}}]}
+        elif provider == "anthropic":
+            assert body["model"] == "test-model"
+            assert request.headers["anthropic-version"]
+            parts = body["messages"][0]["content"]
+            prompt = parts[0]["text"]
+            image = parts[1]["source"]["data"] if len(parts) > 1 else ""
+            response = {"content": [{"type": "text", "text": reply}]}
+        else:
+            parts = body["contents"][0]["parts"]
+            prompt = parts[0]["text"]
+            image = parts[1]["inlineData"]["data"] if len(parts) > 1 else ""
+            response = {"candidates": [{"content": {"parts": [{"text": reply}]}}]}
+
+        if reply in ("2345", "4321"):
+            assert b64decode(image).startswith(b"\x89PNG\r\n\x1a\n")
+            assert "2345" not in prompt
+        else:
+            assert not image
+        return httpx.Response(200, json=response)
+
+    async_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        model_checks.httpx, "AsyncClient",
+        lambda **kwargs: async_client(transport=httpx.MockTransport(model_endpoint), **kwargs),
+    )
+    url = "/api/models/check"
+    base_url = "http://localhost:9090/v1" if provider == "openai" else "http://localhost:9090"
+    payload = {"provider": provider, "base_url": base_url, "api_key": "test-key", "model": "test-model"}
+    if provider == "openai":
+        payload["reasoning_effort"] = "high"
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        assert client.post(url, json=payload).status_code == 400
+        assert client.post(url, json={**payload, "kind": "vision", "model": " "}).status_code == 400
+        denied = client.post(url, json={**payload, "kind": "vision"}, headers={"Origin": "https://example.com"})
+        assert denied.status_code == 403
+        for kind, passed, message in (
+            ("connectivity", True, "已返回文本"),
+            ("vision", True, "正确读出"),
+            ("vision", False, "未正确读出"),
+            ("connectivity", False, "未给出文本"),
+        ):
+            response = client.post(url, json={**payload, "kind": kind})
+            assert response.status_code == 200
+            assert response.json()["passed"] is passed
+            assert message in response.json()["message"]
+        rejected = client.post(url, json={**payload, "kind": "connectivity"})
+        assert rejected.status_code == 400
+        assert "HTTP 401" in rejected.json()["error"]
+        assert "test-key" not in rejected.text
+        timeout = client.post(url, json={**payload, "kind": "connectivity"})
+        assert timeout.status_code == 504
+        assert "超时" in timeout.json()["error"]
+
+
+def test_desktop_vision_badges_follow_the_tested_connection_and_model(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    passed = True
+
+    async def check_model(connection, model, *, vision, entered_key, reasoning_effort=None):
+        return {"passed": passed, "message": "mock"}
+
+    monkeypatch.setattr(server, "check_model", check_model)
+    connection = {"provider": "openai", "base_url": "http://localhost:9900/v1"}
+    draft = {**connection, "type": "save_profile", "name": "网关", "model": "a", "models": ["a", "b"]}
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        def check(model, *, kind="vision", **fields):
+            response = client.post("/api/models/check", json={**connection, "model": model, "kind": kind, **fields})
+            assert response.status_code == 200
+            return response.json()
+
+        proof = check("a")["vision_proof"]
+        assert "vision_proof" not in check("b", kind="connectivity")
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({**draft, "vision_proofs": {"a": proof, "b": proof}})
+            profile = ws.receive_json()["profiles"][0]
+            assert profile["vision_models"] == ["a"]
+            profile_id = profile["id"]
+
+            assert check("b", profile_id=profile_id)["vision_saved"] is True
+            ws.send_json({"type": "new_session"})
+            assert ws.receive_json()["profiles"][0]["vision_models"] == ["a", "b"]
+
+            passed = False
+            assert check("a", profile_id=profile_id)["vision_saved"] is True
+            ws.send_json({**draft, "profile_id": profile_id, "name": "改名"})
+            assert ws.receive_json()["profiles"][0]["vision_models"] == ["b"]
+
+            ws.send_json({**draft, "profile_id": profile_id, "base_url": "http://localhost:9910/v1",
+                          "vision_proofs": {"a": proof}})
+            assert ws.receive_json()["profiles"][0]["vision_models"] == []
+
+            passed = True
+            assert check("a", profile_id=profile_id, base_url="http://localhost:9910/v1")["vision_saved"] is True
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            assert ws.receive_json()["profiles"][0]["vision_models"] == ["a"]
+
+
+def test_desktop_attachments_survive_checkpoint_and_model_switch(tmp_path, monkeypatch):
+    from base64 import b64encode
+    from io import BytesIO
+
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from harness.core.provider import AnthropicProvider, OpenAIProvider
+    from harness.desktop import server
+
+    provider = MockProvider([])
+    monkeypatch.setattr(server, "create_provider", lambda **_: provider)
+
+    async def check_model(*args, **kwargs):
+        return {"passed": True, "message": "mock"}
+
+    monkeypatch.setattr(server, "check_model", check_model)
+    image_bytes = BytesIO()
+    Image.new("RGB", (2, 2)).save(image_bytes, format="PNG")
+    image = {"name": "截图.png", "media_type": "image/png", "data": b64encode(image_bytes.getvalue()).decode()}
+    log = {"name": "运行.log", "media_type": "text/plain", "data": "错误 <script>alert(1)</script>"}
+    connection = {"provider": "openai", "base_url": "http://localhost:9900/v1"}
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        proof = client.post("/api/models/check", json={**connection, "model": "vision", "kind": "vision"}).json()
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({
+                **connection, "type": "save_profile", "name": "网关", "model": "vision",
+                "models": ["vision", "text"], "vision_proofs": {"vision": proof["vision_proof"]},
+            })
+            config = ws.receive_json()
+            assert config["vision_enabled"]
+            ws.send_json({"type": "user_message", "attachments": [{**image, "data": b64encode(b"fake").decode()}]})
+            assert ws.receive_json()["type"] == "error"
+            assert not provider.calls
+
+            ws.send_json({"type": "user_message", "attachments": [image, log], "checkpoint_updates": True})
+            checkpoint = ws.receive_json()
+            assert checkpoint["type"] == "checkpoint_started"
+            assert checkpoint["message"]["text"] == ""
+            assert checkpoint["message"]["attachments"][0]["data"] == image["data"]
+            assert ws.receive_json()["can_resume"]
+            session_id = checkpoint["id"]
+
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "open_session", "id": session_id})
+            history = ws.receive_json()
+            assert history["transcript"][0]["attachments"][1]["data"] == log["data"]
+            assert history["can_resume"]
+            provider._responses.append(ModelResponse(content="已读取附件"))
+            ws.send_json({"type": "resume_run"})
+            assert ws.receive_json()["type"] == "text_delta"
+            assert ws.receive_json()["type"] == "run_complete"
+            request = provider.calls[-1]
+            parts = OpenAIProvider._to_openai_messages(request, "")[-1]["content"]
+            assert parts[0]["image_url"]["url"] == "data:image/png;base64," + image["data"]
+            assert log["data"] in parts[1]["text"]
+            blocks = AnthropicProvider._to_anthropic_messages(request)[-1]["content"]
+            assert blocks[0]["source"]["data"] == image["data"]
+            assert log["data"] in blocks[1]["text"]
+
+            ws.send_json({"type": "select_profile", "profile_id": config["profile_id"], "model": "text"})
+            assert not ws.receive_json()["vision_enabled"]
+            ws.send_json({"type": "user_message", "attachments": [image]})
+            assert "测试识图" in ws.receive_json()["error"]
+            provider._responses.append(ModelResponse(content="收到"))
+            ws.send_json({"type": "user_message", "text": "继续分析"})
+            assert ws.receive_json()["type"] == "text_delta"
+            assert ws.receive_json()["type"] == "run_complete"
+            earlier = next(message for message in provider.calls[-1] if message.role == "user")
+            assert "截图.png" in earlier.content
+            assert [part.data for part in earlier.attachments] == [log["data"]]
+
+            ws.send_json({"type": "open_session", "id": session_id})
+            assert ws.receive_json()["transcript"][0]["attachments"][0]["data"] == image["data"]
+
+
+def test_desktop_agents_isolate_runtime_and_restore_local_sessions(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    requests = []
+    opened_directories = []
+    monkeypatch.setattr(server, "open_directory", opened_directories.append)
+
+    class RecordingProvider(ModelProvider):
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            requests.append((self.model, messages[-1].content, system_prompt, {tool.name for tool in tools}))
+            if messages[-1].content == "读取私有 Skill":
+                return ModelResponse(tool_calls=[
+                    ToolCall(id="skill", name="read_agent_skill", arguments={"name": "agent-only"}),
+                ])
+            return ModelResponse(content="完成")
+
+    monkeypatch.setattr(server, "create_provider", lambda **kwargs: RecordingProvider(kwargs["model"]))
+    work = tmp_path / "shared work"
+    work.mkdir()
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            initial = ws.receive_json()
+            assert initial["agent_id"] == ""
+            assert initial["workspace"] == ""
+            assert initial["skill_pool"] == ["harnesswk-support", "unity-development"]
+            support_description = initial["skill_pool_descriptions"]["harnesswk-support"]
+            assert "HarnessWK" in support_description
+            unity_description = initial["skill_pool_descriptions"]["unity-development"]
+            assert "Unity" in unity_description
+            pool_names = ["agent-only", "harnesswk-support", "unity-development"]
+            pool_descriptions = {
+                "agent-only": "A private skill for this Agent.",
+                "harnesswk-support": support_description,
+                "unity-development": unity_description,
+            }
+            ws.send_json({"type": "open_skill_directory", "target": "pool"})
+            assert ws.receive_json()["type"] == "skill_directory_opened"
+            assert opened_directories[-1] == Path(initial["data_path"]).parent / "skill-pool"
+            assert opened_directories[-1].is_dir()
+            ws.send_json({"type": "open_skill_directory", "target": str(work)})
+            assert ws.receive_json()["type"] == "session_error"
+
+            ws.send_json({"type": "install_pool_skill", "source": str(work)})
+            assert "SKILL.md" in ws.receive_json()["error"]
+            skill_folder = work / "agent-only"
+            skill_folder.mkdir()
+            manifest = "---\nname: agent-only\ndescription: >-\n  A private skill\n  for this Agent.\n---\nA-only skill body"
+            (skill_folder / "SKILL.md").write_text(manifest, encoding="utf-8-sig")
+            (skill_folder / "references").mkdir()
+            (skill_folder / "references" / "notes.md").write_text("Supporting file", encoding="utf-8")
+            ws.send_json({"type": "install_pool_skill", "source": str(skill_folder)})
+            assert ws.receive_json() == {
+                "type": "skill_pool_updated", "skills": pool_names,
+                "descriptions": pool_descriptions,
+            }
+            ws.send_json({"type": "install_pool_skill", "source": str(skill_folder)})
+            assert "同名技能" in ws.receive_json()["error"]
+            (skill_folder / "SKILL.md").write_text("Source changed", encoding="utf-8")
+
+            ws.send_json({"type": "save_profile", "name": "渠道", "provider": "openai",
+                          "model": "general", "models": ["general", "specialist"], "make_default": True})
+            profile_id = ws.receive_json()["profile_id"]
+            ws.send_json({"type": "create_agent", "name": "研发", "parent": str(tmp_path)})
+            first = ws.receive_json()
+            first_id = first["agent_id"]
+            folder = Path(first["agent"]["folder"])
+            assert Path(first["data_path"]) == folder / "sessions.sqlite3"
+            assert first["sessions"] == [] and first["workspace"] == ""
+            assert Path(first["agent"]["memory_directory"]) == folder / "memory"
+            assert first["skill_pool"] == pool_names
+            assert first["skill_pool_descriptions"] == pool_descriptions
+            assert first["agent"]["skills"] == []
+            for kind, expected in (("agent", folder), ("agent_skills", folder / "skills")):
+                ws.send_json({"type": "open_skill_directory", "target": kind})
+                assert ws.receive_json()["type"] == "skill_directory_opened"
+                assert opened_directories[-1] == expected
+            ws.send_json({"type": "user_message", "text": "试用", "skills": ["agent-only"]})
+            assert ws.receive_json()["type"] == "error"
+            assert not requests
+            ws.send_json({"type": "import_agent_skill", "name": str(work)})
+            assert "从技能池选择" in ws.receive_json()["error"]
+            ws.send_json({"type": "import_agent_skill", "name": "agent-only"})
+            installed_agent = ws.receive_json()["agent"]
+            assert installed_agent["skills"] == ["agent-only"]
+            assert installed_agent["skill_descriptions"] == {"agent-only": "A private skill for this Agent."}
+            copied = folder / "skills" / "agent-only"
+            assert (copied / "references" / "notes.md").read_text(encoding="utf-8") == "Supporting file"
+            ws.send_json({"type": "import_agent_skill", "name": "agent-only"})
+            assert "同名技能" in ws.receive_json()["error"]
+            ws.send_json({"type": "save_agent", "instructions": "A-only instructions",
+                          "default": [profile_id, "specialist"]})
+            assert ws.receive_json()["agent"]["memory"] == ""
+            ws.send_json({"type": "save_agent", "memory": "A-only memory"})
+            saved = ws.receive_json()["agent"]
+            assert saved["instructions"] == "A-only instructions"
+            assert saved["default_model"] == "specialist"
+            ws.send_json({"type": "new_session"})
+            assert ws.receive_json()["model"] == "specialist"
+
+            ws.send_json({"type": "user_message", "text": "读取私有 Skill", "skills": ["agent-only"]})
+            assert ws.receive_json()["type"] == "tool_call"
+            assert ws.receive_json()["content"] == manifest
+            assert ws.receive_json()["text"] == "完成"
+            first_session = ws.receive_json()["id"]
+            assert "read_agent_skill" in requests[0][3]
+            assert "read_file" not in requests[0][3]
+            assert "A-only skill body" in requests[0][2]
+
+            ws.send_json({"type": "user_message", "text": f'在 "{work}" 里继续'})
+            changed = ws.receive_json()
+            assert changed["type"] == "workspace_updated" and changed["workspace"] == str(work)
+            assert changed["conversation_id"] == first_session
+            assert ws.receive_json()["text"] == "完成"
+            assert ws.receive_json()["id"] == first_session
+            assert "read_file" in requests[-1][3]
+            assert "A-only skill body" not in requests[-1][2]
+            assert "A-only instructions" in requests[-1][2] and "A-only memory" in requests[-1][2]
+            ws.send_json({"type": "set_workspace", "workspace": str(folder)})
+            assert ws.receive_json()["type"] == "session_error"
+
+            ws.send_json({"type": "create_agent", "name": "策划", "parent": str(tmp_path)})
+            second = ws.receive_json()
+            assert second["agent_id"] != first_id
+            assert second["sessions"] == []
+            assert second["model"] == "general"
+            assert second["agent"]["skills"] == []
+            assert second["skill_pool"] == pool_names
+            ws.send_json({"type": "open_session", "id": first_session})
+            assert ws.receive_json()["type"] == "session_error"
+            ws.send_json({"type": "user_message", "text": "聊产品"})
+            assert ws.receive_json()["text"] == "完成"
+            assert ws.receive_json()["type"] == "run_complete"
+            assert "A-only" not in requests[-1][2] and "agent-only" not in requests[-1][2]
+            assert requests[-1][3] == set()
+
+            ws.send_json({"type": "import_agent_skill", "name": "agent-only"})
+            assert ws.receive_json()["agent"]["skills"] == ["agent-only"]
+            second_skill = Path(second["agent"]["folder"]) / "skills" / "agent-only"
+            ws.send_json({"type": "remove_agent_skill", "name": "../" + folder.name})
+            assert ws.receive_json()["type"] == "session_error"
+            assert second_skill.is_dir()
+            ws.send_json({"type": "remove_agent_skill", "name": "agent-only"})
+            after_removal = ws.receive_json()
+            assert after_removal["agent"]["skills"] == []
+            assert after_removal["skill_pool"] == pool_names
+            assert not second_skill.exists()
+            assert copied.is_dir()
+
+            ws.send_json({"type": "select_agent", "id": ""})
+            assert ws.receive_json()["sessions"] == []
+            ws.send_json({"type": "select_agent", "id": first_id})
+            assert ws.receive_json()["agent_id"] == first_id
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            returned = ws.receive_json()
+            assert returned["agent_id"] == first_id
+            assert returned["skill_pool"] == pool_names
+            assert returned["sessions"][0]["id"] == first_session
+            ws.send_json({"type": "open_session", "id": first_session})
+            restored = ws.receive_json()
+            assert restored["workspace"] == str(work)
+            assert restored["transcript"][0]["skills"] == ["agent-only"]
+            assert restored["transcript"][-1]["type"] == "run_complete"
+            ws.send_json({"type": "new_session"})
+            assert ws.receive_json()["workspace"] == ""
+
+
+def test_desktop_builtin_support_skill_installs_and_loads_its_guide(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    class SupportProvider(ModelProvider):
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            tool_names = {tool.name for tool in tools}
+            if "read_harnesswk_support" in tool_names:
+                assert tool_names == {"read_harnesswk_support"}
+                assert "For questions about using or troubleshooting the HarnessWK desktop app" in system_prompt
+                if messages[-1].content == "你好":
+                    return ModelResponse(content="你好")
+                if messages[-1].role == "user":
+                    return ModelResponse(tool_calls=[ToolCall(
+                        id="builtin-guide", name="read_harnesswk_support", arguments={},
+                    )])
+                assert "# HarnessWK 产品客服" in messages[-1].content
+                assert "添加所选模型" in messages[-1].content
+                return ModelResponse(content="一个配置档案可以保存多个模型。")
+
+            assert tool_names == {"read_agent_skill"}
+            assert "# HarnessWK 产品客服" in system_prompt
+            if messages[-1].role == "user":
+                return ModelResponse(tool_calls=[ToolCall(
+                    id="guide", name="read_agent_skill",
+                    arguments={"name": "harnesswk-support", "file": "references/desktop-guide.md"},
+                )])
+            return ModelResponse(content="一个配置档案可以保存多个模型。")
+
+    monkeypatch.setattr(server, "create_provider", lambda **kwargs: SupportProvider(kwargs["model"]))
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            initial = ws.receive_json()
+            assert initial["agents"][0] == {"id": "", "name": "Ha..wk Agent"}
+            ws.send_json({"type": "user_message", "text": "你好"})
+            assert ws.receive_json()["text"] == "你好"
+            assert ws.receive_json()["type"] == "run_complete"
+            ws.send_json({"type": "user_message", "text": "怎么配置多个模型？"})
+            assert ws.receive_json()["type"] == "tool_call"
+            guide = ws.receive_json()["content"]
+            assert "添加所选模型" in guide
+            assert "**Ha..wk Agent** 使用会话权限" in guide
+            assert "「设置 → 权限」" in guide
+            assert "**自建 Agent** 可从侧栏的「配置 → 运行权限」" in guide
+            assert "多个模型" in ws.receive_json()["text"]
+            assert ws.receive_json()["type"] == "run_complete"
+            pooled = Path(initial["data_path"]).parent / "skill-pool" / "harnesswk-support"
+            ws.send_json({"type": "create_agent", "name": "客服", "parent": str(tmp_path)})
+            agent = ws.receive_json()["agent"]
+            assert agent["skills"] == []
+            ws.send_json({"type": "import_agent_skill", "name": "harnesswk-support"})
+            assert ws.receive_json()["agent"]["skills"] == ["harnesswk-support"]
+            ws.send_json({"type": "user_message", "text": "怎么配置多个模型？", "skills": ["harnesswk-support"]})
+            assert ws.receive_json()["type"] == "tool_call"
+            assert "添加所选模型" in ws.receive_json()["content"]
+            assert "多个模型" in ws.receive_json()["text"]
+            assert ws.receive_json()["type"] == "run_complete"
+
+    manifest = pooled / "SKILL.md"
+    manifest.write_text("用户自己的客服技能", encoding="utf-8")
+    server.create_app(default_workspace=tmp_path)
+    assert manifest.read_text(encoding="utf-8") == "用户自己的客服技能"
+    agent_manifest = Path(agent["folder"]) / "skills" / "harnesswk-support" / "SKILL.md"
+    assert "# HarnessWK 产品客服" in agent_manifest.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_desktop_memory_skill_appends_notes_for_the_current_agent(tmp_path, monkeypatch):
+    from harness.desktop import server
+    from harness.desktop.agents import AgentLibrary
+    from harness.desktop.sessions import Session
+
+    library = AgentLibrary(tmp_path / "agents.sqlite3")
+    active = library.create("Unity", tmp_path.resolve())
+    other = library.create("Writer", tmp_path.resolve())
+    active.write_text("memory/notes.md", "Manually entered note")
+    active.write_text("skills/agent-memory/SKILL.md", "Memory skill fixture")
+    monkeypatch.setattr(server, "create_provider", lambda **kwargs: MockProvider([]))
+
+    def build(agent):
+        return server.build_session_loop(
+            Session(provider="openai", model="test"), False, None,
+            data_dir=tmp_path, agent=agent, private_roots=(active.folder, other.folder),
+        )
+
+    loop = build(active)
+    tool = loop.registry.get("remember_agent_note")
+    assert tool is not None
+    assert loop.policy.requires_approval(tool.risk_level)
+    note = "Add Chinese comments to key C# methods."
+    call = ToolCall(id="memory", name="remember_agent_note", arguments={"note": note})
+    assert not (await loop.registry.execute(call)).is_error
+    assert not (await loop.registry.execute(call)).is_error
+    assert active.read_text("memory/notes.md") == f"Manually entered note\n- {note}\n"
+    bad_call = call.model_copy(update={"arguments": {"note": note, "path": str(other.folder)}})
+    assert (await loop.registry.execute(bad_call)).is_error
+    assert note in build(active).context.system_prompt
+    other_loop = build(other)
+    assert other_loop.registry.get("remember_agent_note") is None
+    assert note not in other_loop.context.system_prompt
+    assert other.read_text("memory/notes.md") == ""
+
+
+def test_desktop_storage_rename_restores_nested_and_external_agents(tmp_path):
+    from fastapi.testclient import TestClient
+    from harness.desktop.agents import AgentLibrary
+    from harness.desktop.server import create_app
+    from harness.desktop.sessions import Session, SessionStore
+
+    legacy = tmp_path / ".harness"
+    store = SessionStore(legacy / "sessions.sqlite3")
+    store.initialize()
+    library = AgentLibrary(store.path)
+    nested_parent = legacy / "agents"
+    nested_parent.mkdir()
+    nested = library.create("Nested", nested_parent)
+    external = library.create("External", tmp_path)
+    library.activate(nested.id)
+    saved = nested.session_store.save(Session(provider="openai", model="legacy", title="saved"))
+    nested.write_text("memory/notes.md", "keep this memory")
+    renamed = tmp_path / ".harnesswk"
+
+    for _ in range(2):
+        with TestClient(create_app(default_workspace=tmp_path)) as client:
+            with client.websocket_connect("/ws") as ws:
+                info = ws.receive_json()
+                assert info["agent_id"] == nested.id
+                assert info["agent"]["memory"] == "keep this memory"
+                assert Path(info["agent"]["folder"]) == renamed / "agents" / "Nested"
+                assert info["sessions"][0]["id"] == saved.id
+                ws.send_json({"type": "select_agent", "id": external.id})
+                assert Path(ws.receive_json()["agent"]["folder"]) == external.folder
+                ws.send_json({"type": "select_agent", "id": nested.id})
+                assert ws.receive_json()["agent_id"] == nested.id
+
+    assert not legacy.exists()
+    assert (renamed / "sessions.sqlite3").is_file()
+
+
+@pytest.mark.asyncio
+async def test_trace_review_records_skills_approvals_latency_and_error(tmp_path: Path) -> None:
+    from harness.desktop.trace_review import trace_review
+
+    policy = SafetyPolicy(workspace_root=tmp_path, auto_approve_read=True, auto_approve_write=False)
+    registry = ToolRegistry()
+    register_fs_tools(registry, policy)
+    context = ContextManager(system_prompt="test")
+    trace = TraceLogger(trace_dir=tmp_path / "traces", session_id="trace_sess")
+
+    decisions = {"write_file": False}
+
+    def approve(tc: ToolCall, _risk: str) -> bool:
+        return decisions.get(tc.name, True)
+
+    provider = MockProvider(
+        responses=[
+            ModelResponse(
+                content="",
+                tool_calls=[
+                    ToolCall(id="c_read", name="list_dir", arguments={"path": "."}),
+                    ToolCall(id="c_write", name="write_file", arguments={"path": "a.txt", "content": "hi"}),
+                ],
+                usage=Usage(input_tokens=12, output_tokens=6, total_tokens=18),
+            ),
+            ModelResponse(
+                content="Write was denied.",
+                tool_calls=[],
+                usage=Usage(input_tokens=20, output_tokens=5, total_tokens=25),
+            ),
+        ]
+    )
+
+    loop = AgentLoop(
+        provider=provider,
+        context=context,
+        registry=registry,
+        policy=policy,
+        trace=trace,
+        approval_callback=approve,
+    )
+    events = [ev async for ev in loop.run("Check dir and write file", skills=["unity-development"])]
+    assert any(isinstance(ev, RunCompleteEvent) for ev in events)
+
+    review = trace_review(trace.file_path)
+    assert len(review["runs"]) == 1
+    detail = review["detail"]
+    assert detail["status"] == "completed"
+    assert detail["skills"] == ["unity-development"]
+    assert detail["total_tokens"] == 43
+    assert len(detail["turns"]) == 2
+    tools = detail["turns"][0]["tools"]
+    assert [(t["name"], t["approval"], t["is_error"]) for t in tools] == [
+        ("list_dir", "auto", False),
+        ("write_file", "denied", True),
+    ]
+
+
+def test_desktop_trace_review_websocket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        server,
+        "create_provider",
+        lambda **kwargs: MockProvider([ModelResponse(content="ok", usage=Usage(input_tokens=5, output_tokens=3, total_tokens=8))]),
+    )
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            info = ws.receive_json()
+            conv_id = info["conversation_id"]
+            ws.send_json({"type": "user_message", "text": "hello trace"})
+            while True:
+                ev = ws.receive_json()
+                if ev["type"] == "run_complete":
+                    break
+            ws.send_json({"type": "trace_review", "conversation_id": conv_id, "request_id": 7})
+            tr = ws.receive_json()
+            assert tr["type"] == "trace_review"
+            assert tr["request_id"] == 7
+            assert len(tr["runs"]) == 1
+            assert tr["detail"]["title"] == "hello trace"
+            assert tr["detail"]["status"] == "completed"
+            assert tr["detail"]["total_tokens"] == 8
+
+
+def test_memory_entries_crud_sync_and_relevance_search(tmp_path: Path) -> None:
+    from harness.desktop.agents import AGENT_MEMORY_FILE, AgentLibrary
+    from harness.desktop.memory import (
+        add_memory_entry,
+        delete_memory_entry,
+        load_memory_entries,
+        search_memory_entries,
+        sync_memory_from_raw,
+        update_memory_entry,
+    )
+
+    library = AgentLibrary(tmp_path / "agents.sqlite3")
+    agent = library.create("UnityBot", tmp_path)
+
+    e1, created1 = add_memory_entry(
+        agent, "编写 C# 脚本时给公开方法加中文注释", source="agent", session_title="Unity 场景调整"
+    )
+    assert created1
+    _, dup = add_memory_entry(agent, "编写 C# 脚本时给公开方法加中文注释", source="manual")
+    assert not dup
+
+    e2, _ = add_memory_entry(agent, "默认使用 pytest -q 运行单元测试", source="manual")
+    assert "- 编写 C# 脚本时给公开方法加中文注释" in agent.read_text(AGENT_MEMORY_FILE)
+
+    update_memory_entry(agent, e2.id, "默认使用 pytest -q 运行全部单元测试")
+    entries = load_memory_entries(agent)
+    assert len(entries) == 2
+    assert any(e.source == "agent" and e.session_title == "Unity 场景调整" for e in entries)
+
+    hits = search_memory_entries(entries, "C# 中文注释")
+    assert hits and hits[0]["id"] == e1.id
+    assert hits[0]["score"] > 0
+
+    hits_en = search_memory_entries(entries, "pytest")
+    assert hits_en and hits_en[0]["id"] == e2.id
+
+    delete_memory_entry(agent, e1.id)
+    assert len(load_memory_entries(agent)) == 1
+    assert "中文注释" not in agent.read_text(AGENT_MEMORY_FILE)
+
+    sync_memory_from_raw(agent, "- 默认使用 pytest -q 运行全部单元测试\n- 手工编辑新增条目\n")
+    synced = load_memory_entries(agent)
+    assert [e.text for e in synced] == ["默认使用 pytest -q 运行全部单元测试", "手工编辑新增条目"]
+    assert synced[0].source == "manual"
+    assert synced[1].source == "imported"
+
+
+def test_desktop_memory_management_websocket(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "create_agent", "name": "记忆助手", "parent": str(tmp_path)})
+            created = ws.receive_json()
+            assert created["agent"]["memory_entries"] == []
+
+            ws.send_json({"type": "add_memory_entry", "text": "回复尽量简洁，优先给可执行命令"})
+            after_add = ws.receive_json()
+            entries = after_add["agent"]["memory_entries"]
+            assert len(entries) == 1
+            entry_id = entries[0]["id"]
+            assert entries[0]["source"] == "manual"
+
+            ws.send_json({"type": "update_memory_entry", "id": entry_id, "text": "回复简洁并附可执行命令"})
+            after_edit = ws.receive_json()
+            assert after_edit["agent"]["memory_entries"][0]["text"] == "回复简洁并附可执行命令"
+
+            ws.send_json({"type": "search_memory", "query": "可执行命令", "request_id": 3})
+            search = ws.receive_json()
+            assert search["type"] == "memory_search_results"
+            assert search["request_id"] == 3
+            assert len(search["entries"]) == 1
+            assert search["entries"][0]["id"] == entry_id
+
+            ws.send_json({"type": "delete_memory_entry", "id": entry_id})
+            after_del = ws.receive_json()
+            assert after_del["agent"]["memory_entries"] == []
+
+
+def test_desktop_static_assets_and_agent_session_management(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+    from harness.desktop.sessions import Session
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    revealed: list[Path] = []
+    monkeypatch.setattr(server, "reveal_file", lambda path: revealed.append(path))
+    monkeypatch.setattr(
+        server,
+        "create_provider",
+        lambda **kwargs: MockProvider([ModelResponse(content="这里是导出内容", usage=Usage(input_tokens=4, output_tokens=4, total_tokens=8))]),
+    )
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        assert client.get("/static/app.css").status_code == 200
+        assert client.get("/static/app.js").status_code == 200
+
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "create_agent", "name": "AlphaBot", "parent": str(tmp_path)})
+            created = ws.receive_json()
+            folder_a = Path(created["agent"]["folder"])
+            assert folder_a.is_dir()
+
+            ws.send_json({"type": "rename_agent", "name": "BetaBot"})
+            renamed = ws.receive_json()
+            assert renamed["agent"]["name"] == "BetaBot"
+
+            ws.send_json({"type": "user_message", "text": "帮我查一下 Shader 编译报错"})
+            while True:
+                ev = ws.receive_json()
+                if ev["type"] == "run_complete":
+                    sid = ev["id"]
+                    break
+
+            ws.send_json({"type": "search_sessions", "query": "Shader", "request_id": 1})
+            searched = ws.receive_json()
+            assert searched["type"] == "session_search_results"
+            assert [s["id"] for s in searched["sessions"]] == [sid]
+
+            ws.send_json({"type": "search_sessions", "query": "不存在的关键词", "request_id": 2})
+            empty_search = ws.receive_json()
+            assert empty_search["sessions"] == []
+
+            ws.send_json({"type": "export_session", "id": sid})
+            exported = ws.receive_json()
+            assert exported["type"] == "session_exported"
+            assert exported["filename"].endswith(".md")
+            exported_path = Path(exported["path"])
+            assert exported_path.is_file()
+            assert revealed == [exported_path]
+            assert "Shader 编译报错" in exported_path.read_text(encoding="utf-8")
+            assert "这里是导出内容" in exported["content"]
+
+            # Remove from app only: disk folder must remain
+            ws.send_json({"type": "remove_agent", "delete_files": False})
+            after_keep = ws.receive_json()
+            assert after_keep["agent_id"] == ""
+            assert folder_a.is_dir()
+
+            # Create another agent and remove with delete_files=True: disk folder must be deleted
+            ws.send_json({"type": "create_agent", "name": "TempBot", "parent": str(tmp_path)})
+            temp_created = ws.receive_json()
+            folder_b = Path(temp_created["agent"]["folder"])
+            assert folder_b.is_dir()
+            ws.send_json({"type": "remove_agent", "delete_files": True})
+            after_delete = ws.receive_json()
+            assert after_delete["agent_id"] == ""
+            assert not folder_b.exists()
+
+
+def test_desktop_delete_model_profile_clears_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({
+                "type": "save_profile",
+                "name": "TempProfile",
+                "provider": "openai",
+                "base_url": "https://api.example.com/v1",
+                "api_key_env": "OPENAI_API_KEY",
+                "models": ["gpt-test"],
+                "model": "gpt-test",
+                "make_default": True,
+            })
+            saved = ws.receive_json()
+            profile_id = saved["profile_id"]
+            assert any(p["id"] == profile_id for p in saved["profiles"])
+            assert saved["default_profile_id"] == profile_id
+
+            ws.send_json({"type": "create_agent", "name": "ProfileAgent", "parent": str(tmp_path)})
+            ws.receive_json()
+            ws.send_json({"type": "save_agent", "default": [profile_id, "gpt-test"]})
+            with_agent_default = ws.receive_json()
+            assert with_agent_default["agent"]["default_profile_id"] == profile_id
+
+            ws.send_json({"type": "delete_profile", "profile_id": profile_id})
+            after_del = ws.receive_json()
+            assert all(p["id"] != profile_id for p in after_del["profiles"])
+            assert after_del["default_profile_id"] is None
+            assert after_del["agent"]["default_profile_id"] is None
+
+
+def test_trace_review_collects_dynamically_loaded_skills(tmp_path: Path) -> None:
+    from harness.desktop.trace_review import trace_review
+
+    trace = TraceLogger(trace_dir=tmp_path / "traces", session_id="dyn_skills")
+    trace.log("run_start", user_input="Check Unity", model="gpt-test", skills=[])
+    trace.log("tool_call", turn=1, tool_call={"id": "c1", "name": "read_agent_skill", "arguments": {"name": "unity-development"}})
+    trace.log("tool_call", turn=1, tool_call={"id": "c2", "name": "read_agent_skill", "arguments": {"name": "agent-memory"}})
+    trace.log("tool_call", turn=2, tool_call={"id": "c3", "name": "read_agent_skill", "arguments": {"name": "unity-development"}})
+    trace.log("run_complete", turns=2, total_usage={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})
+
+    review = trace_review(trace.file_path)
+    assert review["detail"]["skills"] == ["unity-development", "agent-memory"]
+
+
+def test_desktop_turn1_memory_records_fallback_session_title(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+    from harness.desktop.memory import load_memory_entries
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    class MemoryProvider(ModelProvider):
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            if messages[-1].role == "user":
+                return ModelResponse(tool_calls=[ToolCall(
+                    id="mem1", name="remember_agent_note", arguments={"note": "脚本统一放 Assets/Scripts/Demo"},
+                )])
+            return ModelResponse(content="记住了。")
+
+    monkeypatch.setattr(server, "create_provider", lambda **kwargs: MemoryProvider(model="test"))
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "create_agent", "name": "MemTitleBot", "parent": str(tmp_path)})
+            created = ws.receive_json()
+            agent_folder = Path(created["agent"]["folder"])
+            (agent_folder / "skills" / "agent-memory").mkdir(parents=True, exist_ok=True)
+            (agent_folder / "skills" / "agent-memory" / "SKILL.md").write_text("# Memory skill\n", encoding="utf-8")
+            ws.send_json({"type": "save_agent", "permissions": {"read_files": True, "write_files": "allow", "shell": "deny"}})
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "记住我们的脚本目录规范"})
+            while True:
+                ev = ws.receive_json()
+                if ev["type"] == "run_complete":
+                    break
+            ws.send_json({"type": "inspect_agent"})
+            inspected = ws.receive_json()
+            entries = inspected["agent"]["memory_entries"]
+            assert len(entries) == 1
+            assert entries[0]["source"] == "agent"
+            assert entries[0]["session_title"] == "记住我们的脚本目录规范"
+
+
+def test_desktop_skill_version_detection_and_sync(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+    from harness.desktop.agents import skill_digest
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            initial = ws.receive_json()
+            assert initial["skill_pool_updates"] == {}
+
+            ws.send_json({"type": "create_agent", "name": "SkillSyncBot", "parent": str(tmp_path)})
+            created = ws.receive_json()
+            agent_folder = Path(created["agent"]["folder"])
+            pool_dir = Path(initial["data_path"]).parent / "skill-pool"
+
+            # Import builtin unity-development into Agent -> initially up to date
+            ws.send_json({"type": "import_agent_skill", "name": "unity-development"})
+            imported = ws.receive_json()
+            assert imported["agent"]["skill_updates"] == {}
+
+            # CRLF difference alone should NOT trigger false update
+            agent_unity_md = agent_folder / "skills" / "unity-development" / "SKILL.md"
+            original_text = agent_unity_md.read_text(encoding="utf-8")
+            agent_unity_md.write_bytes(original_text.replace("\n", "\r\n").encode("utf-8"))
+            assert skill_digest(agent_folder / "skills" / "unity-development") == skill_digest(server.BUILTIN_UNITY_SKILL)
+
+            # Simulate both pool and Agent being on an older shipped version
+            pool_unity_md = pool_dir / "unity-development" / "SKILL.md"
+            pool_unity_md.write_text("# Old Unity Skill\n", encoding="utf-8")
+            agent_unity_md.write_text("# Old Unity Skill\n", encoding="utf-8")
+
+            ws.send_json({"type": "inspect_agent"})
+            stale = ws.receive_json()
+            assert stale["skill_pool_updates"] == {"unity-development": "builtin"}
+            assert stale["agent"]["skill_updates"] == {"unity-development": "builtin"}
+
+            # One-click update_agent_skill syncs builtin -> pool -> agent
+            ws.send_json({"type": "update_agent_skill", "name": "unity-development"})
+            synced = ws.receive_json()
+            assert synced["skill_pool_updates"] == {}
+            assert synced["agent"]["skill_updates"] == {}
+            assert agent_unity_md.read_text(encoding="utf-8") == original_text
+            assert pool_unity_md.read_text(encoding="utf-8") == original_text
+
+            # Pool-only builtin update via update_pool_skill
+            pool_support_md = pool_dir / "harnesswk-support" / "SKILL.md"
+            pool_support_md.write_text("# Old Support\n", encoding="utf-8")
+            ws.send_json({"type": "inspect_agent"})
+            assert ws.receive_json()["skill_pool_updates"] == {"harnesswk-support": "builtin"}
+            ws.send_json({"type": "update_pool_skill", "name": "harnesswk-support"})
+            after_pool_sync = ws.receive_json()
+            assert after_pool_sync["skill_pool_updates"] == {}
+            assert skill_digest(pool_dir / "harnesswk-support") == skill_digest(server.BUILTIN_SUPPORT_SKILL)
+
+            # Custom pool skill updated in pool -> Agent sees "pool" update and syncs from pool
+            custom_src = tmp_path / "custom-skill"
+            custom_src.mkdir()
+            (custom_src / "SKILL.md").write_text("---\nname: custom-skill\ndescription: v1\n---\nbody v1\n", encoding="utf-8")
+            ws.send_json({"type": "install_pool_skill", "source": str(custom_src)})
+            assert ws.receive_json()["type"] == "skill_pool_updated"
+            ws.send_json({"type": "import_agent_skill", "name": "custom-skill"})
+            assert ws.receive_json()["agent"]["skill_updates"] == {}
+
+            (pool_dir / "custom-skill" / "SKILL.md").write_text("---\nname: custom-skill\ndescription: v2\n---\nbody v2\n", encoding="utf-8")
+            ws.send_json({"type": "inspect_agent"})
+            custom_stale = ws.receive_json()
+            assert custom_stale["skill_pool_updates"] == {}
+            assert custom_stale["agent"]["skill_updates"] == {"custom-skill": "pool"}
+
+            ws.send_json({"type": "update_agent_skill", "name": "custom-skill"})
+            custom_synced = ws.receive_json()
+            assert custom_synced["agent"]["skill_updates"] == {}
+            assert "body v2" in (agent_folder / "skills" / "custom-skill" / "SKILL.md").read_text(encoding="utf-8")
+
+            # Non-builtin skill cannot use update_pool_skill
+            ws.send_json({"type": "update_pool_skill", "name": "custom-skill"})
+            assert ws.receive_json()["type"] == "session_error"
+
+
+def test_desktop_launcher_frozen_defaults_and_relay_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    from harness.desktop import app as desktop_app
+    from harness.desktop.unity_mcp import unity_connection
+
+    # Dev mode defaults to current directory
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    assert desktop_app.resolve_default_workspace(None) == Path(".").resolve()
+    assert desktop_app.resolve_default_workspace(str(tmp_path)) == tmp_path.resolve()
+    assert unity_connection().args != ["--unity-relay"]
+
+    # Frozen mode: LOCALAPPDATA default, HARNESSWK_DATA_DIR override, portable mode next to exe
+    fake_exe_dir = tmp_path / "app"
+    fake_exe_dir.mkdir()
+    fake_exe = fake_exe_dir / "HarnessWK.exe"
+    fake_local = tmp_path / "localappdata"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe))
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_local))
+    monkeypatch.delenv("HARNESSWK_DATA_DIR", raising=False)
+
+    assert unity_connection().args == ["--unity-relay"]
+    assert desktop_app.resolve_default_workspace(None) == (fake_local / "HarnessWK").resolve()
+    assert (fake_local / "HarnessWK").is_dir()
+
+    # Portable mode if .harnesswk exists beside exe
+    (fake_exe_dir / ".harnesswk").mkdir()
+    assert desktop_app.resolve_default_workspace(None) == fake_exe_dir.resolve()
+
+    # Explicit env override wins over portable/default
+    override = tmp_path / "custom-data"
+    monkeypatch.setenv("HARNESSWK_DATA_DIR", str(override))
+    assert desktop_app.resolve_default_workspace(None) == override.resolve()
+
+
+def test_desktop_about_info_and_open_storage_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness import __version__
+    from harness.desktop import server
+    from harness.mcp import unity_relay
+
+    opened: list[Path] = []
+    monkeypatch.setattr(server, "open_directory", lambda path: opened.append(path))
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            info = ws.receive_json()
+            app_info = info["app_info"]
+            assert app_info["name"] == "HarnessWK"
+            assert app_info["version"] == __version__
+            assert app_info["runtime"] == "源码模式"
+            assert app_info["storage_root"] == str((tmp_path / ".harnesswk").resolve())
+            assert app_info["unity_tool_count"] == len(unity_relay.TOOLS)
+
+            ws.send_json({"type": "open_skill_directory", "target": "storage"})
+            reply = ws.receive_json()
+            assert reply == {"type": "skill_directory_opened"}
+            assert opened == [(tmp_path / ".harnesswk").resolve()]
+
+
+def test_desktop_cache_review_websocket_and_analytics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    responses = [
+        ModelResponse(
+            content="",
+            tool_calls=[ToolCall(id="c1", name="list_dir", arguments={"path": "."})],
+            usage=Usage(input_tokens=1000, output_tokens=50, total_tokens=1050, cached_input_tokens=200),
+        ),
+        ModelResponse(
+            content="first done",
+            tool_calls=[],
+            usage=Usage(input_tokens=2000, output_tokens=80, total_tokens=2080, cached_input_tokens=1600),
+        ),
+        ModelResponse(
+            content="second done",
+            tool_calls=[],
+            usage=Usage(input_tokens=2000, output_tokens=60, total_tokens=2060, cached_input_tokens=400),
+        ),
+    ]
+    provider = MockProvider(responses)
+    monkeypatch.setattr(server, "create_provider", lambda **kwargs: provider)
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            info = ws.receive_json()
+            conv_id = info["conversation_id"]
+
+            ws.send_json({"type": "user_message", "text": "check cache run 1"})
+            while ws.receive_json()["type"] != "run_complete":
+                pass
+
+            ws.send_json({"type": "user_message", "text": "check cache run 2"})
+            while ws.receive_json()["type"] != "run_complete":
+                pass
+
+            ws.send_json({"type": "cache_review", "conversation_id": conv_id, "request_id": 11})
+            cr = ws.receive_json()
+            assert cr["type"] == "cache_review"
+            assert cr["request_id"] == 11
+            summary = cr["summary"]
+            assert summary["total_calls"] == 3
+            assert summary["reported_calls"] == 3
+            assert summary["cached_tokens"] == 2200
+            assert summary["cache_input_tokens"] == 5000
+            assert summary["uncached_tokens"] == 2800
+            assert summary["hit_rate"] == pytest.approx(0.44)
+            assert summary["latest_hit_rate"] == pytest.approx(0.2)
+            assert summary["best_hit_rate"] == pytest.approx(0.8)
+            assert summary["cache_breaks"] == 1
+            assert len(cr["calls"]) == 3
+            assert [c["hit_rate"] for c in cr["calls"]] == [pytest.approx(0.2), pytest.approx(0.8), pytest.approx(0.2)]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_treats_blank_dropped_response_as_recoverable_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from harness.core import loop as loop_mod
+    from harness.core.context import ContextManager
+    from harness.core.loop import AgentLoop
+    from harness.core.types import ErrorEvent, RunCompleteEvent, StatusEvent
+    from harness.safety.policy import SafetyPolicy
+    from harness.tools.fs import register_fs_tools
+    from harness.tools.registry import ToolRegistry
+
+    monkeypatch.setattr(loop_mod, "_TRANSIENT_RETRY_DELAYS", (0.0,))
+    (tmp_path / "hello.txt").write_text("hi", encoding="utf-8")
+    registry = ToolRegistry()
+    policy = SafetyPolicy(tmp_path)
+    register_fs_tools(registry, policy)
+    context = ContextManager(system_prompt="test", spill_dir=tmp_path / "spill")
+    provider = MockProvider([
+        ModelResponse(
+            content="",
+            tool_calls=[ToolCall(id="c1", name="list_dir", arguments={"path": "."})],
+            usage=Usage(input_tokens=100, output_tokens=20, total_tokens=120),
+        ),
+        ModelResponse(content="  ", tool_calls=[], usage=Usage(), stop_reason=""),
+        ModelResponse(content="  ", tool_calls=[], usage=Usage(), stop_reason=""),
+    ])
+
+    loop = AgentLoop(provider=provider, context=context, registry=registry, policy=policy)
+    events = [ev async for ev in loop.run("inspect workspace")]
+    assert not any(isinstance(ev, RunCompleteEvent) for ev in events)
+    assert any(isinstance(ev, StatusEvent) and "重试" in ev.message for ev in events)
+    errors = [ev for ev in events if isinstance(ev, ErrorEvent)]
+    assert len(errors) == 1
+    assert "中断" in errors[0].error
+    # Blank assistant reply must not pollute conversation context
+    assert context.messages[-1].role == "tool"
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_retries_transient_error_and_streams_thinking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from harness.core import loop as loop_mod
+    from harness.core.context import ContextManager
+    from harness.core.loop import AgentLoop
+    from harness.core.types import RunCompleteEvent, StatusEvent, ThinkingDeltaEvent
+    from harness.safety.policy import SafetyPolicy
+    from harness.tools.registry import ToolRegistry
+
+    monkeypatch.setattr(loop_mod, "_TRANSIENT_RETRY_DELAYS", (0.0,))
+
+    class FlakyThinkingProvider(ModelProvider):
+        def __init__(self) -> None:
+            super().__init__(model="reasoning-mock")
+            self.attempts = 0
+
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None, thinking_callback=None):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RuntimeError("The service is temporarily unavailable. Please retry later.")
+            if thinking_callback:
+                await thinking_callback("先核对上下文")
+            if stream_callback:
+                await stream_callback("最终回复")
+            return ModelResponse(content="最终回复", usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15), stop_reason="stop")
+
+    provider = FlakyThinkingProvider()
+    loop = AgentLoop(
+        provider=provider,
+        context=ContextManager(system_prompt="test", spill_dir=tmp_path / "spill"),
+        registry=ToolRegistry(),
+        policy=SafetyPolicy(tmp_path),
+    )
+    events = [ev async for ev in loop.run("hi")]
+    assert provider.attempts == 2
+    assert any(isinstance(ev, StatusEvent) and "重试" in ev.message for ev in events)
+    assert any(isinstance(ev, ThinkingDeltaEvent) and ev.text == "先核对上下文" for ev in events)
+    assert any(isinstance(ev, RunCompleteEvent) and ev.final_text == "最终回复" for ev in events)
+
+
+def test_context_compaction_keeps_latest_read_and_skill_intact() -> None:
+    context = ContextManager(input_budget=2600)
+    context.add_user("Inspect and fix ScreenRecorder.cs")
+    context.add_assistant(tool_calls=[ToolCall(id="c_old", name="read_file", arguments={"path": "OldFile.cs"})])
+    context.add_tool_result(ToolResult(tool_call_id="c_old", name="read_file", content="OLD_LINE\n" * 600))
+    context.add_assistant(tool_calls=[ToolCall(id="c_skill", name="read_agent_skill", arguments={"name": "unity-development"})])
+    context.add_tool_result(ToolResult(tool_call_id="c_skill", name="read_agent_skill", content="SKILL_RULE\n" * 120))
+    context.add_assistant(tool_calls=[ToolCall(id="c_new", name="read_file", arguments={"path": "ScreenRecorder.cs"})])
+    context.add_tool_result(ToolResult(tool_call_id="c_new", name="read_file", content="NEW_IMPORTANT_CODE\n" * 120))
+
+    messages, _prompt = context.model_context([])
+    tool_msgs = {m.tool_result.tool_call_id: m.tool_result.content for m in messages if m.tool_result}
+    assert "output compacted" in tool_msgs["c_old"]
+    assert "output compacted" not in tool_msgs["c_skill"]
+    assert "output compacted" not in tool_msgs["c_new"]
+
+
+@pytest.mark.asyncio
+async def test_agent_loop_breaks_readonly_amnesia_and_retries_http2_stream_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from harness.core import loop as loop_mod
+    from harness.core.types import ErrorEvent, StatusEvent
+
+    monkeypatch.setattr(loop_mod, "_TRANSIENT_RETRY_DELAYS", (0.0,))
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("beta", encoding="utf-8")
+
+    # 1. Verify HTTP/2 stream failure triggers auto-retry and recovers
+    class Http2FlakyProvider(ModelProvider):
+        def __init__(self) -> None:
+            super().__init__(model="mock")
+            self.calls = 0
+
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("Upstream HTTP/2 stream failed")
+            return ModelResponse(content="recovered", usage=Usage(input_tokens=10, output_tokens=5, total_tokens=15), stop_reason="stop")
+
+    flaky = Http2FlakyProvider()
+    loop_retry = AgentLoop(
+        provider=flaky,
+        context=ContextManager(system_prompt="test", spill_dir=tmp_path / "spill"),
+        registry=ToolRegistry(),
+        policy=SafetyPolicy(tmp_path),
+    )
+    retry_events = [ev async for ev in loop_retry.run("hi")]
+    assert flaky.calls == 2
+    assert any(isinstance(ev, StatusEvent) and "重试" in ev.message for ev in retry_events)
+    assert any(isinstance(ev, RunCompleteEvent) and ev.final_text == "recovered" for ev in retry_events)
+
+    # 2. Verify rotating read-only amnesia loop is caught by static repeat breaker
+    registry = ToolRegistry()
+    policy = SafetyPolicy(tmp_path)
+    register_fs_tools(registry, policy)
+    spinning_responses = []
+    for i in range(4):
+        spinning_responses.append(ModelResponse(tool_calls=[ToolCall(id=f"a{i}", name="read_file", arguments={"path": "a.txt"})]))
+        spinning_responses.append(ModelResponse(tool_calls=[ToolCall(id=f"b{i}", name="read_file", arguments={"path": "b.txt"})]))
+    loop_spin = AgentLoop(
+        provider=MockProvider(spinning_responses),
+        context=ContextManager(system_prompt="test", spill_dir=tmp_path / "spill"),
+        registry=registry,
+        policy=policy,
+        max_turns=None,
+    )
+    spin_events = [ev async for ev in loop_spin.run("read forever")]
+    errors = [ev for ev in spin_events if isinstance(ev, ErrorEvent)]
+    assert len(errors) == 1
+    assert "死循环" in errors[0].error
+
+
+def test_desktop_custom_context_budget_and_manual_compaction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    responses = [
+        ModelResponse(content="第一轮详细回复 " * 120, usage=Usage(input_tokens=400, output_tokens=200, total_tokens=600)),
+        ModelResponse(content="第二轮详细回复 " * 120, usage=Usage(input_tokens=800, output_tokens=200, total_tokens=1000)),
+        ModelResponse(content="- 目标：修复录屏\n- 进展：已定位翻转原因", usage=Usage(input_tokens=500, output_tokens=40, total_tokens=540)),
+        ModelResponse(content="收到，继续处理。", usage=Usage(input_tokens=300, output_tokens=20, total_tokens=320)),
+    ]
+    provider = MockProvider(responses)
+    monkeypatch.setattr(server, "create_provider", lambda **kwargs: provider)
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            info = ws.receive_json()
+            assert info["context_status"]["budget"] == 100_000
+            assert info["context_status"]["custom_budget"] is None
+
+            # Save a profile with per-model custom context budgets
+            ws.send_json({
+                "type": "save_profile",
+                "name": "Local & Cloud",
+                "provider": "openai",
+                "api_key_env": "OPENAI_API_KEY",
+                "models": ["local-32k", "cloud-200k"],
+                "model": "local-32k",
+                "model_context_budgets": {"local-32k": 24000, "cloud-200k": 160000},
+                "make_default": True,
+            })
+            saved = ws.receive_json()
+            assert saved["context_budget"] == 24000
+            assert saved["context_status"]["budget"] == 24000
+            assert saved["context_status"]["custom_budget"] == 24000
+            profile_id = saved["profile_id"]
+
+            # Switch to cloud-200k -> budget switches to 160000
+            ws.send_json({"type": "select_profile", "profile_id": profile_id, "model": "cloud-200k"})
+            switched = ws.receive_json()
+            assert switched["context_budget"] == 160000
+            assert switched["context_status"]["budget"] == 160000
+
+            # Run 2 turns to build up history
+            ws.send_json({"type": "user_message", "text": "第一轮问题 " * 80})
+            while ws.receive_json()["type"] != "run_complete":
+                pass
+            ws.send_json({"type": "user_message", "text": "第二轮问题"})
+            while ws.receive_json()["type"] != "run_complete":
+                pass
+
+            # Compact conversation manually
+            ws.send_json({"type": "compact_conversation"})
+            compacted = ws.receive_json()
+            assert compacted["type"] == "session_info"
+            notices = [e for e in compacted["transcript"] if e.get("type") == "context_compacted"]
+            assert len(notices) == 1
+            assert notices[0]["before_tokens"] > notices[0]["after_tokens"]
+            assert "修复录屏" in notices[0]["summary"]
+            assert compacted["context_status"]["used_tokens"] == notices[0]["after_tokens"]
+
+            # Next turn receives the compacted summary prefix + preserved latest turn
+            ws.send_json({"type": "user_message", "text": "继续下一步"})
+            while ws.receive_json()["type"] != "run_complete":
+                pass
+            last_call_msgs = provider.calls[-1]
+            assert "历史对话压缩摘要" in last_call_msgs[0].content
+            assert "修复录屏" in last_call_msgs[0].content
+            assert any("第二轮问题" in m.content for m in last_call_msgs)
+
+
+def test_edit_file_batch_edits_and_approval_preview(tmp_path: Path) -> None:
+    from harness.desktop.approval_preview import file_approval_preview
+    from harness.tools.fs import EditFileArgs, replace_file_text
+
+    target = tmp_path / "Demo.cs"
+    target.write_text("int a = 1;\nint b = 2;\nint c = 3;\n", encoding="utf-8")
+    policy = SafetyPolicy(tmp_path)
+    registry = ToolRegistry()
+    register_fs_tools(registry, policy)
+
+    args = {
+        "path": "Demo.cs",
+        "edits": [
+            {"target": "int a = 1;", "replacement": "int a = 10;"},
+            {"target": "int c = 3;", "replacement": "int c = 30;"},
+        ],
+    }
+    _version, preview = file_approval_preview(ToolCall(id="e1", name="edit_file", arguments=args), policy)
+    assert any("+int a = 10;" in line for line in preview["lines"])
+    assert any("+int c = 30;" in line for line in preview["lines"])
+
+    # Atomic failure: second patch fails -> file untouched
+    with pytest.raises(ValueError, match="Edit #2"):
+        replace_file_text(
+            target.read_text(encoding="utf-8"),
+            EditFileArgs(path="Demo.cs", edits=[
+                {"target": "int a = 1;", "replacement": "int a = 99;"},
+                {"target": "nonexistent", "replacement": "x"},
+            ]),
+        )
+
+    # Execute batch edit via registry
+    result = registry.get("edit_file").handler(EditFileArgs.model_validate(args))
+    assert "2 edits" in result
+    assert target.read_text(encoding="utf-8") == "int a = 10;\nint b = 2;\nint c = 30;\n"
+
+
+def test_desktop_fork_session_full_and_per_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    provider = MockProvider([
+        ModelResponse(content="第一轮回答", usage=Usage(input_tokens=100, output_tokens=20, total_tokens=120)),
+        ModelResponse(content="第二轮回答", usage=Usage(input_tokens=200, output_tokens=20, total_tokens=220)),
+        ModelResponse(content="分支新方向回答", usage=Usage(input_tokens=150, output_tokens=20, total_tokens=170)),
+    ])
+    monkeypatch.setattr(server, "create_provider", lambda **kwargs: provider)
+
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "主线第一问"})
+            while ws.receive_json()["type"] != "run_complete":
+                pass
+            ws.send_json({"type": "user_message", "text": "主线第二问"})
+            while ws.receive_json()["type"] != "run_complete":
+                pass
+
+            # Full fork of current session
+            ws.send_json({"type": "fork_session"})
+            full_fork = ws.receive_json()
+            assert full_fork["type"] == "session_info"
+            assert "分支" in full_fork["sessions"][0]["title"]
+            user_texts = [e["text"] for e in full_fork["transcript"] if e.get("type") == "user_message"]
+            assert user_texts == ["主线第一问", "主线第二问"]
+
+            # Per-turn fork after run #0 (keeps only turn 1!)
+            ws.send_json({"type": "fork_session", "after_run": 0})
+            turn_fork = ws.receive_json()
+            assert turn_fork["type"] == "session_info"
+            turn_texts = [e["text"] for e in turn_fork["transcript"] if e.get("type") == "user_message"]
+            assert turn_texts == ["主线第一问"]
+
+            # Sending a new message in turn_fork only carries turn 1 context, not turn 2
+            ws.send_json({"type": "user_message", "text": "分叉后的新问题"})
+            while ws.receive_json()["type"] != "run_complete":
+                pass
+            sent = [m.content for m in provider.calls[-1]]
+            assert "主线第一问" in sent and "第一轮回答" in sent and "分叉后的新问题" in sent
+            assert "主线第二问" not in sent
+
+
+
+
+
+
+

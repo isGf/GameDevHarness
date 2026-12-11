@@ -1,0 +1,153 @@
+from __future__ import annotations
+
+import secrets
+from pathlib import Path
+from typing import Callable
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, WebSocket
+
+from harness.core.loop import AgentLoop, ApprovalCallback
+from harness.core.provider import create_provider
+from harness.desktop.agents import Agent, AgentLibrary, copy_skill
+from harness.desktop.http_routes import register_http_routes
+from harness.desktop.model_checks import check_model
+from harness.desktop.runtime import (
+    BUILTIN_SKILLS,
+    BUILTIN_SUPPORT_SKILL,
+    BUILTIN_UNITY_SKILL,
+    MARKDOWN,
+    STATIC_DIR,
+    DesktopContext,
+    DesktopRun,
+    build_session_loop as _build_session_loop,
+    display_api_base_url,
+    display_transcript,
+    highlight_code,
+    load_attached_skills,
+    open_directory,
+    parse_attachments,
+    profile_is_current,
+    profile_supports_images,
+    reveal_file,
+)
+from harness.desktop.sessions import Session, SessionStore
+from harness.desktop.unity_mcp import (
+    audit_unity_missing,
+    check_unity_connection,
+    find_unity_references,
+    probe_unity_status,
+    refresh_unity_assets,
+)
+from harness.desktop.ws_handler import DesktopWebSocketSession
+from harness.storage import LEGACY_DATA_DIRECTORY_NAME, data_directory
+from harness.tools.fs import FileVersion
+
+__all__ = [
+    "BUILTIN_SKILLS",
+    "BUILTIN_SUPPORT_SKILL",
+    "BUILTIN_UNITY_SKILL",
+    "MARKDOWN",
+    "STATIC_DIR",
+    "DesktopContext",
+    "DesktopRun",
+    "audit_unity_missing",
+    "build_session_loop",
+    "check_model",
+    "check_unity_connection",
+    "create_app",
+    "create_provider",
+    "display_api_base_url",
+    "display_transcript",
+    "find_unity_references",
+    "highlight_code",
+    "load_attached_skills",
+    "open_directory",
+    "parse_attachments",
+    "profile_is_current",
+    "profile_supports_images",
+    "probe_unity_status",
+    "refresh_unity_assets",
+    "reveal_file",
+]
+
+
+def build_session_loop(
+    session: Session, auto_approve: bool, approval_callback: ApprovalCallback,
+    *, data_dir: Path, agent: Agent | None, private_roots: tuple[Path, ...],
+    attached_skills: dict[str, str] | None = None,
+    record_write: Callable[[FileVersion, FileVersion], None] | None = None,
+    session_title: str | None = None,
+) -> AgentLoop:
+    return _build_session_loop(
+        session, auto_approve, approval_callback,
+        data_dir=data_dir, agent=agent, private_roots=private_roots,
+        attached_skills=attached_skills, record_write=record_write,
+        session_title=session_title,
+        provider_factory=lambda **kwargs: create_provider(**kwargs),
+    )
+
+
+def create_app(
+    default_workspace: Path | None = None,
+    default_provider: str | None = None,
+    default_model: str | None = None,
+) -> FastAPI:
+    workspace = (default_workspace or Path.cwd()).resolve()
+    workspace_env = workspace / ".env"
+    if workspace_env.is_file():
+        load_dotenv(workspace_env)
+    else:
+        load_dotenv()
+    storage_root = data_directory(workspace)
+    skill_pool = storage_root / "skill-pool"
+    for builtin_skill in BUILTIN_SKILLS:
+        destination = skill_pool / builtin_skill.name
+        if not destination.exists() and not destination.is_symlink():
+            try:
+                copy_skill(builtin_skill, skill_pool, "技能池已有同名技能。")
+            except ValueError:
+                if not destination.exists() and not destination.is_symlink():
+                    raise
+    legacy_root = workspace / LEGACY_DATA_DIRECTORY_NAME
+    store = SessionStore(storage_root / "sessions.sqlite3")
+    store.initialize()
+    agent_parent = store.path.parent / "agents"
+    agent_parent.mkdir(exist_ok=True)
+    library = AgentLibrary(store.path)
+    library.relocate(legacy_root)
+
+    ctx = DesktopContext(
+        workspace=workspace,
+        storage_root=storage_root,
+        legacy_root=legacy_root,
+        skill_pool=skill_pool,
+        store=store,
+        agent_parent=agent_parent,
+        library=library,
+        active_sessions=set(),
+        vision_proof_key=secrets.token_bytes(),
+        mcp_path=storage_root / "mcp.json",
+        default_provider=default_provider,
+        default_model=default_model,
+        provider_factory=lambda **kwargs: create_provider(**kwargs),
+        check_model_fn=lambda *args, **kwargs: check_model(*args, **kwargs),
+        open_directory_fn=lambda path: open_directory(path),
+        reveal_file_fn=lambda path: reveal_file(path),
+        check_unity_connection_fn=lambda folder: check_unity_connection(folder),
+        probe_unity_status_fn=lambda folder: probe_unity_status(folder),
+        audit_unity_missing_fn=lambda folder, scope="all": (
+            audit_unity_missing(folder) if scope == "all" else audit_unity_missing(folder, scope=scope)
+        ),
+        refresh_unity_assets_fn=lambda folder: refresh_unity_assets(folder),
+        find_unity_references_fn=lambda folder, asset_path: find_unity_references(folder, asset_path),
+    )
+
+    app = FastAPI(title="HarnessWK Desktop API", version="0.1.0")
+    register_http_routes(app, ctx)
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket) -> None:
+        await DesktopWebSocketSession(ws, ctx).serve()
+
+    return app

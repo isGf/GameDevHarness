@@ -1,0 +1,4452 @@
+
+const byId = id => document.getElementById(id);
+const chat = byId("chat");
+const stream = byId("stream");
+const emptyState = byId("emptyState");
+const composerArea = byId("composerArea");
+const conversation = composerArea.parentElement;
+const emptyComposerSlot = byId("emptyComposerSlot");
+
+function setEmptyState(isEmpty) {
+  const destination = isEmpty ? emptyComposerSlot : conversation;
+  const restoreFocus = document.activeElement === promptInput;
+  emptyState.hidden = !isEmpty;
+  if (composerArea.parentElement !== destination) {
+    destination.append(composerArea);
+    resizeComposer();
+    if (restoreFocus) promptInput.focus({ preventScroll: true });
+  }
+}
+const promptInput = byId("promptInput");
+const sendBtn = byId("sendBtn");
+const resumeRunBtn = byId("resumeRunBtn");
+const stopBtn = byId("stopBtn");
+const newSessionBtn = byId("newSessionBtn");
+const agentSelect = byId("agentSelect");
+const agentMenu = byId("agentMenu");
+const agentPickerAvatar = byId("agentPickerAvatar");
+const agentPickerName = byId("agentPickerName");
+const agentSettingsBtn = byId("agentSettingsBtn");
+const createAgentBtn = byId("createAgentBtn");
+const workspaceButton = byId("workspaceButton");
+const agentSettings = byId("agentSettingsDialog");
+const historyDialog = byId("historyDialog");
+const localDialogs = {
+  create_agent: byId("createAgentDialog"),
+  save_agent: agentSettings,
+  save_agent_mcp: agentSettings,
+  rename_agent: agentSettings,
+  remove_agent: agentSettings,
+  add_memory_entry: agentSettings,
+  update_memory_entry: agentSettings,
+  delete_memory_entry: agentSettings,
+  import_agent_skill: agentSettings,
+  update_agent_skill: agentSettings,
+  remove_agent_skill: agentSettings,
+  set_workspace: byId("workspaceDialog"),
+  rename_session: historyDialog,
+  delete_session: historyDialog,
+};
+const sessionList = byId("sessionList");
+const sessionError = byId("sessionError");
+const runStatus = byId("runStatus");
+const adjustBudgetBtn = byId("adjustBudgetBtn");
+const agentTaskLimitMode = byId("agentTaskLimitMode");
+const agentTaskLimit = byId("agentTaskLimit");
+const editTaskBtn = byId("editTaskBtn");
+const settings = byId("settings");
+const skillPoolForm = byId("skillPoolForm");
+const removeSkillDialog = byId("removeSkillDialog");
+const removeSkillForm = byId("removeSkillForm");
+const chatSkillSelect = byId("chatSkillSelect");
+const chatSkillMenu = byId("chatSkillMenu");
+const selectedSkills = new Set();
+const directoryButtons = [...document.querySelectorAll("[data-open-skill-directory]")];
+let directoryStatusScope;
+const appearanceForm = byId("appearanceForm");
+const appearanceFields = byId("appearanceFields");
+const saveAppearanceBtn = byId("saveAppearanceBtn");
+const appearanceStatus = byId("appearanceStatus");
+const narrowSettings = matchMedia("(max-width: 560px)");
+const applyConfigBtn = byId("applyConfigBtn");
+const applyPermissionsBtn = byId("applyPermissionsBtn");
+const profileSelect = byId("profileSelect");
+const deleteProfileBtn = byId("deleteProfileBtn");
+const deleteProfileDialog = byId("deleteProfileDialog");
+const deleteProfileForm = byId("deleteProfileForm");
+const profileName = byId("profileName");
+const providerSelect = byId("providerSelect");
+const modelInput = byId("modelInput");
+const profileModels = byId("profileModels");
+const reasoningEffort = byId("reasoningEffort");
+const reasoningByModel = new Map();
+const contextBudgetInput = byId("contextBudgetInput");
+const contextBudgetByModel = new Map();
+const reasoningProviders = new Set(["openai", "openai-compatible", "newapi", "deepseek", "qwen"]);
+const reasoningLabels = {low: "低", medium: "中", high: "高"};
+const addModelBtn = byId("addModelBtn");
+const removeModelBtn = byId("removeModelBtn");
+const addCatalogModels = byId("addCatalogModels");
+const baseUrlInput = byId("baseUrlInput");
+const apiKeyInput = byId("apiKeyInput");
+const keyEnvInput = byId("keyEnvInput");
+const clearKeyCheck = byId("clearKeyCheck");
+const fetchModelsBtn = byId("fetchModelsBtn");
+const modelResults = byId("modelResults");
+const modelFetchStatus = byId("modelFetchStatus");
+const checkConnectivityBtn = byId("checkConnectivityBtn");
+const checkVisionBtn = byId("checkVisionBtn");
+const modelCheckStatus = byId("modelCheckStatus");
+const defaultProfileCheck = byId("defaultProfileCheck");
+const autoApproveCheck = byId("autoApproveCheck");
+const configStatus = byId("configStatus");
+const permissionStatus = byId("permissionStatus");
+const workspaceBadge = byId("workspaceBadge");
+const currentModel = byId("currentModel");
+const modelMenu = byId("modelMenu");
+const modelChannels = byId("modelChannels");
+const channelModels = byId("channelModels");
+const detailsBtn = byId("detailsBtn");
+const fileReviewBtn = byId("fileReviewBtn");
+const fileReviewPanel = byId("fileReview");
+const reviewTask = byId("reviewTask");
+const reviewFiles = byId("reviewFiles");
+const reviewDiff = byId("reviewDiff");
+let reviewRequestId = 0;
+const traceBtn = byId("traceBtn");
+const tracePanel = byId("tracePanel");
+const unityPanelBtn = byId("unityPanelBtn");
+const unityPanel = byId("unityPanel");
+const traceRun = byId("traceRun");
+const traceSummary = byId("traceSummary");
+const traceSkills = byId("traceSkills");
+const traceError = byId("traceError");
+const traceTimeline = byId("traceTimeline");
+let traceRequestId = 0;
+let cacheRequestId = 0;
+let cacheReviewData = null;
+const memorySearchInput = byId("memorySearchInput");
+const memorySearchClear = byId("memorySearchClear");
+const newMemoryInput = byId("newMemoryInput");
+const memoryListStatus = byId("memoryListStatus");
+const memoryEntriesList = byId("memoryEntriesList");
+let memorySearchRequestId = 0;
+let memorySearchTimer = null;
+let editingMemoryId = null;
+const sessionSearchInput = byId("sessionSearchInput");
+let sessionSearchRequestId = 0;
+let sessionSearchTimer = null;
+const chatDetails = byId("chatDetails");
+const workspaceBody = byId("workspaceBody");
+const inspector = byId("inspector");
+const inspectorTitle = byId("inspectorTitle");
+const closeInspectorBtn = byId("closeInspectorBtn");
+const toggleRailBtn = byId("toggleRailBtn");
+const permissionPill = byId("permissionPill");
+const unityStatusPill = byId("unityStatusPill");
+const unityUpdateBadge = byId("unityUpdateBadge");
+const scrollBottomBtn = byId("scrollBottomBtn");
+const removeAgentDialog = byId("removeAgentDialog");
+const removeAgentForm = byId("removeAgentForm");
+const dataPath = byId("dataPath");
+
+const toolCards = new Map();
+const dateFormat = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
+});
+let ws;
+let reconnectAttempts = 0;
+let ready = false;
+let pending = "";
+let running = false;
+let stopping = false;
+let sessionId = null;
+let reopenId = null;
+let canResume = false;
+let sessions = [];
+let modelState;
+let activeModelChannel;
+let conversationUsage;
+let modelFetch;
+let modelCheck;
+const visionProofs = new Map();
+let replaying = false;
+let following = true;
+let assistant = null;
+let textPart = null;
+let bufferedText = "";
+let liveActivity = null;
+let liveTurn = 1;
+let activeThinking = null;
+let activeToolGroup = null;
+let queuedDraft = null;
+let completedRunCount = 0;
+let requiredBudget = null;
+let taskLimitReached = false;
+let lastTask = null;
+let mcpConnections = [];
+let mcpBusy = false;
+let agentMcpLoaded = false;
+let draftAttachments = [];
+let attachmentRead = null;
+let submittedDraft = false;
+let submittedFromQueue = false;
+const attachmentLimit = 4 * 1024 * 1024;
+const imageTypes = new Set(["image/png", "image/jpeg", "image/webp"]);
+const composer = byId("composer");
+const attachBtn = byId("attachBtn");
+const attachmentInput = byId("attachmentInput");
+let budgetSettingsRequested = false;
+const availableDuringRun = new Set([
+  "inspect_agent", "save_agent", "save_agent_mcp", "install_pool_skill", "open_skill_directory",
+  "open_session", "new_session", "select_agent", "create_agent", "rename_session", "delete_session", "fork_session",
+  "open_unity_worklog", "check_unity_connection", "audit_unity_missing", "find_unity_references",
+]);
+let textFrame = 0;
+let scrollFrame = 0;
+
+function element(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+function setConfigStatus(text, error = false) {
+  configStatus.textContent = text;
+  configStatus.classList.toggle("error", error);
+}
+
+function setPermissionStatus(text, error = false) {
+  permissionStatus.textContent = text;
+  permissionStatus.classList.toggle("error", error);
+}
+
+function setRunStatus(text) {
+  runStatus.textContent = text;
+  runStatus.dataset.running = String(running);
+}
+
+function updateControls() {
+  const unavailable = !ready || Boolean(pending);
+  const hasDraft = Boolean(promptInput.value.trim() || draftAttachments.length);
+  const canQueue = running && !unavailable && !attachmentRead && hasDraft;
+  const sendBtnLabel = byId("sendBtnLabel");
+  sendBtn.hidden = running && !hasDraft;
+  sendBtn.disabled = running ? !canQueue : (unavailable || Boolean(attachmentRead));
+  if (sendBtnLabel) sendBtnLabel.textContent = running ? "排队" : "发送";
+  sendBtn.title = running ? "将消息加入队列，本轮结束后自动发送" : "发送消息（Enter）";
+  attachBtn.disabled = unavailable || Boolean(attachmentRead);
+  for (const button of byId("attachmentChips").querySelectorAll("button")) button.disabled = attachBtn.disabled;
+  promptInput.readOnly = submittedDraft;
+  if (byId("attachmentStatus").dataset.visionHint === "true" && canSendImages()) setAttachmentStatus("");
+  const noticeActions = stream.querySelector(".run-notice .approval-actions");
+  const canContinue = canResume && !running && !requiredBudget && !taskLimitReached;
+  const canEdit = canResume && !running && Boolean(requiredBudget) && Boolean(lastTask);
+  const canAdjust = canResume && !running && taskLimitReached && Boolean(modelState?.agent);
+  resumeRunBtn.hidden = Boolean(noticeActions) || !canContinue;
+  resumeRunBtn.disabled = unavailable || running;
+  editTaskBtn.hidden = Boolean(noticeActions) || !canEdit;
+  adjustBudgetBtn.hidden = Boolean(noticeActions) || !canAdjust;
+  editTaskBtn.disabled = adjustBudgetBtn.disabled = unavailable;
+  if (noticeActions) {
+    for (const [action, visible] of Object.entries({ resume: canContinue, edit: canEdit, budget: canAdjust })) {
+      const button = noticeActions.querySelector(`[data-recovery="${action}"]`);
+      button.hidden = !visible;
+      button.disabled = unavailable;
+    }
+  }
+  stopBtn.hidden = !running;
+  stopBtn.disabled = !ready || stopping;
+  newSessionBtn.disabled = unavailable;
+  agentSelect.disabled = unavailable;
+  if (agentSelect.disabled && agentMenu.matches(":popover-open")) agentMenu.hidePopover();
+  createAgentBtn.disabled = agentSettingsBtn.disabled = workspaceButton.disabled = unavailable;
+  const isUnityWorkspace = isCurrentUnityWorkspace();
+  unityPanelBtn.hidden = !isUnityWorkspace;
+  unityPanelBtn.disabled = !ready;
+  if (!isUnityWorkspace && !unityPanel.hidden) setUnityPanelOpen(false);
+  const installUnityPluginBtn = byId("installUnityPluginBtn");
+  installUnityPluginBtn.disabled = unavailable || running || !isUnityWorkspace;
+  byId("checkUnityConnectionBtn").disabled = unavailable || !isUnityWorkspace;
+  byId("refreshUnityBtn").disabled = unavailable || !isUnityWorkspace;
+  byId("auditUnityMissingBtn").disabled = unavailable || !isUnityWorkspace;
+  byId("chooseUnityAssetBtn").disabled = unavailable || !isUnityWorkspace;
+  byId("findUnityRefsBtn").disabled = unavailable || !isUnityWorkspace || !byId("unityRefAssetInput").value.trim();
+  byId("openUnityWorklogBtn").disabled = unavailable || !isUnityWorkspace;
+  const unityUpdate = modelState?.unity_plugin_status === "update_available";
+  installUnityPluginBtn.textContent = modelState?.agent
+    ? (unityUpdate ? "更新 Unity MCP" : "安装 Unity MCP")
+    : (unityUpdate ? "更新 Unity 插件" : "安装 Unity 插件");
+  installUnityPluginBtn.classList.toggle("warn-btn", unityUpdate);
+  installUnityPluginBtn.title = modelState?.agent
+    ? "为当前 Agent 安装或更新 Unity 查询、预览和改动工具，执行改动仍需审批"
+    : "将插件安装或更新到当前项目。使用 Unity 工具需要自建 Agent";
+  unityUpdateBadge.hidden = !modelState?.unity_available || !unityUpdate;
+  renderUnityPluginState();
+  for (const dialog of new Set(Object.values(localDialogs))) {
+    for (const button of dialog.querySelectorAll('[type="submit"]')) {
+      button.disabled = dialog === historyDialog || dialog === localDialogs.create_agent
+        || (dialog === agentSettings && !button.closest("#agentMemoryPanel")) ? unavailable : (unavailable || running);
+    }
+  }
+  byId("installPoolSkillBtn").disabled = unavailable;
+  for (const button of byId("skillPoolList").querySelectorAll("[data-pool-skill-update]")) button.disabled = unavailable;
+  byId("saveAgentMcpBtn").disabled = unavailable || mcpBusy || !agentMcpLoaded;
+  for (const button of agentSettings.querySelectorAll("[data-skill-action]")) button.disabled = unavailable || running;
+  removeSkillForm.querySelector('[type="submit"]').disabled = unavailable || running;
+  for (const button of directoryButtons) button.disabled = unavailable;
+  const installedSkills = modelState?.agent?.skills ?? [];
+  chatSkillSelect.disabled = unavailable || installedSkills.length === 0;
+  if (chatSkillSelect.disabled && chatSkillMenu.matches(":popover-open")) chatSkillMenu.hidePopover();
+  for (const button of sessionList.querySelectorAll("button")) {
+    button.disabled = unavailable || button.hasAttribute("data-session-busy");
+  }
+  applyConfigBtn.disabled = !ready || running || Boolean(pending);
+  applyPermissionsBtn.disabled = applyConfigBtn.disabled;
+  if (modelCheck) applyConfigBtn.disabled = true;
+  const compactBtn = byId("compactContextBtn");
+  if (compactBtn) {
+    const canCompact = Boolean(modelState?.context_status?.can_compact);
+    compactBtn.disabled = !ready || running || Boolean(pending) || !canCompact;
+    compactBtn.textContent = pending === "compact_conversation" ? "正在压缩…" : "压缩对话";
+    const compactStatusEl = byId("compactContextStatus");
+    if (compactStatusEl && !compactStatusEl.classList.contains("error") && pending !== "compact_conversation") {
+      if (running) compactStatusEl.textContent = "本轮结束后可压缩";
+      else if (!canCompact && modelState?.context_status) compactStatusEl.textContent = "至少 2 轮对话后可压缩";
+      else if (["本轮结束后可压缩", "至少 2 轮对话后可压缩"].includes(compactStatusEl.textContent)) compactStatusEl.textContent = "";
+    }
+  }
+  for (const btn of stream.querySelectorAll(".fork-turn-btn")) btn.disabled = unavailable || running;
+  deleteProfileBtn.disabled = applyConfigBtn.disabled || !profileSelect.value;
+  autoApproveCheck.disabled = applyPermissionsBtn.disabled;
+  currentModel.disabled = !ready || running || Boolean(pending);
+  if (currentModel.disabled && modelMenu.matches(":popover-open")) modelMenu.hidePopover();
+  detailsBtn.disabled = !ready;
+  fileReviewBtn.disabled = !ready;
+  traceBtn.disabled = !ready;
+  fetchModelsBtn.disabled = !ready || Boolean(modelFetch) || Boolean(pending);
+  addModelBtn.disabled = !modelInput.value.trim();
+  removeModelBtn.disabled = !profileModels.value;
+  addCatalogModels.disabled = !modelResults.querySelector("input:checked:not(:disabled)");
+  checkConnectivityBtn.disabled = !ready || Boolean(modelCheck) || Boolean(pending) || !profileModels.value;
+  checkVisionBtn.disabled = checkConnectivityBtn.disabled;
+  applyConfigBtn.textContent = pending === "save_profile" ? "正在保存…" : "保存并应用";
+  if (!running && configStatus.textContent === "本轮结束后可应用配置。") {
+    setConfigStatus("现在可以应用配置。");
+  }
+  if (!running && permissionStatus.textContent === "本轮结束后可应用权限。") {
+    setPermissionStatus("");
+  }
+}
+
+function send(data) {
+  if (ws?.readyState !== WebSocket.OPEN) return false;
+  ws.send(JSON.stringify(data));
+  return true;
+}
+
+function requestSession(message) {
+  if (!ready || (running && !availableDuringRun.has(message.type)) || pending || !send(message)) return;
+  pending = message.type;
+  sessionError.textContent = "";
+  if (pending === "save_profile") setConfigStatus("正在保存配置…");
+  if (pending === "delete_profile") setConfigStatus("正在删除配置…");
+  if (pending === "update_permissions") setPermissionStatus("正在应用权限…");
+  if (pending === "install_pool_skill") setLocalStatus(skillPoolForm, "正在安装…", false);
+  if (pending === "update_pool_skill") setLocalStatus(skillPoolForm, "正在更新技能池…", false);
+  if (pending === "install_unity_plugin") setUnityActionStatus("正在安装/更新插件…", false);
+  if (pending === "check_unity_connection") setUnityActionStatus("正在检测 Unity 连接…", false);
+  if (pending === "refresh_unity_assets") setUnityActionStatus("正在触发 Unity 资产刷新…", false);
+  if (pending === "open_unity_worklog") setUnityPanelStatus("unityWorklogStatus", "正在定位开发日志…", false);
+  if (pending === "audit_unity_missing") setUnityPanelStatus("unityAuditSummary", "正在扫描缺失脚本与引用…", false);
+  if (pending === "find_unity_references") setUnityPanelStatus("unityRefsSummary", "正在扫描 GUID 引用…", false);
+  if (localDialogs[pending] === agentSettings) {
+    const progress = {
+      import_agent_skill: "正在安装技能…",
+      update_agent_skill: "正在更新技能…",
+      remove_agent_skill: "正在删除技能…",
+    };
+    const form = pending === "save_agent_mcp" ? byId("agentMcpForm") : agentSettings;
+    setLocalStatus(form, progress[pending] || "正在保存…", false);
+  }
+  updateControls();
+}
+
+function showLocalDialog(dialog) {
+  setLocalStatus(dialog, "");
+  dialog.showModal();
+}
+
+function setLocalStatus(dialog, message, error = Boolean(message)) {
+  const status = dialog === agentSettings ? byId("agentSettingsStatus") : dialog.querySelector("[role=status]");
+  status.textContent = message;
+  status.classList.toggle("error", error);
+}
+
+function setUnityPanelStatus(id, message, error = false) {
+  const el = byId(id);
+  if (!el) return;
+  el.textContent = message;
+  el.classList.toggle("error", Boolean(error));
+}
+
+function setUnityActionStatus(message, error = false, detail = "") {
+  setUnityPanelStatus("unityActionStatus", message, error);
+  const details = byId("unityStatusDetails");
+  if (detail) {
+    details.querySelector("summary").textContent = "详情";
+    details.querySelector("span").textContent = detail;
+    details.hidden = false;
+  } else {
+    details.open = false;
+    details.hidden = true;
+    details.querySelector("span").textContent = "";
+  }
+}
+
+function renderWorkspace(path) {
+  workspaceBadge.textContent = path || "选择工作目录";
+  workspaceButton.title = path || "设置此对话的工作目录";
+  byId("settingsWorkspace").textContent = path || "未设置";
+}
+
+function agentInitial(name) {
+  const clean = String(name || "H").trim();
+  return Array.from(clean)[0]?.toUpperCase() || "H";
+}
+
+function renderAgents(data) {
+  const active = data.agents.find(item => item.id === data.agent_id) || data.agents[0];
+  agentPickerName.textContent = active ? active.name : "Ha..wk Agent";
+  agentPickerAvatar.textContent = agentInitial(active?.name);
+  agentSelect.title = active ? active.name : "";
+
+  agentMenu.replaceChildren();
+  for (const item of data.agents) {
+    const option = element("button", "button agent-option");
+    option.type = "button";
+    option.dataset.agentId = item.id;
+    option.dataset.name = item.name;
+    const isCurrent = item.id === data.agent_id;
+    option.setAttribute("aria-pressed", String(isCurrent));
+    const avatar = element("span", "agent-avatar", agentInitial(item.name));
+    avatar.setAttribute("aria-hidden", "true");
+    const nameEl = element("span", "agent-option-name", item.name);
+    const metaEl = element("span", "agent-option-meta", item.id === "" ? "内置" : "");
+    const checkEl = element("span", "agent-option-check", isCurrent ? "✓" : "");
+    checkEl.setAttribute("aria-hidden", "true");
+    option.append(avatar, nameEl, metaEl, checkEl);
+    option.onclick = () => {
+      agentMenu.hidePopover();
+      if (!isCurrent) requestSession({ type: "select_agent", id: item.id });
+    };
+    agentMenu.append(option);
+  }
+  agentSettingsBtn.hidden = !data.agent;
+  const skillUpdateCount = data.agent ? Object.keys(data.agent.skill_updates || {}).length : 0;
+  agentSettingsBtn.classList.toggle("has-update", skillUpdateCount > 0);
+  agentSettingsBtn.title = skillUpdateCount > 0
+    ? `配置当前 Agent（${skillUpdateCount} 个技能可更新）`
+    : "配置当前 Agent";
+  byId("globalDefaultRow").hidden = Boolean(data.agent);
+  renderAgentActivity(data.agent_activity);
+  renderPermissionPill(data);
+}
+
+function renderPermissionPill(data = modelState) {
+  if (!data) { permissionPill.hidden = true; return; }
+  permissionPill.hidden = false;
+  permissionPill.classList.remove("warn", "ok");
+  if (data.agent?.permissions) {
+    const p = data.agent.permissions;
+    const parts = [];
+    if (p.read_files) parts.push("读");
+    if (p.write_files === "allow") parts.push("写自动");
+    else if (p.write_files === "ask") parts.push("写审批");
+    if (p.shell === "ask") parts.push("Shell 审批");
+    permissionPill.textContent = parts.length ? parts.join(" · ") : "纯对话";
+    if (p.write_files === "allow" || p.shell === "ask") permissionPill.classList.add("warn");
+    else if (parts.length) permissionPill.classList.add("ok");
+  } else {
+    const auto = Boolean(data.auto_approve);
+    permissionPill.textContent = auto ? "自动批准写入/命令" : "写入/命令需确认";
+    permissionPill.classList.add(auto ? "warn" : "ok");
+  }
+}
+
+function renderAgentActivity(activity = {}) {
+  for (const option of agentMenu.querySelectorAll(".agent-option")) {
+    const id = option.dataset.agentId;
+    const status = activity[id];
+    const details = [];
+    if (status?.running) details.push(status.running + " 运行中");
+    if (status?.approval) details.push(status.approval + " 待审批");
+    const metaEl = option.querySelector(".agent-option-meta");
+    if (metaEl) metaEl.textContent = details.length ? details.join(" · ") : (id === "" ? "内置" : "");
+  }
+}
+
+function renderSessions(list, fromSearch = false) {
+  if (!fromSearch) sessions = list;
+  const focusedId = document.activeElement?.dataset.sessionId;
+  sessionList.replaceChildren();
+  const emptyEl = byId("historyEmpty");
+  emptyEl.textContent = fromSearch && sessionSearchInput.value.trim() ? "没有匹配的会话" : "暂无已保存会话";
+  emptyEl.hidden = Boolean(list.length);
+  for (const item of list) {
+    const li = element("li");
+    const row = element("div", "history-row");
+    const button = element("button", "session-button");
+    button.dataset.sessionId = item.id;
+    button.title = item.title;
+    if (item.id === sessionId) button.setAttribute("aria-current", "true");
+    const date = element("time", "session-time", dateFormat.format(new Date(item.updated_at)));
+    date.dateTime = item.updated_at;
+    const status = {running: "运行中", approval: "等待审批", paused: "已暂停", external: "其他窗口运行中"}[item.run_status];
+    button.append(element("span", "session-title", item.title),
+      status ? element("span", "session-time", status) : date);
+    button.onclick = () => requestSession({ type: "open_session", id: item.id });
+    const toggle = element("button", "button quiet history-menu-toggle", "⋯");
+    toggle.type = "button";
+    toggle.setAttribute("aria-label", item.title + " 的会话操作");
+    const actions = element("div", "history-actions");
+    actions.setAttribute("popover", "auto");
+    toggle.popoverTargetElement = actions;
+    actions.addEventListener("beforetoggle", event => {
+      if (event.newState !== "open") return;
+      const rect = toggle.getBoundingClientRect();
+      const below = window.innerHeight - rect.bottom;
+      const above = below < 112 && rect.top > below;
+      actions.style.right = Math.max(8, window.innerWidth - rect.right) + "px";
+      actions.style.top = above ? "auto" : (rect.bottom + 4) + "px";
+      actions.style.bottom = above ? (window.innerHeight - rect.top + 4) + "px" : "auto";
+    });
+    for (const [action, label] of [["fork_session", "创建分支"], ["rename_session", "重命名"], ["export_session", "导出 Markdown"], ["delete_session", "删除"]]) {
+      const actionButton = element("button", "button quiet", label);
+      actionButton.type = "button";
+      actionButton.classList.toggle("history-delete", action === "delete_session");
+      actionButton.toggleAttribute("data-session-busy", action !== "export_session" && ["running", "approval", "external"].includes(item.run_status));
+      actionButton.onclick = () => {
+        actions.hidePopover();
+        if (action === "export_session") {
+          send({ type: "export_session", id: item.id });
+          return;
+        }
+        if (action === "fork_session") {
+          requestSession({ type: "fork_session", id: item.id });
+          return;
+        }
+        showHistoryAction(action, item);
+      };
+      actions.append(actionButton);
+    }
+    row.append(button, toggle);
+    li.append(row, actions);
+    sessionList.append(li);
+    if (focusedId === item.id) button.focus();
+  }
+  byId("chatTitle").textContent = sessions.find(item => item.id === sessionId)?.title ?? "新会话";
+  updateControls();
+}
+
+function dismissHistoryMenu() {
+  sessionList.querySelector(".history-actions:popover-open")?.hidePopover();
+}
+sessionList.addEventListener("scroll", dismissHistoryMenu, { passive: true });
+window.addEventListener("resize", dismissHistoryMenu);
+
+function updateScrollButton() {
+  const scrollable = chat.scrollHeight - chat.clientHeight > 140;
+  scrollBottomBtn.hidden = !scrollable || following;
+}
+
+function scrollLatest() {
+  following = true;
+  chat.scrollTop = chat.scrollHeight;
+  updateScrollButton();
+}
+
+function selectionIn(container) {
+  const selection = document.getSelection();
+  return selection && !selection.isCollapsed && container.contains(selection.anchorNode);
+}
+
+function followLatest() {
+  if (replaying || !following || scrollFrame) return;
+  scrollFrame = requestAnimationFrame(() => {
+    scrollFrame = 0;
+    if (following && !selectionIn(chat)) scrollLatest();
+  });
+}
+
+chat.addEventListener("scroll", () => {
+  following = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 60;
+  updateScrollButton();
+}, { passive: true });
+scrollBottomBtn.onclick = () => {
+  following = true;
+  chat.scrollTo({ top: chat.scrollHeight, behavior: "smooth" });
+  updateScrollButton();
+};
+
+async function copyText(text, button) {
+  if (!text) return;
+  const label = button.dataset.copyLabel || button.textContent;
+  button.dataset.copyLabel = label;
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error("Clipboard API unavailable");
+    await navigator.clipboard.writeText(text);
+    button.textContent = "已复制";
+  } catch {
+    const focus = document.activeElement;
+    const selection = document.getSelection();
+    const ranges = selection ? Array.from({ length: selection.rangeCount }, (_, i) => selection.getRangeAt(i).cloneRange()) : [];
+    const field = element("textarea");
+    field.value = text;
+    field.readOnly = true;
+    field.style.cssText = "position:fixed;left:-9999px;top:0";
+    (settings.open ? settings : document.body).append(field);
+    field.select();
+    let copied = false;
+    try { copied = document.execCommand("copy"); } catch { /* Clipboard unavailable. */ }
+    field.remove();
+    focus?.focus({ preventScroll: true });
+    if (selection) {
+      selection.removeAllRanges();
+      for (const range of ranges) selection.addRange(range);
+    }
+    button.textContent = copied ? "已复制" : "请选中文本复制";
+  }
+  clearTimeout(button.copyTimer);
+  button.copyTimer = setTimeout(() => { button.textContent = label; }, 1800);
+}
+
+function copyButton(label, getText) {
+  const button = element("button", "button quiet copy-button", label);
+  button.type = "button";
+  button.onclick = () => copyText(getText(), button);
+  return button;
+}
+
+function entry(role, name, getText) {
+  setEmptyState(false);
+  const article = element("article", "entry " + role);
+  const header = element("div", "entry-head");
+  header.append(element("span", "", name));
+  const foot = element("div", "entry-foot");
+  const footActions = element("div", "entry-foot-actions");
+  const copy = copyButton("复制", getText);
+  copy.hidden = role === "assistant";
+  footActions.append(copy);
+  foot.append(footActions);
+  if (role === "assistant") foot.hidden = true;
+  article.append(header, foot);
+  stream.append(article);
+  return article;
+}
+
+function appendToEntry(article, node) {
+  const foot = article.querySelector(":scope > .entry-foot");
+  if (foot) article.insertBefore(node, foot);
+  else article.append(node);
+}
+
+function userMessage(text, skills = [], attachments = []) {
+  const message = entry("user", "你", () => text);
+  if (skills.length) {
+    const chips = element("div", "skill-chips");
+    chips.setAttribute("aria-label", "此消息使用的技能");
+    for (const name of skills) chips.append(element("span", "skill-chip", name));
+    appendToEntry(message, chips);
+  }
+  if (text) appendToEntry(message, element("div", "content", text));
+  if (attachments.length) {
+    const preview = element("div", "attachment-preview");
+    for (const attachment of attachments) {
+      if (typeof attachment.data !== "string") {
+        preview.append(element("span", "", attachment.name));
+        continue;
+      }
+      const details = element("details");
+      details.append(element("summary", "", attachment.name));
+      if (imageTypes.has(attachment.media_type)) {
+        const image = element("img");
+        image.loading = "lazy";
+        image.alt = attachment.name;
+        image.src = "data:" + attachment.media_type + ";base64," + attachment.data;
+        details.append(image);
+      } else {
+        details.append(element("pre", "", attachment.data));
+      }
+      preview.append(details);
+    }
+    appendToEntry(message, preview);
+  }
+  followLatest();
+}
+
+function showHistoryAction(action, item) {
+  const rename = action === "rename_session";
+  const form = byId("historyActionForm");
+  form.dataset.action = action;
+  form.dataset.sessionId = item.id;
+  byId("historyActionTitle").textContent = rename ? "重命名会话" : "删除会话";
+  byId("historyTitleRow").hidden = !rename;
+  const input = byId("historyTitleInput");
+  input.disabled = !rename;
+  input.value = item.title;
+  byId("historyActionHint").textContent = rename ? "" : "要删除「" + item.title + "」及其对话记录吗？";
+  const confirmBtn = byId("confirmHistoryAction");
+  confirmBtn.textContent = rename ? "保存" : "确认删除";
+  confirmBtn.classList.toggle("primary", rename);
+  confirmBtn.classList.toggle("skill-remove-button", !rename);
+  showLocalDialog(historyDialog);
+  if (rename) input.select();
+  else byId("cancelHistoryAction").focus();
+}
+byId("cancelHistoryAction").onclick = () => historyDialog.close();
+byId("historyActionForm").onsubmit = event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  requestSession({type: form.dataset.action, id: form.dataset.sessionId, title: byId("historyTitleInput").value});
+};
+
+function assistantEntry() {
+  if (!assistant) {
+    const parts = [];
+    assistant = { article: entry("assistant", "HarnessWK", () => {
+      flushText();
+      return parts.map(part => part.text).join("\n\n");
+    }), parts };
+  }
+  return assistant;
+}
+
+function makeChevronIcon() {
+  const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  chevron.setAttribute("class", "tool-chevron");
+  chevron.setAttribute("width", "13");
+  chevron.setAttribute("height", "13");
+  chevron.setAttribute("viewBox", "0 0 24 24");
+  chevron.setAttribute("fill", "none");
+  chevron.setAttribute("stroke", "currentColor");
+  chevron.setAttribute("stroke-width", "2");
+  chevron.setAttribute("stroke-linecap", "round");
+  chevron.setAttribute("stroke-linejoin", "round");
+  chevron.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "m9 6 6 6-6 6");
+  chevron.append(path);
+  return chevron;
+}
+
+function clearLiveActivity() {
+  if (!liveActivity) return;
+  clearInterval(liveActivity.timerId);
+  liveActivity.el.remove();
+  liveActivity = null;
+}
+
+function setLiveActivity(phase, label, { resetTimer = false } = {}) {
+  if (replaying) return;
+  const article = assistantEntry().article;
+  if (!liveActivity || liveActivity.el.parentElement !== article) {
+    clearLiveActivity();
+    const el = element("div", "live-activity");
+    const dot = element("span", "live-dot");
+    dot.setAttribute("aria-hidden", "true");
+    const labelEl = element("span", "live-label", label);
+    const timerEl = element("span", "live-timer", "0.0 s");
+    el.append(dot, labelEl, timerEl);
+    appendToEntry(article, el);
+    const startedAt = performance.now();
+    const timerId = setInterval(() => {
+      if (!liveActivity) return;
+      const secs = (performance.now() - liveActivity.startedAt) / 1000;
+      liveActivity.timerEl.textContent = secs >= 60
+        ? `${Math.floor(secs / 60)}m ${(secs % 60).toFixed(0)}s`
+        : `${secs.toFixed(1)} s`;
+    }, 100);
+    liveActivity = { el, labelEl, timerEl, startedAt, phase, timerId };
+  } else {
+    liveActivity.phase = phase;
+    liveActivity.labelEl.textContent = label;
+    if (resetTimer) {
+      liveActivity.startedAt = performance.now();
+      liveActivity.timerEl.textContent = "0.0 s";
+    }
+    appendToEntry(article, liveActivity.el);
+  }
+  liveActivity.el.classList.toggle("is-retry", phase === "retry");
+  liveActivity.el.classList.toggle("is-waiting", phase === "waiting");
+  followLatest();
+}
+
+function appendInlineMarkdown(parent, text) {
+  const tokenRe = /(\*\*[^*\n]+\*\*|`[^`\n]+`)/g;
+  let last = 0;
+  for (const match of text.matchAll(tokenRe)) {
+    if (match.index > last) parent.append(document.createTextNode(text.slice(last, match.index)));
+    const raw = match[0];
+    if (raw.startsWith("**") && raw.endsWith("**")) {
+      parent.append(element("strong", "", raw.slice(2, -2)));
+    } else if (raw.startsWith("`") && raw.endsWith("`")) {
+      parent.append(element("code", "", raw.slice(1, -1)));
+    }
+    last = match.index + raw.length;
+  }
+  if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+
+function renderThinkingBody(container, text) {
+  container.replaceChildren();
+  const blocks = text.replace(/\r\n/g, "\n").split(/\n{2,}/);
+  for (const block of blocks) {
+    const clean = block.trim();
+    if (!clean) continue;
+    const p = element("p");
+    appendInlineMarkdown(p, clean);
+    container.append(p);
+  }
+}
+
+function extractThinkingHeading(text) {
+  const matches = [...text.matchAll(/\*\*([^*\n]{2,80})\*\*/g)];
+  return matches.length ? matches.at(-1)[1].trim() : "";
+}
+
+function collapseThinking(done = true) {
+  if (!activeThinking) return;
+  if (done) {
+    const heading = extractThinkingHeading(activeThinking.text);
+    activeThinking.summaryLabel.textContent = heading ? `思考过程 · ${heading}` : "思考过程";
+    activeThinking.card.open = false;
+  }
+  activeThinking = null;
+}
+
+function appendThinking(chunk) {
+  if (replaying || !chunk) return;
+  const article = assistantEntry().article;
+  if (!activeThinking || activeThinking.card.parentElement !== article) {
+    const card = element("details", "thinking-card");
+    card.open = true;
+    const summary = element("summary");
+    const summaryLabel = element("span", "", "思考过程 · 实时");
+    summary.append(makeChevronIcon(), summaryLabel);
+    const body = element("div", "thinking-body");
+    card.append(summary, body);
+    if (liveActivity && liveActivity.el.parentElement === article) article.insertBefore(card, liveActivity.el);
+    else appendToEntry(article, card);
+    activeThinking = { card, summaryLabel, body, text: "" };
+  }
+  activeThinking.text += chunk;
+  renderThinkingBody(activeThinking.body, activeThinking.text);
+  const heading = extractThinkingHeading(activeThinking.text);
+  activeThinking.summaryLabel.textContent = heading ? `思考中 · ${heading}` : "思考过程 · 实时";
+  activeThinking.body.scrollTop = activeThinking.body.scrollHeight;
+  setLiveActivity("thinking", heading ? `正在思考 · ${heading}` : `正在推理思考 · 第 ${liveTurn} 轮`);
+}
+
+function flushText() {
+  if (textFrame) cancelAnimationFrame(textFrame);
+  textFrame = 0;
+  if (!bufferedText) return;
+  collapseThinking(true);
+  activeToolGroup = null;
+  if (!textPart) {
+    const message = assistantEntry();
+    const body = element("div", "content");
+    const node = document.createTextNode("");
+    body.append(node);
+    if (liveActivity && liveActivity.el.parentElement === message.article) {
+      message.article.insertBefore(body, liveActivity.el);
+    } else {
+      appendToEntry(message.article, body);
+    }
+    const foot = message.article.querySelector(":scope > .entry-foot");
+    if (foot) foot.hidden = false;
+    message.article.querySelector(".copy-button").hidden = false;
+    textPart = { body, node, text: "" };
+    message.parts.push(textPart);
+  }
+  if (!replaying) textPart.body.classList.add("is-streaming");
+  textPart.node.appendData(bufferedText);
+  textPart.text += bufferedText;
+  bufferedText = "";
+  if (!replaying) setLiveActivity("streaming", "正在生成回复");
+  followLatest();
+}
+
+function renderMarkdown(html, complete = true) {
+  flushText();
+  if (!textPart || typeof html !== "string") return;
+  const body = textPart.body;
+  if (!complete && selectionIn(body)) return;
+  // The server renders Markdown with raw HTML and images disabled.
+  body.innerHTML = html;
+  body.classList.add("markdown");
+  body.classList.toggle("is-streaming", !complete && !replaying);
+  for (const pre of body.querySelectorAll("pre")) {
+    pre.classList.add("code-block");
+    if (!complete) continue;
+    const code = pre.querySelector("code");
+    if (!code) continue;
+    const language = [...code.classList].find(name => name.startsWith("language-"))?.slice(9);
+    const frame = element("div", "code-frame");
+    const toolbar = element("div", "code-toolbar");
+    toolbar.append(element("span", "", language || "文本"), copyButton("复制代码", () => code.textContent));
+    pre.before(frame);
+    frame.append(toolbar, pre);
+  }
+  for (const link of body.querySelectorAll("a")) {
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
+  if (complete) textPart = null;
+}
+
+function finishTurn() {
+  flushText();
+  clearLiveActivity();
+  collapseThinking(true);
+  activeToolGroup = null;
+  liveTurn = 1;
+  if (textPart) textPart.body.classList.remove("is-streaming");
+  for (const el of stream.querySelectorAll(".content.is-streaming")) el.classList.remove("is-streaming");
+  assistant = null;
+  textPart = null;
+  toolCards.clear();
+  running = false;
+  stopping = false;
+  for (const box of stream.querySelectorAll(".approval-box")) box.remove();
+  if (!replaying) updateControls();
+}
+
+function showTranscript(transcript) {
+  finishTurn();
+  conversationUsage = { total: 0, input: 0, output: 0, cached: 0, cacheInput: 0, calls: 0, reportedCalls: 0, legacyTotal: false, runs: [] };
+  completedRunCount = 0;
+  cacheReviewData = null;
+  stream.replaceChildren(emptyState);
+  setEmptyState(true);
+  promptInput.value = "";
+  resizeComposer();
+  lastTask = null;
+  replaying = true;
+  for (const event of transcript) handle(event);
+  replaying = false;
+  renderChatDetails();
+  refreshCacheReview();
+  scrollLatest();
+}
+
+function addConversationUsage(data) {
+  const usage = data.usage;
+  conversationUsage.calls += data.turns;
+  conversationUsage.total += data.total_tokens;
+  if (usage) {
+    conversationUsage.input += usage.input_tokens;
+    conversationUsage.output += usage.output_tokens;
+    conversationUsage.reportedCalls += usage.reported_calls;
+    const runCached = usage.cached_input_tokens ?? 0;
+    const runCacheInput = usage.cache_reported_input_tokens || 0;
+    conversationUsage.cached += runCached;
+    conversationUsage.cacheInput += runCacheInput;
+    conversationUsage.runs.push({
+      index: conversationUsage.runs.length + 1,
+      run: conversationUsage.runs.length,
+      run_title: `第 ${conversationUsage.runs.length + 1} 轮任务`,
+      turn: data.turns || 0,
+      input_tokens: runCacheInput || usage.input_tokens || 0,
+      cached_tokens: runCacheInput > 0 ? Math.min(runCached, runCacheInput) : null,
+      uncached_tokens: runCacheInput > 0 ? Math.max(0, runCacheInput - runCached) : null,
+      hit_rate: runCacheInput > 0 ? Math.min(1, runCached / runCacheInput) : null,
+    });
+  } else if (data.total_tokens > 0) {
+    conversationUsage.legacyTotal = true;
+  }
+}
+
+function formatRate(rate) {
+  return rate == null ? "—" : (rate * 100).toFixed(1) + "%";
+}
+
+function cacheRateTone(rate) {
+  if (rate == null) return "none";
+  if (rate >= 0.7) return "high";
+  if (rate >= 0.35) return "mid";
+  return "low";
+}
+
+function renderCacheBoard() {
+  const format = value => value.toLocaleString("zh-CN");
+  const fromTrace = Boolean(cacheReviewData?.calls?.length);
+  const points = fromTrace ? cacheReviewData.calls : (conversationUsage.runs || []);
+  const summary = fromTrace ? cacheReviewData.summary : null;
+
+  const cached = summary?.cache_input_tokens ? summary.cached_tokens : conversationUsage.cached;
+  const cacheInput = summary?.cache_input_tokens ? summary.cache_input_tokens : conversationUsage.cacheInput;
+  const uncached = Math.max(0, cacheInput - cached);
+  const overallRate = cacheInput > 0 ? Math.min(1, cached / cacheInput) : null;
+
+  const reportedPoints = points.filter(item => item.hit_rate != null);
+  const latestRate = summary ? summary.latest_hit_rate : (reportedPoints.at(-1)?.hit_rate ?? null);
+  const bestRate = summary ? summary.best_hit_rate : (reportedPoints.length ? Math.max(...reportedPoints.map(p => p.hit_rate)) : null);
+  const breaks = summary ? summary.cache_breaks : reportedPoints.reduce((count, item, idx) => (
+    idx > 0 && (reportedPoints[idx - 1].hit_rate - item.hit_rate) >= 0.25 ? count + 1 : count
+  ), 0);
+
+  const badge = byId("cacheHealthBadge");
+  if (overallRate == null) {
+    badge.className = "badge";
+    badge.textContent = conversationUsage.calls ? "未上报缓存" : "暂无数据";
+  } else if (overallRate >= 0.7) {
+    badge.className = "badge ok";
+    badge.textContent = "高效命中";
+  } else if (overallRate >= 0.35) {
+    badge.className = "badge accent";
+    badge.textContent = "中等命中";
+  } else {
+    badge.className = "badge warn";
+    badge.textContent = "命中偏低";
+  }
+
+  byId("usageHitRate").textContent = formatRate(overallRate);
+  byId("cacheLatestRate").textContent = formatRate(latestRate);
+  byId("cacheBestRate").textContent = formatRate(bestRate);
+  byId("cacheBreaksWrap").hidden = breaks <= 0;
+  byId("cacheBreaks").textContent = String(breaks);
+
+  const barWrap = byId("cacheBarWrap");
+  barWrap.hidden = cacheInput <= 0;
+  if (cacheInput > 0) {
+    const hitPct = Math.max(0, Math.min(100, (cached / cacheInput) * 100));
+    byId("cacheBarHit").style.width = hitPct.toFixed(2) + "%";
+    byId("cacheBarMiss").style.width = (100 - hitPct).toFixed(2) + "%";
+    byId("cacheLegendHit").textContent = format(cached);
+    byId("cacheLegendMiss").textContent = format(uncached);
+    byId("cacheBar").setAttribute("aria-label", `缓存命中 ${hitPct.toFixed(1)}%，命中 ${format(cached)} tok，新输入 ${format(uncached)} tok`);
+  }
+
+  const trendWrap = byId("cacheTrendWrap");
+  const chart = byId("cacheTrendChart");
+  const detailEl = byId("cacheTrendDetail");
+  const emptyEl = byId("cacheBoardEmpty");
+
+  if (!points.length || !reportedPoints.length) {
+    trendWrap.hidden = true;
+    chart.replaceChildren();
+    emptyEl.hidden = false;
+    emptyEl.textContent = conversationUsage.calls
+      ? "当前模型或接口未返回 cached_input_tokens 缓存统计字段。"
+      : "完成首轮对话后展示缓存命中率与逐次趋势。";
+    return;
+  }
+
+  emptyEl.hidden = true;
+  trendWrap.hidden = false;
+  const visible = points.slice(-24);
+  const totalCount = fromTrace ? (summary?.total_calls ?? points.length) : points.length;
+  byId("cacheTrendTitle").textContent = fromTrace ? "逐次调用趋势" : "按轮次趋势";
+  byId("cacheTrendMeta").textContent = totalCount > visible.length
+    ? `最近 ${visible.length} / 共 ${totalCount} 次`
+    : `共 ${totalCount} ${fromTrace ? "次调用" : "轮任务"}`;
+
+  chart.replaceChildren();
+  const describePoint = item => {
+    const label = fromTrace
+      ? `#${item.index} · ${item.run_title || "任务"}（第 ${item.turn || 1} 轮）`
+      : item.run_title;
+    if (item.hit_rate == null) {
+      return `${label} · 未上报缓存（输入 ${format(item.input_tokens || 0)} tok）`;
+    }
+    return `${label} · 命中 ${formatRate(item.hit_rate)}（${format(item.cached_tokens)} / ${format(item.input_tokens)} tok）`;
+  };
+
+  let activeCol = null;
+  const selectCol = (col, item) => {
+    if (activeCol) activeCol.classList.remove("active");
+    activeCol = col;
+    col.classList.add("active");
+    detailEl.textContent = describePoint(item);
+  };
+
+  for (const item of visible) {
+    const col = element("button", "cache-bar-col tone-" + cacheRateTone(item.hit_rate));
+    col.type = "button";
+    col.setAttribute("role", "listitem");
+    col.title = describePoint(item);
+    col.setAttribute("aria-label", describePoint(item));
+    const fill = element("span", "cache-bar-fill");
+    const pct = item.hit_rate == null ? 10 : Math.max(4, Math.round(item.hit_rate * 100));
+    fill.style.height = pct + "%";
+    col.append(fill);
+    col.addEventListener("mouseenter", () => selectCol(col, item));
+    col.addEventListener("focus", () => selectCol(col, item));
+    col.addEventListener("click", () => selectCol(col, item));
+    chart.append(col);
+  }
+  const lastCol = chart.lastElementChild;
+  if (lastCol) selectCol(lastCol, visible.at(-1));
+}
+
+function setCompactStatus(text, error = false) {
+  const el = byId("compactContextStatus");
+  if (!el) return;
+  el.textContent = text;
+  el.classList.toggle("error", error);
+}
+
+function renderContextBoard(status) {
+  const info = status || modelState?.context_status;
+  const valueEl = byId("contextMeterValue");
+  const tagEl = byId("contextBudgetTag");
+  const badgeEl = byId("contextUsageBadge");
+  const barEl = byId("contextBar");
+  const fillEl = byId("contextBarFill");
+  if (!info || !valueEl) return;
+
+  const used = Math.max(0, Number(info.used_tokens || 0));
+  const budget = Math.max(1, Number(info.budget || 100000));
+  const ratio = used / budget;
+  const pct = Math.min(100, Math.round(ratio * 100));
+  valueEl.textContent = `${formatCompactTokens(used)} / ${formatCompactTokens(budget)} tok (${pct}%)`;
+  tagEl.textContent = info.custom_budget
+    ? `自定义上限 ${formatCompactTokens(info.custom_budget)}`
+    : `默认上限 ${formatCompactTokens(budget)}`;
+  barEl.setAttribute("aria-valuenow", String(pct));
+  fillEl.style.width = pct + "%";
+  fillEl.classList.toggle("warn", ratio >= 0.7 && ratio < 0.88);
+  fillEl.classList.toggle("err", ratio >= 0.88);
+
+  if (used === 0) {
+    badgeEl.className = "badge";
+    badgeEl.textContent = "空闲";
+  } else if (ratio >= 0.88) {
+    badgeEl.className = "badge err";
+    badgeEl.textContent = "接近上限";
+  } else if (ratio >= 0.7) {
+    badgeEl.className = "badge warn";
+    badgeEl.textContent = "建议压缩";
+  } else {
+    badgeEl.className = "badge ok";
+    badgeEl.textContent = "充裕";
+  }
+}
+
+function renderChatDetails() {
+  const profile = modelState.profiles.find(item => item.id === modelState.profile_id);
+  byId("detailsModel").textContent = "当前模型 · " + (profile ? profile.name + " · " : "") + modelState.model;
+  byId("detailsEndpoint").textContent = "API · " + (modelState.api_base_url || "由服务商 SDK 解析");
+  renderContextBoard(modelState?.context_status);
+  const { total, input, output, cached, cacheInput, calls, reportedCalls, legacyTotal } = conversationUsage;
+  const format = value => value.toLocaleString("zh-CN");
+  byId("usageTotal").textContent = reportedCalls || legacyTotal ? format(total) : "—";
+  byId("usageInput").textContent = reportedCalls ? format(input) : "—";
+  byId("usageOutput").textContent = reportedCalls ? format(output) : "—";
+  byId("usageCached").textContent = cacheInput ? format(cached) : "—";
+  byId("usageUncached").textContent = cacheInput ? format(Math.max(0, cacheInput - cached)) : "—";
+  byId("usageCalls").textContent = format(calls);
+  renderCacheBoard();
+  const notes = [];
+  if (!calls) notes.push("完成首轮对话后显示用量。");
+  else if (reportedCalls < calls) notes.push("部分调用缺少完整的 Token 用量，仅累计已记录的数据。");
+  if (cacheInput) notes.push("命中率按提供缓存数据的调用计算：缓存读取 Token ÷ 输入 Token。");
+  else if (calls) notes.push("当前记录没有可用的缓存数据。");
+  byId("usageNote").textContent = notes.join(" ");
+}
+
+const TOOL_LABELS = {
+  write_file: "写入文件", edit_file: "修改文件", read_file: "读取文件",
+  list_dir: "列出目录", search_files: "搜索文件", run_command: "执行命令",
+  read_agent_skill: "读取技能", read_harnesswk_support: "查阅产品手册",
+  remember_agent_note: "保存长期记忆",
+  unity_selection: "读取 Unity 选中对象",
+  unity_console: "查看 Unity 控制台",
+  unity_refresh: "刷新 Unity 资产",
+  unity_audit_missing: "扫描缺失脚本与引用",
+  unity_find_references: "反查资源引用",
+  unity_capture_view: "截取 Unity 视口画面",
+  unity_playmode: "控制 Unity Play Mode",
+  unity_hierarchy: "浏览 Unity 层级",
+  unity_inspector: "检查 Unity 属性",
+  unity_preview_add_component: "预览挂载组件",
+  unity_preview_set_field: "预览修改组件字段",
+  unity_preview_move_object: "预览移动物体",
+  unity_preview_transform: "预览调整 Transform",
+  unity_preview_create_object: "预览新建物体",
+  unity_preview_set_active: "预览切换显隐",
+  unity_preview_reparent: "预览调整父级",
+  unity_preview_instantiate_prefab: "预览实例化 Prefab",
+  unity_preview_remove_component: "预览移除组件",
+  unity_preview_delete_object: "预览删除物体",
+  unity_apply_edit: "应用 Unity 改动",
+};
+
+function toolPresentation(data) {
+  const args = data.arguments || {};
+  const subject = args.path ?? args.command ?? args.name ?? "";
+  return { label: data.source || (Object.hasOwn(TOOL_LABELS, data.name) ? TOOL_LABELS[data.name] : data.name), subject: String(subject) };
+}
+
+function rawArguments(args) {
+  const details = element("details", "operation-details");
+  details.append(element("summary", "", "原始参数"), element("pre", "tool-body", JSON.stringify(args, null, 2)));
+  return details;
+}
+
+const READ_ONLY_TOOLS = new Set([
+  "list_dir", "search_files", "read_file", "read_agent_skill", "read_harnesswk_support",
+  "unity_selection", "unity_console", "unity_hierarchy", "unity_inspector",
+  "unity_audit_missing", "unity_find_references",
+]);
+const EDIT_TOOLS = new Set(["edit_file", "write_file"]);
+const READ_TOOL_CATEGORY = {
+  list_dir: "目录", search_files: "搜索", read_file: "读取",
+  read_agent_skill: "技能", read_harnesswk_support: "手册",
+  unity_selection: "选中", unity_console: "Console", unity_hierarchy: "层级",
+  unity_inspector: "属性", unity_audit_missing: "体检", unity_find_references: "引用",
+};
+
+function shortFileName(subject) {
+  if (!subject) return "";
+  const norm = subject.replace(/\\/g, "/").replace(/\/+$/, "");
+  const idx = norm.lastIndexOf("/");
+  return idx >= 0 ? norm.slice(idx + 1) : norm;
+}
+
+function buildToolSubjectNode(subject) {
+  const wrap = element("span", "tool-subject");
+  wrap.title = subject;
+  const norm = subject.replace(/\\/g, "/");
+  const slash = norm.lastIndexOf("/");
+  if (slash > 0 && slash < norm.length - 1 && !subject.includes(" ")) {
+    wrap.append(
+      element("span", "tool-subject-file", norm.slice(slash + 1)),
+      element("span", "tool-subject-dir", norm.slice(0, slash)),
+    );
+  } else {
+    wrap.append(element("span", "tool-subject-file", subject.length > 96 ? subject.slice(0, 96) + "…" : subject));
+  }
+  return wrap;
+}
+
+function updateToolGroupSummary(group) {
+  let runningCount = 0;
+  let failedCount = 0;
+  for (const item of group.items) {
+    if (item.status === "running") runningCount += 1;
+    else if (item.status === "failed") failedCount += 1;
+  }
+
+  if (group.kind === "edit") {
+    const fileCounts = new Map();
+    let patchTotal = 0;
+    for (const item of group.items) {
+      const name = shortFileName(item.subject) || "文件";
+      fileCounts.set(name, (fileCounts.get(name) || 0) + item.patchCount);
+      patchTotal += item.patchCount;
+    }
+    const verb = runningCount > 0 ? "正在修改" : "已修改";
+    const fileNum = fileCounts.size;
+    group.titleEl.textContent = patchTotal > fileNum
+      ? `${verb} ${fileNum} 个文件（${patchTotal} 处改动）`
+      : `${verb} ${fileNum} 个文件`;
+    group.chipsEl.replaceChildren();
+    const entries = [...fileCounts.entries()];
+    for (const [fname, count] of entries.slice(0, 4)) {
+      group.chipsEl.append(element("span", "tool-file-chip", count > 1 ? `${fname} ×${count}` : fname));
+    }
+    if (entries.length > 4) {
+      group.chipsEl.append(element("span", "tool-file-chip", `+${entries.length - 4}`));
+    }
+    group.chipsEl.hidden = false;
+    group.latestEl.hidden = true;
+  } else {
+    const counts = new Map();
+    for (const item of group.items) {
+      const cat = READ_TOOL_CATEGORY[item.name] || "查阅";
+      counts.set(cat, (counts.get(cat) || 0) + 1);
+    }
+    const breakdown = [...counts.entries()].map(([k, v]) => `${k} ${v}`).join(" · ");
+    const verb = runningCount > 0 ? "正在查阅" : "已查阅";
+    group.titleEl.textContent = `${verb} · ${group.items.length} 步（${breakdown}）`;
+    const last = group.items.at(-1);
+    group.latestEl.textContent = last?.subject ? shortFileName(last.subject) : "";
+    group.latestEl.hidden = !group.latestEl.textContent;
+    group.chipsEl.hidden = true;
+  }
+
+  if (runningCount > 0) {
+    group.badge.className = "badge";
+    group.badge.textContent = "进行中";
+  } else if (failedCount > 0) {
+    group.badge.className = "badge err";
+    group.badge.textContent = `${failedCount} 项失败`;
+  } else {
+    group.badge.className = "badge ok";
+    group.badge.textContent = "✓";
+  }
+}
+
+function showTool(data) {
+  renderMarkdown(data.preceding_html);
+  if (textPart) {
+    textPart.body.classList.remove("is-streaming");
+    textPart = null;
+  }
+  collapseThinking(true);
+  const article = assistantEntry().article;
+  const card = element("details", "tool-card");
+  const summary = element("summary");
+  const badge = element("span", "badge", "…");
+  const { label, subject } = toolPresentation(data);
+  const patchCount = Array.isArray(data.arguments?.edits) && data.arguments.edits.length > 0
+    ? data.arguments.edits.length : 1;
+  const labelText = patchCount > 1 ? `${label}（${patchCount} 处）` : label;
+  summary.append(makeChevronIcon(), element("span", "tool-name", labelText));
+  if (subject) summary.append(buildToolSubjectNode(subject));
+  summary.append(badge);
+  const body = element("pre", "tool-body");
+  body.hidden = true;
+  const actions = element("div", "tool-actions");
+  actions.append(copyButton("复制工具记录", () => "参数\n" + JSON.stringify(data.arguments, null, 2) + (body.hidden ? "" : "\n\n输出\n" + body.textContent)));
+  card.append(summary, body, rawArguments(data.arguments), actions);
+
+  let group = null;
+  let itemState = null;
+  const groupKind = READ_ONLY_TOOLS.has(data.name) ? "read" : EDIT_TOOLS.has(data.name) ? "edit" : null;
+  if (groupKind) {
+    if (!activeToolGroup || activeToolGroup.kind !== groupKind || activeToolGroup.card.parentElement !== article) {
+      const groupCard = element("details", `tool-group kind-${groupKind}`);
+      const groupSummary = element("summary");
+      const titleEl = element("span", "tool-group-title");
+      const chipsEl = element("span", "tool-group-chips");
+      chipsEl.hidden = true;
+      const latestEl = element("span", "tool-group-latest");
+      const groupBadge = element("span", "badge", "进行中");
+      groupSummary.append(makeChevronIcon(), titleEl, chipsEl, latestEl, groupBadge);
+      const list = element("div", "tool-group-list");
+      groupCard.append(groupSummary, list);
+      if (liveActivity && liveActivity.el.parentElement === article) article.insertBefore(groupCard, liveActivity.el);
+      else appendToEntry(article, groupCard);
+      activeToolGroup = { kind: groupKind, card: groupCard, titleEl, chipsEl, latestEl, badge: groupBadge, list, items: [] };
+    }
+    group = activeToolGroup;
+    itemState = { name: data.name, subject, patchCount, status: "running" };
+    group.items.push(itemState);
+    group.list.append(card);
+    updateToolGroupSummary(group);
+  } else {
+    activeToolGroup = null;
+    if (liveActivity && liveActivity.el.parentElement === article) article.insertBefore(card, liveActivity.el);
+    else appendToEntry(article, card);
+  }
+
+  toolCards.set(data.id, { badge, body, group, itemState, done: false });
+  if (!replaying) {
+    const shortSubj = subject ? " " + shortFileName(subject) : "";
+    setRunStatus("正在执行 · " + labelText);
+    setLiveActivity("tool", `正在执行 · ${labelText}${shortSubj}`);
+  }
+  followLatest();
+}
+
+function diffBlock(lines) {
+  const diff = element("pre", "approval-args");
+  diff.setAttribute("aria-label", "文件变更差异");
+  for (const line of lines) {
+    const kind = { "+": "add", "-": "remove", "@": "range" }[line[0]] || "";
+    diff.append(element("span", "diff-line " + kind, line));
+  }
+  return diff;
+}
+
+function showApproval(data) {
+  if ([...stream.querySelectorAll(".approval-box")].some(box => box.dataset.approvalId === data.id)) return;
+  const box = element("div", "approval-box");
+  box.dataset.approvalId = data.id;
+  const conversationId = sessionId;
+  const { label, subject } = toolPresentation(data);
+  const preview = data.preview || {};
+  const actions = element("div", "approval-actions");
+  const decisions = [
+    ["拒绝", false, false, "button quiet danger"],
+    ["允许这次", true, false, "button primary"],
+  ];
+  if (data.can_batch) decisions.push(["允许本轮后续文件修改", true, true, "button"]);
+  for (const [label, approved, batch, cls] of decisions) {
+    const button = element("button", cls, label);
+    if (batch) button.title = "允许执行这次操作及本轮后续的工作目录文件写入";
+    button.onclick = () => {
+      if (send({ type: "approval_response", conversation_id: conversationId, id: data.id, approved, batch })) {
+        box.remove();
+        setRunStatus(approved ? "正在执行工具 · " + data.name : "等待模型处理审批结果…");
+      }
+    };
+    actions.append(button);
+  }
+  box.append(element("div", "approval-title", "需要确认 · " + (preview.creating ? "新建文件" : label)));
+  if (data.name === "run_command") {
+    if (preview.workspace) box.append(element("p", "operation-note", "工作目录 · " + preview.workspace));
+    box.append(element("pre", "approval-args", subject));
+    box.append(element("p", "operation-note", "命令需要逐次确认。批量审批适用于内置工具的文件写入和修改。"));
+  } else if (preview.unity) {
+    box.append(element("pre", "approval-args", preview.unity));
+    box.append(element("p", "operation-note", "执行后可在 Unity Inspector 核对，按一次 Ctrl+Z 撤销。"));
+  } else if (preview.path || subject) {
+    box.append(element("code", "tool-subject", preview.path || subject));
+  }
+  if (preview.changed) box.append(element("p", "operation-note", "文件在等待审批期间发生变化，请重新确认。"));
+  if (preview.lines?.length) box.append(diffBlock(preview.lines));
+  if (preview.truncated) box.append(element("p", "operation-note", "差异已截断，请展开原始参数查看完整操作。"));
+  if (preview.note) box.append(element("p", "operation-note", preview.note));
+  if (!preview.unity) {
+    if (data.source) box.append(element("pre", "approval-args", JSON.stringify(data.arguments, null, 2)));
+    else box.append(rawArguments(data.arguments));
+  }
+  box.append(actions);
+  stream.append(box);
+  setRunStatus("等待确认工具操作");
+  setLiveActivity("waiting", `等待你确认 · ${label}`);
+  followLatest();
+}
+
+function setProvider(value) {
+  const extra = providerSelect.querySelector("[data-extra]");
+  extra?.remove();
+  if (![...providerSelect.options].some(option => option.value === value)) {
+    const option = element("option", "", value);
+    option.value = value;
+    option.dataset.extra = "true";
+    providerSelect.append(option);
+  }
+  providerSelect.value = value;
+}
+
+function addOption(select, value, label) {
+  const option = element("option", "", label);
+  option.value = value;
+  select.append(option);
+}
+
+function showProfileEditor(profileId) {
+  const profile = modelState.profiles.find(item => item.id === profileId);
+  deleteProfileBtn.hidden = !profile;
+  deleteProfileBtn.disabled = applyConfigBtn.disabled || !profile;
+  const fields = profile ?? modelState;
+  visionProofs.clear();
+  resetModelLookup();
+  profileName.value = profile?.name ?? "";
+  setProvider(fields.provider);
+  modelInput.value = "";
+  profileModels.replaceChildren();
+  const models = profile?.models ?? (modelState.profile_current ? [] : [fields.model]);
+  for (const model of models) addOption(profileModels, model, model);
+  if (profile) {
+    profileModels.value = profile.id === modelState.default_profile_id ? modelState.default_model
+      : profile.id === modelState.profile_id && models.includes(modelState.model) ? modelState.model
+      : profile.model;
+    if (!profileModels.value) profileModels.value = profile.model;
+  }
+  reasoningByModel.clear();
+  const savedEfforts = profile?.model_reasoning ?? {};
+  for (const [model, effort] of Object.entries(savedEfforts)) reasoningByModel.set(model, effort);
+  if (!profile && fields.reasoning_effort && models.includes(fields.model)) {
+    reasoningByModel.set(fields.model, fields.reasoning_effort);
+  }
+  contextBudgetByModel.clear();
+  const savedBudgets = profile?.model_context_budgets ?? {};
+  for (const [model, budget] of Object.entries(savedBudgets)) contextBudgetByModel.set(model, budget);
+  if (!profile && fields.context_budget && models.includes(fields.model)) {
+    contextBudgetByModel.set(fields.model, fields.context_budget);
+  }
+  refreshReasoningEffort();
+  refreshContextBudget();
+  baseUrlInput.value = fields.base_url;
+  keyEnvInput.value = fields.api_key_env;
+  apiKeyInput.value = "";
+  const keyHint = profile?.saved_key_hint || "";
+  apiKeyInput.placeholder = profile?.has_saved_key
+    ? (keyHint ? `已保存 ${keyHint}（留空继续使用）` : "已保存，留空继续使用")
+    : "输入服务商的 API 密钥";
+  byId("savedKeyHint").textContent = keyHint || "••••";
+  clearKeyCheck.checked = false;
+  byId("clearKeyRow").hidden = !profile?.has_saved_key;
+  defaultProfileCheck.checked = Boolean(profile && profile.id === modelState.default_profile_id);
+  resetModelCheck();
+}
+
+function refreshReasoningEffort() {
+  const supported = reasoningProviders.has(providerSelect.value);
+  byId("reasoningEffortRow").hidden = !supported;
+  reasoningEffort.disabled = !supported || !profileModels.value;
+  reasoningEffort.value = reasoningByModel.get(profileModels.value) ?? "";
+}
+function refreshContextBudget() {
+  const model = profileModels.value;
+  contextBudgetInput.disabled = !model;
+  const saved = model ? contextBudgetByModel.get(model) : undefined;
+  contextBudgetInput.value = saved != null ? String(saved) : "";
+}
+contextBudgetInput.oninput = () => {
+  const model = profileModels.value;
+  if (!model) return;
+  const raw = contextBudgetInput.value.trim();
+  if (!raw) contextBudgetByModel.delete(model);
+  else {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed)) contextBudgetByModel.set(model, parsed);
+  }
+};
+reasoningEffort.onchange = () => {
+  if (reasoningEffort.value) reasoningByModel.set(profileModels.value, reasoningEffort.value);
+  else reasoningByModel.delete(profileModels.value);
+  resetModelCheck();
+};
+providerSelect.addEventListener("change", refreshReasoningEffort);
+
+function connectionFields() {
+  return {
+    profile_id: profileSelect.value,
+    provider: providerSelect.value,
+    base_url: baseUrlInput.value.trim(),
+    api_key: apiKeyInput.value.trim(),
+    api_key_env: keyEnvInput.value.trim(),
+    clear_key: clearKeyCheck.checked,
+  };
+}
+
+function resetModelLookup() {
+  modelFetch?.abort();
+  modelFetch = null;
+  modelResults.hidden = true;
+  byId("catalogActions").hidden = true;
+  modelResults.replaceChildren();
+  modelFetchStatus.textContent = "";
+  updateControls();
+}
+
+function syncCatalogModels() {
+  const added = new Set(Array.from(profileModels.options, option => option.value));
+  for (const checkbox of modelResults.querySelectorAll("input")) {
+    checkbox.disabled = added.has(checkbox.value);
+    if (checkbox.disabled) checkbox.checked = false;
+    checkbox.closest("label").hidden = checkbox.disabled;
+  }
+  modelResults.hidden = !modelResults.querySelector("input:not(:disabled)");
+  byId("catalogActions").hidden = modelResults.hidden;
+}
+
+function addModels(models) {
+  const selected = profileModels.value;
+  const added = new Set(Array.from(profileModels.options, option => option.value));
+  for (const model of new Set(models)) {
+    if (model && !added.has(model)) addOption(profileModels, model, model);
+  }
+  profileModels.value = selected || models[0] || "";
+  refreshReasoningEffort();
+  refreshContextBudget();
+  syncCatalogModels();
+  resetModelCheck();
+}
+
+function showModelCheckStatus(text, error = false) {
+  modelCheckStatus.textContent = text;
+  modelCheckStatus.classList.toggle("error", error);
+}
+
+function resetModelCheck() {
+  modelCheck?.abort();
+  modelCheck = null;
+  showModelCheckStatus("");
+  updateControls();
+}
+
+async function runModelCheck(kind) {
+  const label = kind === "vision" ? "测试识图" : "测试连通性";
+  const payload = { ...connectionFields(), kind, model: profileModels.value,
+    reasoning_effort: reasoningEffort.disabled ? null : reasoningEffort.value || null };
+  const check = new AbortController();
+  modelCheck = check;
+  showModelCheckStatus(label + "中…");
+  updateControls();
+  let timedOut = false;
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    check.abort();
+  }, 50000);
+  try {
+    const response = await fetch("/api/models/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: check.signal,
+    });
+    const data = await response.json();
+    if (check !== modelCheck || !settings.open) return;
+    if (!response.ok) {
+      showModelCheckStatus(label + "失败 · " + (data.error || "请求失败。"), true);
+      return;
+    }
+    const elapsed = Number.isFinite(data.elapsed_ms) ? "（" + (data.elapsed_ms / 1000).toFixed(2) + " 秒）" : "";
+    const result = data.passed ? "通过" : "未通过";
+    let message = data.message;
+    if (kind === "vision") {
+      visionProofs.delete(payload.model);
+      if (data.vision_saved) {
+        const profile = modelState.profiles.find(item => item.id === payload.profile_id);
+        if (profile) {
+          profile.vision_models = (profile.vision_models ?? []).filter(model => model !== payload.model);
+          if (data.passed) profile.vision_models.push(payload.model);
+        }
+      } else if (data.vision_proof) {
+        visionProofs.set(payload.model, data.vision_proof);
+        message += " 保存配置后将显示「识图」标签。";
+      }
+    }
+    showModelCheckStatus(label + result + elapsed + " · " + message, !data.passed);
+  } catch {
+    if (check === modelCheck && settings.open) {
+      const message = timedOut ? "等待响应超时。" : "无法读取测试结果。";
+      showModelCheckStatus(label + "失败 · " + message, true);
+    }
+  } finally {
+    window.clearTimeout(timer);
+    if (check === modelCheck) {
+      modelCheck = null;
+      updateControls();
+    }
+  }
+}
+
+async function lookupModels() {
+  resetModelLookup();
+  const lookup = new AbortController();
+  modelFetch = lookup;
+  modelFetchStatus.textContent = "正在获取模型列表…";
+  updateControls();
+  try {
+    const response = await fetch("/api/models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(connectionFields()),
+      signal: lookup.signal,
+    });
+    const data = await response.json();
+    if (lookup !== modelFetch) return;
+    if (!response.ok) throw new Error(data.error || "获取模型列表失败。");
+    if (!data.models.length) {
+      modelFetchStatus.textContent = "接口没有返回可用模型。可以手动填写。";
+      return;
+    }
+    for (const model of data.models) {
+      const label = element("label");
+      const checkbox = element("input");
+      checkbox.type = "checkbox";
+      checkbox.value = model;
+      label.append(checkbox, element("span", "", model));
+      modelResults.append(label);
+    }
+    syncCatalogModels();
+    modelFetchStatus.textContent = "已获取 " + data.models.length + " 个模型";
+  } catch (error) {
+    if (lookup === modelFetch) modelFetchStatus.textContent = error.message || "获取模型列表失败。";
+  } finally {
+    if (lookup === modelFetch) {
+      modelFetch = null;
+      updateControls();
+    }
+  }
+}
+
+function renderModelSettings(data) {
+  modelState = data;
+  const savedProfile = data.profiles.find(profile => profile.id === data.profile_id);
+  const source = savedProfile ? savedProfile.name + "（会话快照）" : "未关联配置";
+  profileSelect.replaceChildren();
+  addOption(profileSelect, "", "新建配置…");
+  closeChannelModels();
+  modelChannels.replaceChildren();
+  if (!data.profile_current) {
+    addModelChannel(source, [data.model]);
+  }
+  for (const profile of data.profiles) {
+    const suffix = profile.id === data.default_profile_id ? "（新会话默认）" : "";
+    addOption(profileSelect, profile.id, profile.name + suffix);
+    addModelChannel(profile.name, profile.models, profile.id);
+  }
+  profileSelect.value = data.profile_current ? data.profile_id : "";
+  const currentSource = data.profile_current ? savedProfile.name : source;
+  byId("modelPickerLabel").textContent = data.model;
+  byId("modelPickerSource").textContent = currentSource;
+  const effort = reasoningLabels[data.reasoning_effort];
+  currentModel.title = currentSource + " · " + data.model + (effort ? " · 思考强度 " + effort : "");
+  currentModel.setAttribute("aria-label", "切换模型，当前为 " + currentModel.title);
+  byId("modelPicker").hidden = false;
+  autoApproveCheck.checked = Boolean(data.auto_approve);
+  byId("permissionsForm").hidden = Boolean(data.agent);
+  byId("dedicatedAgentPermissions").hidden = !data.agent;
+  setPermissionStatus("");
+  showProfileEditor(profileSelect.value);
+}
+
+function closeChannelModels() {
+  activeModelChannel?.setAttribute("aria-expanded", "false");
+  activeModelChannel = null;
+  channelModels.hidden = true;
+}
+
+function addModelChannel(name, models, profileId) {
+  const channel = element("button", "button quiet model-channel");
+  channel.type = "button";
+  channel.title = name;
+  channel.setAttribute("aria-controls", "channelModels");
+  channel.setAttribute("aria-expanded", "false");
+  channel.toggleAttribute("autofocus", modelState.profile_current
+    ? profileId === modelState.profile_id : profileId === undefined);
+  channel.append(element("span", "model-channel-name", name));
+  channel.onpointerenter = event => {
+    if (event.pointerType !== "touch") openChannelModels(channel, models, profileId);
+  };
+  channel.onclick = () => openChannelModels(channel, models, profileId).focus();
+  modelChannels.append(channel);
+}
+
+function openChannelModels(channel, models, profileId) {
+  if (channel === activeModelChannel) {
+    return channelModels.querySelector('[aria-pressed="true"]') || channelModels.firstElementChild;
+  }
+  closeChannelModels();
+  activeModelChannel = channel;
+  channel.setAttribute("aria-expanded", "true");
+  channelModels.setAttribute("aria-label", channel.title + "的可用模型");
+  channelModels.replaceChildren();
+  const verified = modelState.profiles.find(profile => profile.id === profileId)?.vision_models ?? [];
+  let selected;
+  for (const model of models) {
+    const isCurrent = model === modelState.model && (
+      modelState.profile_current ? profileId === modelState.profile_id : profileId === undefined
+    );
+    const option = element("button", "button quiet model-option");
+    option.type = "button";
+    option.setAttribute("aria-pressed", String(isCurrent));
+    if (isCurrent) selected = option;
+    option.append(element("span", "model-option-name", model));
+    if (verified.includes(model)) {
+      const vision = element("span", "model-vision", "识图");
+      vision.title = "识图测试通过";
+      option.append(vision);
+    }
+    if (profileId && profileId === modelState.default_profile_id && model === modelState.default_model) {
+      option.append(element("span", "model-default", "新会话默认"));
+    }
+    option.onclick = () => {
+      modelMenu.hidePopover();
+      if (!isCurrent) requestSession({ type: "select_profile", profile_id: profileId, model });
+    };
+    channelModels.append(option);
+  }
+  channelModels.hidden = false;
+  return selected || channelModels.firstElementChild;
+}
+
+function handle(data) {
+  if (data.type === "file_review") {
+    if (data.conversation_id === sessionId && !fileReviewPanel.hidden && data.request_id === reviewRequestId) {
+      renderFileReview(data);
+    }
+    return;
+  }
+  if (data.type === "trace_review") {
+    if (data.conversation_id === sessionId && !tracePanel.hidden && data.request_id === traceRequestId) {
+      renderTraceReview(data);
+    }
+    return;
+  }
+  if (data.type === "cache_review") {
+    if (data.conversation_id === sessionId && data.request_id === cacheRequestId) {
+      cacheReviewData = data;
+      if (data.context_status && modelState) {
+        modelState.context_status = data.context_status;
+        renderContextBoard(data.context_status);
+        updateControls();
+      }
+      renderCacheBoard();
+    }
+    return;
+  }
+  if (data.type === "memory_search_results") {
+    if (data.agent_id === modelState?.agent_id && data.request_id === memorySearchRequestId) {
+      renderAgentMemoryEntries(data.entries || [], data.query || "", data.total ?? 0);
+    }
+    return;
+  }
+  if (data.type === "session_search_results") {
+    if (data.agent_id === modelState?.agent_id && data.request_id === sessionSearchRequestId) {
+      renderSessions(data.sessions || [], true);
+    }
+    return;
+  }
+  if (data.type === "session_exported") {
+    sessionError.textContent = "";
+    return;
+  }
+  if (data.conversation_id && data.type !== "session_info") {
+    if (data.agent_activity) renderAgentActivity(data.agent_activity);
+    if (data.agent_id === modelState?.agent_id) {
+      if (data.sessions && (data.conversation_id !== sessionId || data.type === "checkpoint_started")) {
+        renderSessions(data.sessions);
+      }
+      else if (["approval_request", "tool_result", "error", "run_stopped"].includes(data.type)) {
+        const item = sessions.find(item => item.id === data.conversation_id);
+        const status = {approval_request:"approval", tool_result:"running", error:"paused", run_stopped:"paused"}[data.type];
+        if (item && !data.sessions && item.run_status !== status) {
+          item.run_status = status;
+          renderSessions(sessions);
+        }
+      }
+    }
+    if (data.conversation_id !== sessionId) return;
+  }
+  switch (data.type) {
+    case "session_info": {
+      const completedDialog = localDialogs[pending];
+      const openAgentSettings = pending === "inspect_agent";
+      const openBudgetSettings = openAgentSettings && budgetSettingsRequested;
+      if (openAgentSettings) budgetSettingsRequested = false;
+      const importedSkill = pending === "import_agent_skill";
+      const updatedAgentSkill = pending === "update_agent_skill";
+      const updatedPoolSkill = pending === "update_pool_skill";
+      const removedSkill = pending === "remove_agent_skill";
+      const savedMcp = pending === "save_agent_mcp";
+      const updatedMemory = pending === "add_memory_entry" || pending === "update_memory_entry" || pending === "delete_memory_entry";
+      const addedMemory = pending === "add_memory_entry";
+      const deletedMemory = pending === "delete_memory_entry";
+      const renamedAgent = pending === "rename_agent";
+      const removedAgent = pending === "remove_agent";
+      const deletedProfile = pending === "delete_profile";
+      const compactedConversation = pending === "compact_conversation";
+      ready = true;
+      reconnectAttempts = 0;
+      pending = "";
+      byId("connection").textContent = "已连接";
+      byId("connection").classList.add("online");
+      const nextSessionId = data.conversation_id ?? data.id;
+      const sessionChanged = sessionId !== nextSessionId;
+      sessionId = nextSessionId;
+      if (sessionChanged) {
+        cacheReviewData = null;
+        clearQueuedDraft();
+        refreshFileReview();
+        refreshTraceReview();
+        refreshCacheReview();
+      }
+      canResume = Boolean(data.can_resume);
+      requiredBudget = data.required_input_budget ?? null;
+      taskLimitReached = Boolean(data.task_limit_reached);
+      renderModelSettings(data);
+      renderSkillPool(data.skill_pool, data.skill_pool_descriptions, data.skill_pool_updates);
+      if (updatedPoolSkill) setLocalStatus(skillPoolForm, "技能已更新到最新版本。", false);
+      if (data.transcript) {
+        selectedSkills.clear();
+        attachmentRead = null;
+        submittedDraft = false;
+        draftAttachments = [];
+        setAttachmentStatus("");
+        renderDraftAttachments();
+      }
+      renderChatSkills();
+      renderAgents(data);
+      renderWorkspace(data.workspace);
+      syncUnityStatusPill();
+      dataPath.textContent = data.data_path;
+      renderAboutInfo(data.app_info);
+      if (completedDialog?.open && completedDialog !== agentSettings) completedDialog.close();
+      byId("copyPathBtn").disabled = !data.data_path;
+      if (data.transcript) {
+        showTranscript(data.transcript);
+        running = Boolean(data.running);
+        setRunStatus(running ? "任务正在运行…" : canResume ? pausedTaskStatus(data) : "");
+        if (data.approval) showApproval(data.approval);
+        if (!running && canResume && data.pause_reason) showRunNotice(data);
+      } else {
+        renderChatDetails();
+        if (!running && canResume && data.pause_reason && stream.querySelector(".run-notice")) {
+          showRunNotice(data);
+          setRunStatus(pausedTaskStatus(data));
+        }
+      }
+      if (data.config_applied) setConfigStatus("配置已应用并保存。");
+      else if (deletedProfile) setConfigStatus("模型配置已删除。");
+      if (compactedConversation) setCompactStatus("已压缩早期历史上下文。");
+      else if (sessionChanged) setCompactStatus("");
+      renderSessions(data.sessions);
+      if (openAgentSettings && data.agent) showAgentSettings(openBudgetSettings);
+      if (completedDialog === agentSettings && agentSettings.open) {
+        if (removedAgent || !data.agent) {
+          agentSettings.close();
+        } else {
+          if (savedMcp) {
+            renderAgentMcp(data.agent);
+            setLocalStatus(byId("agentMcpForm"), "已保存工具权限。", false);
+          }
+          if (importedSkill || updatedAgentSkill || removedSkill) {
+            renderAgentSkills(data.agent.skills);
+          }
+          byId("agentOverviewName").textContent = data.agent.name;
+          byId("agentRenameInput").value = data.agent.name;
+          byId("agentMemory").value = data.agent.memory;
+          editingMemoryId = null;
+          if (addedMemory) newMemoryInput.value = "";
+          if (memorySearchInput.value.trim()) {
+            requestMemorySearch(memorySearchInput.value);
+          } else {
+            renderAgentMemoryEntries(data.agent.memory_entries || [], "", (data.agent.memory_entries || []).length);
+          }
+          if (!savedMcp) {
+            const msg = importedSkill ? "技能已安装。"
+              : updatedAgentSkill ? "技能已更新到最新版本。"
+              : removedSkill ? "技能已删除。"
+              : renamedAgent ? "Agent 已重命名。"
+              : addedMemory ? "记忆已添加。"
+              : deletedMemory ? "记忆已删除。"
+              : updatedMemory ? "记忆已更新。"
+              : "已保存。";
+            setLocalStatus(agentSettings, msg, false);
+          }
+        }
+      }
+      const resumeId = reopenId;
+      reopenId = null;
+      if (resumeId && sessions.some(item => item.id === resumeId)) {
+        requestSession({ type: "open_session", id: resumeId });
+      }
+      break;
+    }
+    case "skill_pool_updated":
+      pending = "";
+      modelState.skill_pool = data.skills;
+      modelState.skill_pool_descriptions = data.descriptions;
+      renderSkillPool(data.skills, data.descriptions, modelState.skill_pool_updates);
+      byId("poolSkillFolder").value = "";
+      setLocalStatus(skillPoolForm, "已安装到技能池。", false);
+      updateControls();
+      break;
+    case "skill_directory_opened":
+      pending = "";
+      setLocalStatus(directoryStatusScope, "");
+      directoryStatusScope = null;
+      updateControls();
+      break;
+    case "unity_plugin_installed":
+      pending = "";
+      if (modelState) modelState.unity_plugin_status = "up_to_date";
+      setUnityActionStatus(
+        data.tools_enabled ? (data.installed ? "插件已安装/更新并已授权工具，请等待 Unity 编译。" : "插件已是最新且工具已授权。") : "插件已安装到项目。",
+        false,
+      );
+      updateControls();
+      requestUnityStatus();
+      break;
+    case "unity_connection_checked":
+      pending = "";
+      setUnityActionStatus("Unity 编辑器连接正常。", false);
+      updateControls();
+      requestUnityStatus();
+      break;
+    case "unity_refreshed":
+      pending = "";
+      renderUnityStatus(data);
+      setUnityActionStatus(data.compiling || data.updating ? "已触发刷新，Unity 正在导入或编译…" : "资产刷新完成。", false);
+      updateControls();
+      break;
+    case "unity_status":
+      renderUnityStatus(data);
+      break;
+    case "unity_worklog_preview":
+      renderUnityWorklogPreview(data);
+      break;
+    case "unity_audit_result": {
+      pending = "";
+      renderUnityAuditResult(data);
+      updateControls();
+      break;
+    }
+    case "unity_references_result": {
+      pending = "";
+      renderUnityReferencesResult(data);
+      updateControls();
+      break;
+    }
+    case "unity_worklog_opened":
+      pending = "";
+      setUnityPanelStatus("unityWorklogStatus", "已在资源管理器中定位开发日志。", false);
+      updateControls();
+      break;
+    case "workspace_updated":
+      modelState.workspace = data.workspace;
+      if ("unity_plugin_status" in data) modelState.unity_plugin_status = data.unity_plugin_status;
+      renderWorkspace(data.workspace);
+      updateControls();
+      syncUnityStatusPill();
+      break;
+    case "session_error":
+      if (pending === "inspect_agent") budgetSettingsRequested = false;
+      if (pending === "save_profile" || pending === "delete_profile") setConfigStatus(data.error, true);
+      else if (pending === "update_permissions") setPermissionStatus(data.error, true);
+      else if (pending === "install_pool_skill" || pending === "update_pool_skill") setLocalStatus(skillPoolForm, data.error);
+      else if (pending === "save_agent_mcp") setLocalStatus(byId("agentMcpForm"), data.error);
+      else if (pending === "open_skill_directory") {
+        setLocalStatus(directoryStatusScope, data.error);
+        directoryStatusScope = null;
+      }
+      else if (pending === "check_unity_connection" || pending === "install_unity_plugin" || pending === "refresh_unity_assets") {
+        const failLabel = pending === "check_unity_connection" ? "未连接到 Unity"
+          : pending === "refresh_unity_assets" ? "刷新失败"
+          : "安装/更新失败";
+        setUnityActionStatus(failLabel, true, data.error);
+      }
+      else if (pending === "open_unity_worklog") {
+        setUnityPanelStatus("unityWorklogStatus", data.error, true);
+      }
+      else if (pending === "audit_unity_missing") {
+        setUnityPanelStatus("unityAuditSummary", data.error, true);
+      }
+      else if (pending === "find_unity_references") {
+        setUnityPanelStatus("unityRefsSummary", data.error, true);
+      }
+      else if (pending === "compact_conversation") {
+        setCompactStatus(data.error, true);
+      }
+      else if (localDialogs[pending]?.open) setLocalStatus(localDialogs[pending], data.error);
+      else sessionError.textContent = data.error;
+      if (pending === "select_agent" && modelState) renderAgents(modelState);
+      pending = "";
+      updateControls();
+      break;
+    case "permissions_updated":
+      pending = "";
+      autoApproveCheck.checked = data.auto_approve;
+      if (modelState) modelState.auto_approve = data.auto_approve;
+      renderPermissionPill();
+      setPermissionStatus(data.auto_approve ? "已开启自动批准。" : "已恢复逐次确认。");
+      updateControls();
+      break;
+    case "user_message":
+      lastTask = data;
+      userMessage(data.text, data.skills, data.attachments);
+      break;
+    case "context_compacted": {
+      finishTurn();
+      setEmptyState(false);
+      const card = element("details", "compact-card");
+      const summary = element("summary");
+      const before = formatCompactTokens(data.before_tokens || 0);
+      const after = formatCompactTokens(data.after_tokens || 0);
+      summary.append(makeChevronIcon(), element("span", "", `已压缩历史上下文 · ${before} → ${after} tok（查看交接摘要）`));
+      const body = element("div", "compact-card-body", data.summary || "");
+      card.append(summary, body);
+      stream.append(card);
+      followLatest();
+      break;
+    }
+    case "thinking_delta":
+      appendThinking(data.text);
+      break;
+    case "run_status":
+      if (!replaying && data.message) {
+        setRunStatus(data.message);
+        setLiveActivity("retry", data.message, { resetTimer: true });
+      }
+      break;
+    case "text_delta":
+      bufferedText += data.text;
+      if (replaying) renderMarkdown(data.html, !data.live_tail);
+      else {
+        if (runStatus.textContent !== "正在接收回复…") setRunStatus("正在接收回复…");
+        if (typeof data.html === "string") renderMarkdown(data.html, false);
+        else if (!textFrame) textFrame = requestAnimationFrame(flushText);
+      }
+      break;
+    case "tool_call":
+      showTool(data);
+      break;
+    case "tool_result": {
+      const card = toolCards.get(data.id);
+      if (card) {
+        const exitCode = data.name === "run_command" ? /^Exit code: (-?\d+)/.exec(data.content)?.[1] : undefined;
+        const timedOut = data.name === "run_command" && data.content.startsWith("Command timed out after ");
+        const failed = data.is_error || timedOut || (exitCode !== undefined && exitCode !== "0");
+        card.done = true;
+        card.badge.className = "badge " + (failed ? "err" : "ok");
+        card.badge.textContent = timedOut ? "超时" : exitCode !== undefined ? "退出码 " + exitCode : failed ? "失败" : "✓";
+        card.body.textContent = data.content;
+        card.body.hidden = false;
+        if (card.group && card.itemState) {
+          card.itemState.status = failed ? "failed" : "done";
+          updateToolGroupSummary(card.group);
+        }
+      }
+      if (!replaying) {
+        const anyRunning = [...toolCards.values()].some(item => !item.done);
+        if (!anyRunning) {
+          liveTurn += 1;
+          setRunStatus(`正在思考 · 第 ${liveTurn} 轮…`);
+          setLiveActivity("thinking", `正在思考 · 第 ${liveTurn} 轮`, { resetTimer: true });
+        }
+      }
+      followLatest();
+      break;
+    }
+    case "approval_request":
+      showApproval(data);
+      break;
+    case "run_complete": {
+      const runIndex = completedRunCount++;
+      addConversationUsage(data);
+      renderMarkdown(data.preceding_html);
+      if (assistant) {
+        const foot = assistant.article.querySelector(":scope > .entry-foot");
+        const footActions = foot?.querySelector(".entry-foot-actions");
+        if (foot) foot.hidden = false;
+        if (footActions && !footActions.querySelector(".fork-turn-btn")) {
+          const forkBtn = element("button", "button quiet copy-button fork-turn-btn", "分支");
+          forkBtn.type = "button";
+          forkBtn.title = "从此处创建分支会话（保留截至本轮的上下文）";
+          forkBtn.onclick = () => requestSession({ type: "fork_session", id: sessionId, after_run: runIndex });
+          footActions.append(forkBtn);
+        }
+        (foot || assistant.article).append(buildRunMeta(data));
+      }
+      finishTurn();
+      if (!replaying) {
+        canResume = false;
+        requiredBudget = null;
+        taskLimitReached = false;
+        updateControls();
+        renderChatDetails();
+        setRunStatus("本轮已保存");
+        if (data.sessions) {
+          sessionId = data.id;
+          renderSessions(data.sessions);
+        }
+        refreshFileReview();
+        refreshTraceReview();
+        refreshCacheReview();
+        requestUnityStatus();
+        if (!unityPanel.hidden) requestUnityWorklogPreview();
+        if (queuedDraft && ready && !pending) {
+          setTimeout(flushQueuedDraft, 0);
+        }
+      }
+      followLatest();
+      break;
+    }
+    case "run_stopped":
+      restoreInterruptedRun(data);
+      if (!replaying) { refreshFileReview(); refreshTraceReview(); refreshCacheReview(); }
+      setRunStatus(canResume ? "任务已暂停，断点已保存。" : "任务已停止。");
+      break;
+    case "checkpoint_started":
+      sessionId = data.id;
+      if (submittedDraft || submittedFromQueue) {
+        const fromComposer = submittedDraft;
+        submittedDraft = false;
+        submittedFromQueue = false;
+        stream.querySelector(".run-notice")?.remove();
+        if (data.replaced_message) [...stream.querySelectorAll(".entry.user")].at(-1)?.remove();
+        if (data.message) handle(data.message);
+        if (fromComposer) {
+          selectedSkills.clear();
+          renderChatSkills();
+          draftAttachments = [];
+          renderDraftAttachments();
+          promptInput.value = "";
+          resizeComposer();
+        }
+        updateControls();
+        liveTurn = 1;
+        setLiveActivity("thinking", "正在思考 · 第 1 轮", { resetTimer: true });
+      }
+      break;
+    case "error":
+      submittedDraft = false;
+      submittedFromQueue = false;
+      restoreInterruptedRun(data);
+      if (!replaying) { refreshFileReview(); refreshTraceReview(); refreshCacheReview(); }
+      showRunNotice(data);
+      setRunStatus(pausedTaskStatus(data));
+      followLatest();
+      break;
+  }
+}
+
+function restoreInterruptedRun(data) {
+  if (data.transcript) {
+    const draft = promptInput.value;
+    canResume = Boolean(data.can_resume);
+    requiredBudget = data.required_input_budget ?? null;
+    taskLimitReached = Boolean(data.task_limit_reached);
+    sessionId = data.id;
+    showTranscript(data.transcript);
+    promptInput.value = draft;
+    resizeComposer();
+    renderSessions(data.sessions);
+  } else finishTurn();
+}
+
+function pausedTaskStatus(data) {
+  const reason = data.pause_reason || data.error || "任务已暂停，可从断点继续。";
+  if (data.task_limit_reached) return reason + " 调整任务用量上限后即可继续。";
+  if (data.required_input_budget) return reason + " 可编辑任务，缩短输入或减少随消息附带的技能和附件。";
+  return reason;
+}
+
+function showRunNotice(data) {
+  stream.querySelector(".run-notice")?.remove();
+  setEmptyState(false);
+  const paused = data.can_resume && (data.task_limit_reached || data.required_input_budget);
+  const title = data.connection_lost ? "连接中断"
+    : data.task_limit_reached ? "达到任务用量上限"
+    : data.required_input_budget ? "输入超出模型上下文预算"
+    : data.can_resume ? "任务已中断" : "任务失败";
+  const notice = element("section", "run-notice" + (paused ? " paused" : ""));
+  const actions = element("div", "approval-actions");
+  for (const [action, original] of [["resume", resumeRunBtn], ["edit", editTaskBtn], ["budget", adjustBudgetBtn]]) {
+    const button = element("button", "button", original.textContent);
+    button.type = "button";
+    button.dataset.recovery = action;
+    button.onclick = () => original.click();
+    actions.append(button);
+  }
+  notice.append(element("div", "run-notice-title", title), element("p", "operation-note", pausedTaskStatus(data)), actions);
+  stream.append(notice);
+  updateControls();
+  followLatest();
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const agentQuery = modelState ? "?" + new URLSearchParams({agent: modelState.agent_id}) : "";
+  ws = new WebSocket(proto + "://" + location.host + "/ws" + agentQuery);
+  ws.onmessage = event => handle(JSON.parse(event.data));
+  ws.onclose = () => {
+    const interrupted = running;
+    reopenId = sessionId || reopenId;
+    ready = false;
+    setReviewOpen(false);
+    if (pending === "save_profile") setConfigStatus("连接中断，请重新保存。", true);
+    if (pending === "delete_profile") setConfigStatus("连接中断，请重试删除。", true);
+    if (pending === "update_permissions") setPermissionStatus("连接中断，请重新应用。", true);
+    if (pending === "install_pool_skill" || pending === "update_pool_skill") setLocalStatus(skillPoolForm, "连接中断，请重试。");
+    if (pending === "open_skill_directory") {
+      setLocalStatus(directoryStatusScope, "连接中断，请重试。");
+      directoryStatusScope = null;
+    }
+    if (pending === "save_agent_mcp") setLocalStatus(byId("agentMcpForm"), "连接中断，请重试。");
+    else if (localDialogs[pending]?.open) setLocalStatus(localDialogs[pending], "连接中断，请重试。");
+    pending = "";
+    submittedDraft = false;
+    budgetSettingsRequested = false;
+    finishTurn();
+    reconnectAttempts += 1;
+    if (interrupted) showRunNotice({ connection_lost: true, error: "正在重新连接。连接恢复后可查看任务状态。" });
+    setRunStatus(`连接中断，正在重连（第 ${reconnectAttempts} 次）…`);
+    byId("connection").textContent = "重新连接";
+    byId("connection").classList.remove("online");
+    setTimeout(connect, Math.min(1500 * 2 ** Math.min(reconnectAttempts - 1, 5), 30000));
+  };
+}
+
+function resizeComposer() {
+  promptInput.style.height = "auto";
+  promptInput.style.height = Math.min(promptInput.scrollHeight, 140) + "px";
+}
+
+function formatCompactTokens(value) {
+  if (value >= 1_000_000) return (value / 1_000_000).toFixed(2) + "M";
+  if (value >= 1_000) return (value / 1_000).toFixed(1) + "k";
+  return String(value);
+}
+
+function buildRunMeta(data) {
+  const meta = element("small", "meta");
+  const parts = [`${data.turns} 轮调用`];
+  if (typeof data.duration_ms === "number" && data.duration_ms > 0) {
+    parts.push(`${(data.duration_ms / 1000).toFixed(1)} s`);
+  }
+  const hasTokens = Boolean(data.usage?.reported_calls || data.total_tokens);
+  parts.push(hasTokens ? `${formatCompactTokens(data.total_tokens)} tok` : "未返回 Token");
+  meta.append(element("span", "", parts.join(" · ")));
+
+  const usage = data.usage;
+  if (usage && usage.cache_reported_input_tokens > 0) {
+    const cached = usage.cached_input_tokens ?? 0;
+    const pct = Math.round((cached / usage.cache_reported_input_tokens) * 100);
+    meta.append(element("span", "meta-cache", `缓存 ${pct}%`));
+  }
+  if (usage && hasTokens) {
+    const fmt = v => Number(v || 0).toLocaleString("zh-CN");
+    const tipParts = [`总计 ${fmt(data.total_tokens)}`, `输入 ${fmt(usage.input_tokens)}`, `输出 ${fmt(usage.output_tokens)}`];
+    if (usage.cache_reported_input_tokens > 0) tipParts.push(`缓存读取 ${fmt(usage.cached_input_tokens ?? 0)}`);
+    meta.title = tipParts.join(" · ");
+  }
+  return meta;
+}
+
+function renderQueuedDraft() {
+  const bar = byId("queuedMessageBar");
+  if (!queuedDraft) {
+    bar.hidden = true;
+    return;
+  }
+  const extras = [];
+  if (queuedDraft.skills.length) extras.push(`${queuedDraft.skills.length} 个技能`);
+  if (queuedDraft.attachments.length) extras.push(`${queuedDraft.attachments.length} 个附件`);
+  const preview = queuedDraft.text.replace(/\s+/g, " ").trim() || "（仅附件消息）";
+  byId("queuedMessageText").textContent = extras.length ? `${preview} [${extras.join(" · ")}]` : preview;
+  bar.hidden = false;
+}
+
+function clearQueuedDraft() {
+  if (!queuedDraft) return;
+  queuedDraft = null;
+  renderQueuedDraft();
+}
+
+function flushQueuedDraft() {
+  if (!queuedDraft || !ready || running || pending) return;
+  const draft = queuedDraft;
+  queuedDraft = null;
+  renderQueuedDraft();
+  dispatchUserMessage(draft.text, draft.skills, draft.attachments, false);
+}
+
+function dispatchUserMessage(clean, skills, attachments, fromComposer = true) {
+  if (!send({ type: "user_message", text: clean, skills, attachments, checkpoint_updates: true })) return false;
+  setAttachmentStatus("");
+  if (canResume) finishTurn();
+  submittedDraft = fromComposer;
+  submittedFromQueue = !fromComposer;
+  running = true;
+  liveTurn = 1;
+  setRunStatus("正在思考 · 第 1 轮…");
+  if (settings.open) setConfigStatus("本轮结束后可应用配置。");
+  updateControls();
+  scrollLatest();
+  return true;
+}
+
+function sendMessage(text) {
+  const clean = text.trim();
+  const skills = [...selectedSkills];
+  if ((!clean && !draftAttachments.length) || !ready || pending || attachmentRead) return;
+  if (draftAttachments.some(attachment => imageTypes.has(attachment.media_type)) && !canSendImages()) {
+    setAttachmentStatus("请切换到带「识图」标签的模型，或在模型设置中完成测试识图。", true);
+    return;
+  }
+  const attachments = draftAttachments.map(({ name, media_type, data }) => ({ name, media_type, data }));
+  if (running) {
+    if (queuedDraft) {
+      queuedDraft.text = [queuedDraft.text, clean].filter(Boolean).join("\n");
+      for (const s of skills) if (!queuedDraft.skills.includes(s)) queuedDraft.skills.push(s);
+      for (const a of attachments) if (queuedDraft.attachments.length < 4) queuedDraft.attachments.push(a);
+    } else {
+      queuedDraft = { text: clean, skills, attachments };
+    }
+    promptInput.value = "";
+    selectedSkills.clear();
+    draftAttachments = [];
+    setAttachmentStatus("");
+    renderChatSkills();
+    renderDraftAttachments();
+    resizeComposer();
+    renderQueuedDraft();
+    updateControls();
+    return;
+  }
+  dispatchUserMessage(clean, skills, attachments, true);
+}
+
+byId("editQueuedBtn").onclick = () => {
+  if (!queuedDraft) return;
+  const draft = queuedDraft;
+  queuedDraft = null;
+  renderQueuedDraft();
+  promptInput.value = [draft.text, promptInput.value.trim()].filter(Boolean).join("\n");
+  for (const s of draft.skills) selectedSkills.add(s);
+  draftAttachments = draft.attachments.map(item => ({
+    ...item,
+    size: imageTypes.has(item.media_type)
+      ? item.data.length * 3 / 4
+      : new TextEncoder().encode(item.data).length,
+  }));
+  renderChatSkills();
+  renderDraftAttachments();
+  resizeComposer();
+  updateControls();
+  promptInput.focus();
+};
+byId("cancelQueuedBtn").onclick = () => {
+  clearQueuedDraft();
+  updateControls();
+};
+
+composer.onsubmit = event => {
+  event.preventDefault();
+  sendMessage(promptInput.value);
+};
+resumeRunBtn.onclick = () => {
+  if (!canResume || !ready || running || pending || requiredBudget || taskLimitReached || !send({ type: "resume_run" })) return;
+  stream.querySelector(".run-notice")?.remove();
+  running = true;
+  liveTurn = 1;
+  setRunStatus("正在从断点继续…");
+  setLiveActivity("thinking", "正在从断点继续思考…", { resetTimer: true });
+  updateControls();
+};
+adjustBudgetBtn.onclick = () => {
+  budgetSettingsRequested = true;
+  requestSession({ type: "inspect_agent" });
+};
+editTaskBtn.onclick = () => {
+  if (!lastTask) return;
+  attachmentRead = null;
+  promptInput.value = lastTask.text;
+  draftAttachments = (lastTask.attachments ?? []).filter(item => typeof item.data === "string").map(item => ({
+    ...item,
+    size: imageTypes.has(item.media_type)
+      ? item.data.length * 3 / 4 - (item.data.endsWith("==") ? 2 : item.data.endsWith("=") ? 1 : 0)
+      : new TextEncoder().encode(item.data).length,
+  }));
+  setAttachmentStatus("");
+  renderDraftAttachments();
+  selectedSkills.clear();
+  for (const skill of lastTask.skills ?? []) selectedSkills.add(skill);
+  renderChatSkills();
+  updateControls();
+  resizeComposer();
+  promptInput.focus();
+};
+
+function canSendImages() {
+  return modelState?.profile_current && modelState.profiles
+    .find(item => item.id === modelState.profile_id)?.vision_models?.includes(modelState.model);
+}
+
+function setAttachmentStatus(message, visionHint = false) {
+  const status = byId("attachmentStatus");
+  status.textContent = message;
+  status.hidden = !message;
+  status.dataset.visionHint = String(visionHint);
+}
+
+function renderDraftAttachments() {
+  const chips = byId("attachmentChips");
+  chips.replaceChildren();
+  for (const attachment of draftAttachments) {
+    const chip = element("button", "button skill-chip", attachment.name + " ×");
+    chip.type = "button";
+    chip.setAttribute("aria-label", "移除附件 " + attachment.name);
+    chip.onclick = () => {
+      draftAttachments = draftAttachments.filter(item => item !== attachment);
+      setAttachmentStatus("");
+      renderDraftAttachments();
+      updateControls();
+    };
+    chips.append(chip);
+  }
+  chips.hidden = !draftAttachments.length;
+}
+
+async function readAttachment(file) {
+  const namedImage = new Map([["png", "image/png"], ["jpg", "image/jpeg"], ["jpeg", "image/jpeg"], ["webp", "image/webp"]]);
+  const extension = file.name.split(".").at(-1).toLowerCase();
+  const mediaType = imageTypes.has(file.type) ? file.type : namedImage.get(extension);
+  if (mediaType) {
+    const data = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result.split(",", 2)[1]);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    return { name: file.name, media_type: mediaType, size: file.size, data };
+  }
+  if (!file.type.startsWith("text/") && !/\.(txt|log|md|json|csv|ya?ml|xml|toml|ini|cs|shader|cginc|hlsl|asmdef|asmref|uxml|uss|py|js|mjs|cjs|ts|tsx|jsx|css|html?|sql|sh|ps1|bat|cmd|cfg|conf)$/i.test(file.name)) {
+    throw new Error("「" + file.name + "」需要是 PNG、JPEG、WebP 或常见代码/UTF-8 文本文件。");
+  }
+  if (file.size > 64 * 1024) throw new Error("每个文本附件最多 64 KiB。");
+  let data;
+  try {
+    data = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+  } catch {
+    throw new Error("无法按 UTF-8 读取「" + file.name + "」。");
+  }
+  if (!data.trim() || data.includes("\0")) throw new Error("「" + file.name + "」需要是非空文本。");
+  return { name: file.name, media_type: "text/plain", size: file.size, data };
+}
+
+async function addAttachments(files) {
+  if (!files.length || attachBtn.disabled) return;
+  if (draftAttachments.length + files.length > 4) {
+    setAttachmentStatus("每条消息最多添加 4 个附件。");
+    return;
+  }
+  if ([...draftAttachments, ...files].reduce((size, item) => size + item.size, 0) > attachmentLimit) {
+    setAttachmentStatus("每条消息的附件合计最多 4 MiB。");
+    return;
+  }
+  const read = Symbol();
+  attachmentRead = read;
+  setAttachmentStatus("正在读取附件…");
+  updateControls();
+  try {
+    const attachments = await Promise.all(files.map(readAttachment));
+    if (attachmentRead !== read) return;
+    draftAttachments.push(...attachments);
+    renderDraftAttachments();
+    const needsVision = draftAttachments.some(item => imageTypes.has(item.media_type)) && !canSendImages();
+    setAttachmentStatus(needsVision ? "发送图片需要选择通过「测试识图」的模型。" : "", needsVision);
+  } catch (error) {
+    if (attachmentRead === read) setAttachmentStatus(error.message || "无法读取附件。");
+  } finally {
+    if (attachmentRead === read) {
+      attachmentRead = null;
+      updateControls();
+    }
+  }
+}
+
+attachBtn.onclick = () => attachmentInput.click();
+attachmentInput.onchange = () => {
+  addAttachments([...attachmentInput.files]);
+  attachmentInput.value = "";
+};
+composer.addEventListener("paste", event => {
+  const files = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith("image/"));
+  if (!files.length || attachBtn.disabled) return;
+  event.preventDefault();
+  addAttachments(files);
+});
+composer.addEventListener("dragover", event => {
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  composer.dataset.drop = String(!attachBtn.disabled);
+  event.dataTransfer.dropEffect = attachBtn.disabled ? "none" : "copy";
+});
+composer.addEventListener("dragleave", event => {
+  if (!composer.contains(event.relatedTarget)) delete composer.dataset.drop;
+});
+composer.addEventListener("drop", event => {
+  if (!event.dataTransfer.types.includes("Files")) return;
+  event.preventDefault();
+  delete composer.dataset.drop;
+  addAttachments([...event.dataTransfer.files]);
+});
+function positionSkillMenu() {
+  const { top, bottom, left } = chatSkillSelect.getBoundingClientRect();
+  const gap = 8;
+  const above = top - 2 * gap;
+  const below = window.innerHeight - bottom - 2 * gap;
+  const openAbove = above >= Math.min(260, below);
+  const menuWidth = Math.min(window.innerWidth - 2 * gap, 300);
+  chatSkillMenu.style.width = menuWidth + "px";
+  chatSkillMenu.style.maxHeight = Math.min(300, Math.max(120, openAbove ? above : below)) + "px";
+  chatSkillMenu.style.left = Math.max(gap, Math.min(left, window.innerWidth - menuWidth - gap)) + "px";
+  chatSkillMenu.style.top = openAbove ? "auto" : (bottom + gap) + "px";
+  chatSkillMenu.style.bottom = openAbove ? (window.innerHeight - top + gap) + "px" : "auto";
+}
+chatSkillMenu.addEventListener("beforetoggle", event => {
+  const open = event.newState === "open";
+  chatSkillSelect.setAttribute("aria-expanded", String(open));
+  if (open) positionSkillMenu();
+});
+
+function renderChatSkills() {
+  const installed = modelState?.agent?.skills ?? [];
+  const descriptions = modelState?.agent?.skill_descriptions ?? {};
+  const maxSkills = modelState?.max_attached_skills ?? 5;
+  for (const name of selectedSkills) {
+    if (!installed.includes(name)) selectedSkills.delete(name);
+  }
+  const chips = byId("selectedSkillChips");
+  chips.replaceChildren();
+  for (const name of selectedSkills) {
+    const chip = element("button", "button skill-chip", name + " ×");
+    chip.type = "button";
+    chip.setAttribute("aria-label", "移除技能 " + name);
+    chip.onclick = () => {
+      selectedSkills.delete(name);
+      renderChatSkills();
+      updateControls();
+      promptInput.focus({ preventScroll: true });
+    };
+    chips.append(chip);
+  }
+  chips.hidden = !selectedSkills.size;
+  chatSkillSelect.hidden = !modelState?.agent;
+  chatSkillSelect.title = installed.length
+    ? (selectedSkills.size >= maxSkills ? "已达添加上限，可取消已选技能" : "为此消息添加或移除技能")
+    : "暂无可用技能";
+  chatSkillMenu.replaceChildren();
+  for (const name of installed) {
+    const picked = selectedSkills.has(name);
+    const option = element("button", "button skill-option");
+    option.type = "button";
+    option.setAttribute("aria-pressed", String(picked));
+    option.disabled = !picked && selectedSkills.size >= maxSkills;
+    const copy = element("span", "skill-option-copy");
+    copy.append(element("span", "skill-option-name", name));
+    const desc = Object.hasOwn(descriptions, name) ? descriptions[name] : "";
+    if (desc) copy.append(element("span", "skill-option-desc", desc));
+    const check = element("span", "skill-option-check", picked ? "✓" : "");
+    check.setAttribute("aria-hidden", "true");
+    option.append(copy, check);
+    option.onclick = () => {
+      if (picked) selectedSkills.delete(name);
+      else if (selectedSkills.size < maxSkills) selectedSkills.add(name);
+      chatSkillMenu.hidePopover();
+      renderChatSkills();
+      updateControls();
+      promptInput.focus({ preventScroll: true });
+    };
+    chatSkillMenu.append(option);
+  }
+}
+promptInput.addEventListener("input", () => {
+  resizeComposer();
+  if (running) updateControls();
+});
+promptInput.addEventListener("keydown", event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    sendMessage(promptInput.value);
+  }
+});
+stopBtn.onclick = () => {
+  if (running && !stopping && send({ type: "stop_run", conversation_id: sessionId })) {
+    stopping = true;
+    setRunStatus("正在停止本轮…");
+    updateControls();
+  }
+};
+newSessionBtn.onclick = () => requestSession({ type: "new_session" });
+agentMenu.addEventListener("beforetoggle", event => {
+  const open = event.newState === "open";
+  agentSelect.setAttribute("aria-expanded", String(open));
+  if (!open) return;
+  const rect = agentSelect.getBoundingClientRect();
+  agentMenu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 224)) + "px";
+  agentMenu.style.top = (rect.bottom + 5) + "px";
+  agentMenu.style.width = Math.max(rect.width, 210) + "px";
+});
+createAgentBtn.onclick = () => {
+  byId("agentName").value = "";
+  byId("agentParent").value = modelState.agent_parent;
+  showLocalDialog(localDialogs.create_agent);
+};
+function openWorkspaceDialog() {
+  byId("workspaceInput").value = modelState.workspace;
+  showLocalDialog(localDialogs.set_workspace);
+  updateControls();
+}
+
+function renderUnityPluginState() {
+  const el = byId("unityPanelPluginState");
+  if (!el) return;
+  const labels = {
+    up_to_date: "已是最新",
+    update_available: "有新版本",
+    not_installed: "未安装",
+    conflict: "存在自定义修改",
+  };
+  el.textContent = labels[modelState?.unity_plugin_status] || "—";
+}
+
+function isCurrentUnityWorkspace() {
+  return Boolean(
+    modelState?.unity_available
+    && modelState?.workspace
+    && modelState?.unity_plugin_status
+    && modelState.unity_plugin_status !== "not_unity"
+  );
+}
+
+function renderUnityStatus(data) {
+  if (!isCurrentUnityWorkspace() || !data || data.is_unity === false || (data.workspace && data.workspace !== modelState?.workspace)) {
+    unityStatusPill.hidden = true;
+    return;
+  }
+  unityStatusPill.hidden = false;
+  unityStatusPill.classList.remove("ok", "warn", "err", "accent");
+  const panelBadge = byId("unityPanelStateBadge");
+  panelBadge.classList.remove("ok", "warn", "err", "accent");
+  if (data.unity_version) byId("unityPanelVersion").textContent = data.unity_version;
+  renderUnityPluginState();
+
+  if (!data.connected) {
+    unityStatusPill.textContent = "Unity 未连接";
+    unityStatusPill.title = "未检测到已打开的 Unity 编辑器（点击打开右侧 Unity 工具面板）";
+    panelBadge.textContent = "未连接";
+    byId("unityPanelScene").textContent = "—";
+    byId("unityPanelErrors").textContent = "—";
+    return;
+  }
+  const sceneName = data.scene || "未命名场景";
+  const sceneHint = data.scene ? ` · 场景 ${data.scene}` : "";
+  byId("unityPanelScene").textContent = sceneName;
+  byId("unityPanelErrors").textContent = `${data.compilation_errors || 0} 错 / ${data.compilation_warnings || 0} 警`;
+  if (data.compiling || data.updating) {
+    unityStatusPill.textContent = "Unity 编译中";
+    unityStatusPill.classList.add("warn");
+    unityStatusPill.title = `Unity 正在导入或编译脚本${sceneHint}`;
+    panelBadge.textContent = "编译中";
+    panelBadge.classList.add("warn");
+  } else if (data.compilation_errors > 0) {
+    unityStatusPill.textContent = `Unity · ${data.compilation_errors} 错`;
+    unityStatusPill.classList.add("err");
+    unityStatusPill.title = `Unity 当前有 ${data.compilation_errors} 个编译错误${sceneHint}`;
+    panelBadge.textContent = `${data.compilation_errors} 个错误`;
+    panelBadge.classList.add("err");
+  } else if (data.playing) {
+    unityStatusPill.textContent = "Unity 运行中";
+    unityStatusPill.classList.add("accent");
+    unityStatusPill.title = `Unity 正处于 Play Mode${sceneHint}`;
+    panelBadge.textContent = "Play Mode";
+    panelBadge.classList.add("accent");
+  } else {
+    unityStatusPill.textContent = "Unity 已连接";
+    unityStatusPill.classList.add("ok");
+    unityStatusPill.title = `Unity 编辑器已连接${sceneHint}（点击打开右侧 Unity 工具面板）`;
+    panelBadge.textContent = "已连接";
+    panelBadge.classList.add("ok");
+  }
+}
+
+function renderUnityAuditResult(data) {
+  const missingScripts = data.missing_script_count || 0;
+  const missingRefs = data.missing_reference_count || 0;
+  const totalIssues = missingScripts + missingRefs;
+  const scopeSummary = `已扫描 ${data.scanned_scenes || 0} 场景 · ${data.scanned_prefabs || 0} Prefab · ${data.scanned_objects || 0} 对象`;
+  const list = byId("unityAuditList");
+  list.replaceChildren();
+  if (totalIssues === 0) {
+    setUnityPanelStatus("unityAuditSummary", `未发现缺失脚本或断链引用（${scopeSummary}）`, false);
+    list.hidden = true;
+    return;
+  }
+  setUnityPanelStatus("unityAuditSummary", `发现 ${missingScripts} 个缺失脚本、${missingRefs} 个断链引用（${scopeSummary}）`, true);
+  for (const item of data.issues || []) {
+    const li = element("li", "unity-result-item");
+    const head = element("div", "unity-result-head");
+    const isScript = item.kind === "missing_script";
+    head.append(
+      element("span", isScript ? "badge err" : "badge warn", isScript ? "缺失脚本" : "断链引用"),
+      element("span", "unity-result-path", item.hierarchy_path || item.asset_path),
+    );
+    const where = item.field ? `${item.component}.${item.field}` : item.component;
+    li.append(head, element("div", "unity-result-sub", `${item.asset_path} · ${where}`));
+    list.append(li);
+  }
+  if (data.truncated) {
+    const more = element("li", "unity-result-item");
+    more.append(element("div", "unity-result-sub", "结果已截断，可在对话中让 Agent 按目录分段扫描。"));
+    list.append(more);
+  }
+  list.hidden = false;
+}
+
+function renderUnityReferencesResult(data) {
+  const list = byId("unityRefsList");
+  list.replaceChildren();
+  const count = data.reference_count || 0;
+  if (count === 0) {
+    setUnityPanelStatus("unityRefsSummary", `未在 ${data.folder || "Assets"} 中找到对 ${data.asset_path} 的引用（已扫 ${data.scanned_files || 0} 文件）。`, false);
+    list.hidden = true;
+    return;
+  }
+  setUnityPanelStatus("unityRefsSummary", `找到 ${count} 个引用文件（GUID ${String(data.guid || "").slice(0, 8)}…）`, false);
+  for (const item of data.references || []) {
+    const li = element("li", "unity-result-item");
+    const head = element("div", "unity-result-head");
+    head.append(
+      element("span", "unity-result-path", item.path),
+      element("span", "badge accent", `${item.occurrences} 处`),
+    );
+    li.append(head);
+    if (item.sample_objects?.length) {
+      li.append(element("div", "unity-result-sub", "涉及对象：" + item.sample_objects.join("、")));
+    }
+    list.append(li);
+  }
+  list.hidden = false;
+}
+
+function renderUnityWorklogPreview(data) {
+  const list = byId("unityWorklogList");
+  const empty = byId("unityWorklogEmpty");
+  list.replaceChildren();
+  const entries = data?.entries || [];
+  empty.hidden = entries.length > 0;
+  list.hidden = entries.length === 0;
+  for (const [idx, entry] of entries.entries()) {
+    const li = element("li", "unity-worklog-item");
+    const details = element("details");
+    if (idx === 0) details.open = true;
+    details.append(
+      element("summary", "", entry.heading || "改动记录"),
+      element("div", "unity-worklog-body", entry.body || ""),
+    );
+    li.append(details);
+    list.append(li);
+  }
+}
+
+function requestUnityWorklogPreview() {
+  if (!ready || !isCurrentUnityWorkspace()) return;
+  send({ type: "unity_worklog_preview" });
+}
+
+function requestUnityStatus() {
+  if (!ready || !isCurrentUnityWorkspace()) return;
+  send({ type: "unity_status" });
+}
+
+const DEFAULT_STARTERS = [
+  {
+    title: "了解项目结构",
+    desc: "浏览目录，找出主要模块",
+    prompt: "帮我看看当前工作区有哪些文件，简单介绍一下项目结构",
+  },
+  {
+    title: "梳理项目路线",
+    desc: "总结目标、阶段和待办事项",
+    prompt: "帮我梳理当前工作区已有的项目说明，列出目标、进度和待办。如果看不出来，告诉我还需要哪些信息。",
+  },
+  {
+    title: "检查代码问题",
+    desc: "定位风险，说明修复思路",
+    prompt: "请检查当前工作区中的代码，指出最值得优先修复的问题，并先解释你的判断依据",
+  },
+];
+
+const UNITY_STARTERS = [
+  {
+    title: "体检缺失脚本与断链",
+    desc: "扫描场景和 Prefab 的 Missing Script 与丢失引用",
+    prompt: "请只读扫描当前 Unity 场景和 Assets 下的 Prefab，检查有没有 Missing Script 或断链引用，按优先级汇总清单并给出修复建议（不要擅自删除或修改）。",
+  },
+  {
+    title: "排查 Unity 报错",
+    desc: "读取 Console 错误并定位对应脚本",
+    prompt: "请查看当前 Unity Console 中的编译或运行错误，结合相关 C# 脚本分析根因并给出修复方案。",
+  },
+  {
+    title: "了解 Unity 项目结构",
+    desc: "查看版本、已打开场景、核心脚本与包依赖",
+    prompt: "请梳理当前 Unity 项目的版本、已打开场景、主要脚本目录和关键包依赖。",
+  },
+];
+
+function renderStarters() {
+  const buttons = document.querySelectorAll(".starter-list .starter");
+  const presets = isCurrentUnityWorkspace() ? UNITY_STARTERS : DEFAULT_STARTERS;
+  buttons.forEach((button, index) => {
+    const preset = presets[index];
+    if (!preset) return;
+    button.dataset.prompt = preset.prompt;
+    const titleEl = button.querySelector(".starter-copy strong");
+    const descEl = button.querySelector(".starter-copy small");
+    if (titleEl) titleEl.textContent = preset.title;
+    if (descEl) descEl.textContent = preset.desc;
+  });
+}
+
+function syncUnityStatusPill() {
+  renderStarters();
+  renderUnityPluginState();
+  if (!isCurrentUnityWorkspace()) {
+    unityStatusPill.hidden = true;
+    if (!unityPanel.hidden) setUnityPanelOpen(false);
+    return;
+  }
+  requestUnityStatus();
+  if (!unityPanel.hidden) requestUnityWorklogPreview();
+}
+
+workspaceButton.onclick = openWorkspaceDialog;
+unityStatusPill.onclick = () => setUnityPanelOpen(true);
+unityUpdateBadge.onclick = () => setUnityPanelOpen(true);
+setInterval(() => {
+  if (!document.hidden && ready && isCurrentUnityWorkspace()) requestUnityStatus();
+}, 12000);
+byId("workspaceInput").addEventListener("input", () => {
+  setLocalStatus(localDialogs.set_workspace, "");
+  updateControls();
+});
+byId("openUnityWorklogBtn").onclick = () => requestSession({ type: "open_unity_worklog" });
+byId("auditUnityMissingBtn").onclick = () => requestSession({
+  type: "audit_unity_missing",
+  scope: byId("unityAuditScope").value || "all",
+});
+byId("unityRefAssetInput").addEventListener("input", updateControls);
+byId("unityRefsForm").onsubmit = event => {
+  event.preventDefault();
+  const assetPath = byId("unityRefAssetInput").value.trim();
+  if (!assetPath) return;
+  requestSession({ type: "find_unity_references", asset_path: assetPath });
+};
+byId("checkUnityConnectionBtn").onclick = () => requestSession({ type: "check_unity_connection" });
+byId("refreshUnityBtn").onclick = () => requestSession({ type: "refresh_unity_assets" });
+byId("installUnityPluginBtn").onclick = () => requestSession({
+  type: "install_unity_plugin", enable_tools: Boolean(modelState?.agent),
+});
+agentSettingsBtn.onclick = () => requestSession({ type: "inspect_agent" });
+function showAgentSettings(openBudget = false) {
+  const agent = modelState.agent;
+  byId("agentOverviewName").textContent = agent.name;
+  byId("agentRenameInput").value = agent.name;
+  byId("agentFolder").textContent = agent.folder;
+  byId("agentSessionCount").textContent = modelState.sessions.length;
+  byId("agentMemoryDirectory").textContent = agent.memory_directory;
+  byId("agentInstructions").value = agent.instructions;
+  byId("agentMemory").value = agent.memory;
+  editingMemoryId = null;
+  memorySearchInput.value = "";
+  memorySearchClear.hidden = true;
+  newMemoryInput.value = "";
+  renderAgentMemoryEntries(agent.memory_entries || [], "", (agent.memory_entries || []).length);
+  byId("agentReadFiles").checked = agent.permissions.read_files;
+  byId("agentWriteFiles").value = agent.permissions.write_files;
+  byId("agentShell").value = agent.permissions.shell;
+  agentTaskLimitMode.value = agent.task_token_limit == null ? "unlimited" : "limited";
+  agentTaskLimit.value = agent.task_token_limit ?? "";
+  updateTaskLimitField();
+  renderAgentSkills(agent.skills);
+  agentMcpLoaded = false;
+  setLocalStatus(byId("agentMcpForm"), "");
+  const modelSelect = byId("agentDefaultModel");
+  modelSelect.replaceChildren();
+  addOption(modelSelect, "global", "使用全局默认模型");
+  for (const profile of modelState.profiles) {
+    for (const model of profile.models) addOption(modelSelect, JSON.stringify([profile.id, model]), profile.name + " · " + model);
+  }
+  if (agent.default_profile_id) modelSelect.value = JSON.stringify([agent.default_profile_id, agent.default_model]);
+  if (!modelSelect.value) modelSelect.value = "global";
+  const tab = byId(openBudget ? "agentRuntimeTab" : "agentOverviewTab");
+  selectSettingsTab(tab);
+  showLocalDialog(agentSettings);
+  (openBudget ? agentTaskLimitMode : tab).focus();
+}
+
+function updateTaskLimitField() {
+  const limited = agentTaskLimitMode.value === "limited";
+  byId("agentTaskLimitRow").hidden = !limited;
+  agentTaskLimit.disabled = !limited;
+}
+agentTaskLimitMode.onchange = updateTaskLimitField;
+function skillRow(name, description) {
+  const item = element("li");
+  const copy = element("div", "skill-list-copy");
+  copy.append(element("div", "", name), element("p", "settings-hint", description || "暂无描述"));
+  item.append(copy);
+  return item;
+}
+function renderSkillPool(skills, descriptions = {}, updates = {}) {
+  const list = byId("skillPoolList");
+  list.replaceChildren();
+  const updateMap = updates || {};
+  for (const name of skills) {
+    const item = skillRow(name, Object.hasOwn(descriptions, name) ? descriptions[name] : "");
+    if (Object.hasOwn(updateMap, name)) {
+      const actions = element("div", "skill-list-actions");
+      actions.append(element("span", "skill-update-pill", "内置有新版"));
+      const updateBtn = element("button", "button", "更新");
+      updateBtn.type = "button";
+      updateBtn.dataset.poolSkillUpdate = name;
+      updateBtn.setAttribute("aria-label", "更新技能池中的 " + name);
+      updateBtn.onclick = () => requestSession({ type: "update_pool_skill", name });
+      actions.append(updateBtn);
+      item.append(actions);
+    }
+    list.append(item);
+  }
+  list.hidden = skills.length === 0;
+  byId("skillPoolEmpty").hidden = skills.length > 0;
+  byId("skillPoolTab")?.classList.toggle("has-update", Object.keys(updateMap).length > 0);
+}
+function renderAgentSkills(skills) {
+  const list = byId("agentSkills");
+  const focusedSkill = document.activeElement?.dataset.skillAction;
+  list.replaceChildren();
+  const pool = modelState.skill_pool;
+  const installed = new Map(skills.map(name => [name.toLowerCase(), name]));
+  const poolNames = new Set(pool.map(name => name.toLowerCase()));
+  const names = [...pool, ...skills.filter(name => !poolNames.has(name.toLowerCase()))];
+  const localDescriptions = modelState.agent.skill_descriptions ?? {};
+  const poolDescriptions = modelState.skill_pool_descriptions ?? {};
+  const skillUpdates = modelState.agent.skill_updates ?? {};
+  for (const name of names) {
+    const localName = installed.get(name.toLowerCase());
+    const description = localName && Object.hasOwn(localDescriptions, localName) ? localDescriptions[localName]
+      : Object.hasOwn(poolDescriptions, name) ? poolDescriptions[name] : "";
+    const item = skillRow(name, description);
+    const actions = element("div", "skill-list-actions");
+    const button = element("button", localName ? "button quiet skill-remove-button" : "button", localName ? "删除" : "安装");
+    button.type = "button";
+    button.dataset.skillAction = name;
+    button.setAttribute("aria-label", button.textContent + "技能 " + name);
+    if (localName) {
+      const updateKind = Object.hasOwn(skillUpdates, localName) ? skillUpdates[localName] : "";
+      if (updateKind) {
+        actions.append(element("span", "skill-update-pill", updateKind === "builtin" ? "内置有新版" : "技能池有新版"));
+        const updateBtn = element("button", "button", "更新");
+        updateBtn.type = "button";
+        updateBtn.dataset.skillAction = name;
+        updateBtn.setAttribute("aria-label", "更新技能 " + localName);
+        updateBtn.onclick = () => requestSession({ type: "update_agent_skill", name: localName });
+        actions.append(updateBtn);
+      } else {
+        actions.append(element("span", "settings-hint", "已安装"));
+      }
+      button.setAttribute("aria-haspopup", "dialog");
+      button.onclick = () => {
+        removeSkillForm.dataset.skill = localName;
+        byId("removeSkillHint").textContent = "删除当前 Agent 中的「" + localName + "」及其文件？";
+        removeSkillDialog.showModal();
+      };
+    } else {
+      button.onclick = () => requestSession({ type: "import_agent_skill", name });
+    }
+    actions.append(button);
+    item.append(actions);
+    list.append(item);
+    if (name === focusedSkill) {
+      item.tabIndex = -1;
+      item.focus({ preventScroll: true });
+    }
+  }
+  list.hidden = !names.length;
+  byId("agentSkillsEmpty").hidden = Boolean(names.length);
+  byId("agentSkillsTab")?.classList.toggle("has-update", Object.keys(skillUpdates).length > 0);
+  updateControls();
+  byId("agentMemoryHint").textContent = skills.includes("agent-memory")
+    ? "你可以说「请记住……」。Agent 也会主动判断哪些约定值得留存。写入沿用当前会话的权限，你也可以在这里编辑。"
+    : "此 Agent 的各会话都可参考这里的内容。你可以直接编辑，或从技能池导入长期记忆技能。";
+}
+removeSkillForm.onsubmit = event => {
+  event.preventDefault();
+  const name = removeSkillForm.dataset.skill;
+  removeSkillDialog.close();
+  requestSession({ type: "remove_agent_skill", name });
+};
+byId("createAgentForm").onsubmit = event => {
+  event.preventDefault();
+  requestSession({ type: "create_agent", name: byId("agentName").value, parent: byId("agentParent").value });
+};
+byId("workspaceForm").onsubmit = event => {
+  event.preventDefault();
+  requestSession({ type: "set_workspace", workspace: byId("workspaceInput").value.trim() });
+};
+byId("agentRenameForm").onsubmit = event => {
+  event.preventDefault();
+  requestSession({ type: "rename_agent", name: byId("agentRenameInput").value });
+};
+byId("removeAgentKeepBtn").onclick = () => {
+  if (!modelState?.agent) return;
+  removeAgentForm.dataset.deleteFiles = "false";
+  byId("removeAgentTitle").textContent = "从应用移除 Agent";
+  byId("removeAgentHint").textContent = `确定从应用中移除「${modelState.agent.name}」吗？磁盘上的文件夹和历史数据会完整保留。`;
+  byId("removeAgentPath").textContent = modelState.agent.folder;
+  const btn = byId("confirmRemoveAgentBtn");
+  btn.textContent = "确认移除";
+  btn.classList.remove("skill-remove-button");
+  removeAgentDialog.showModal();
+};
+byId("removeAgentDeleteBtn").onclick = () => {
+  if (!modelState?.agent) return;
+  removeAgentForm.dataset.deleteFiles = "true";
+  byId("removeAgentTitle").textContent = "彻底删除 Agent 及磁盘文件";
+  byId("removeAgentHint").textContent = `确定永久删除「${modelState.agent.name}」及其目录内的全部会话、记忆和技能文件？此操作不可恢复。`;
+  byId("removeAgentPath").textContent = modelState.agent.folder;
+  const btn = byId("confirmRemoveAgentBtn");
+  btn.textContent = "永久删除";
+  btn.classList.add("skill-remove-button");
+  removeAgentDialog.showModal();
+};
+removeAgentForm.onsubmit = event => {
+  event.preventDefault();
+  const delete_files = removeAgentForm.dataset.deleteFiles === "true";
+  removeAgentDialog.close();
+  requestSession({ type: "remove_agent", delete_files });
+};
+toggleRailBtn.onclick = () => {
+  const collapsed = document.body.classList.toggle("rail-collapsed");
+  toggleRailBtn.setAttribute("aria-expanded", String(!collapsed));
+  toggleRailBtn.setAttribute("aria-label", collapsed ? "展开侧栏" : "收起侧栏");
+};
+function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, deltaSign = 1 }) {
+  if (!handle) return;
+  const apply = value => {
+    const clamped = Math.round(Math.min(maxFn(), Math.max(min, value)));
+    document.documentElement.style.setProperty(cssVar, `${clamped}px`);
+    try { localStorage.setItem(storageKey, String(clamped)); } catch {}
+  };
+  const reset = () => {
+    document.documentElement.style.removeProperty(cssVar);
+    try { localStorage.removeItem(storageKey); } catch {}
+  };
+  try {
+    const saved = Number(localStorage.getItem(storageKey));
+    if (Number.isFinite(saved) && saved >= min) apply(saved);
+  } catch {}
+
+  let startX = 0;
+  let startWidth = 0;
+  let dragging = false;
+
+  handle.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragging = true;
+    startX = event.clientX;
+    startWidth = getWidth();
+    handle.classList.add("active");
+    document.body.classList.add("resizing");
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener("pointermove", event => {
+    if (!dragging) return;
+    apply(startWidth + (event.clientX - startX) * deltaSign);
+  });
+  const finish = event => {
+    if (!dragging) return;
+    dragging = false;
+    handle.classList.remove("active");
+    document.body.classList.remove("resizing");
+    if (event?.pointerId != null && handle.hasPointerCapture(event.pointerId)) {
+      handle.releasePointerCapture(event.pointerId);
+    }
+  };
+  handle.addEventListener("pointerup", finish);
+  handle.addEventListener("pointercancel", finish);
+  handle.addEventListener("dblclick", reset);
+  handle.addEventListener("keydown", event => {
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      const step = event.key === "ArrowRight" ? 20 : -20;
+      apply(getWidth() + step * deltaSign);
+    } else if (event.key === "Home") {
+      event.preventDefault();
+      reset();
+    }
+  });
+}
+
+setupPaneResizer({
+  handle: byId("railResizer"),
+  cssVar: "--rail-width",
+  storageKey: "harnesswk.railWidth",
+  min: 176,
+  maxFn: () => {
+    const inspectorWidth = inspector.hidden ? 0 : inspector.getBoundingClientRect().width;
+    return Math.min(440, Math.max(176, Math.floor(window.innerWidth - inspectorWidth - 380)));
+  },
+  getWidth: () => document.querySelector(".rail").getBoundingClientRect().width,
+  deltaSign: 1,
+});
+setupPaneResizer({
+  handle: byId("inspectorResizer"),
+  cssVar: "--inspector-width",
+  storageKey: "harnesswk.inspectorWidth",
+  min: 280,
+  maxFn: () => Math.min(760, Math.max(280, Math.floor(workspaceBody.getBoundingClientRect().width - 380))),
+  getWidth: () => inspector.getBoundingClientRect().width,
+  deltaSign: -1,
+});
+permissionPill.onclick = () => {
+  if (modelState?.agent) {
+    budgetSettingsRequested = true;
+    requestSession({ type: "inspect_agent" });
+  } else {
+    openSettings(byId("permissionsTab"));
+  }
+};
+sessionSearchInput.addEventListener("input", () => {
+  clearTimeout(sessionSearchTimer);
+  const query = sessionSearchInput.value;
+  if (!query.trim()) {
+    renderSessions(sessions, false);
+    return;
+  }
+  sessionSearchTimer = setTimeout(() => {
+    const request_id = ++sessionSearchRequestId;
+    send({ type: "search_sessions", query, request_id });
+  }, 160);
+});
+byId("agentModelForm").onsubmit = event => {
+  event.preventDefault();
+  const model = byId("agentDefaultModel").value;
+  requestSession({ type: "save_agent", default: model === "global" ? model : JSON.parse(model) });
+};
+byId("agentRuntimeForm").onsubmit = event => {
+  event.preventDefault();
+  requestSession({
+    type: "save_agent", task_token_limit: agentTaskLimit.disabled ? null : agentTaskLimit.valueAsNumber,
+    permissions: {
+      read_files: byId("agentReadFiles").checked,
+      write_files: byId("agentWriteFiles").value,
+      shell: byId("agentShell").value,
+    },
+  });
+};
+for (const [form, field, input] of [
+  ["agentInstructionsForm", "instructions", "agentInstructions"],
+  ["agentMemoryForm", "memory", "agentMemory"],
+]) {
+  byId(form).onsubmit = event => {
+    event.preventDefault();
+    requestSession({ type: "save_agent", [field]: byId(input).value });
+  };
+}
+
+function requestMemorySearch(query) {
+  const q = String(query ?? "");
+  memorySearchClear.hidden = !q.trim();
+  if (!q.trim()) {
+    const all = modelState?.agent?.memory_entries || [];
+    renderAgentMemoryEntries(all, "", all.length);
+    return;
+  }
+  const request_id = ++memorySearchRequestId;
+  send({ type: "search_memory", query: q, request_id });
+}
+
+function renderAgentMemoryEntries(entries, query = "", total = entries.length) {
+  memoryEntriesList.replaceChildren();
+  const q = String(query || "").trim();
+  const sourceLabels = { agent: "Agent 记录", manual: "手动添加", imported: "文件导入" };
+  const list = q ? entries : [...entries].reverse();
+
+  if (!list.length) {
+    memoryListStatus.textContent = q
+      ? `未找到与「${q}」相关的记忆（共 ${total} 条）。`
+      : "暂无长期记忆条目。可在上方添加，或在对话中让 Agent 记住重要约定。";
+    memoryEntriesList.hidden = true;
+    return;
+  }
+  memoryEntriesList.hidden = false;
+  memoryListStatus.textContent = q
+    ? `找到 ${list.length} 条与「${q}」相关的记忆（按相关性排序，共 ${total} 条）。`
+    : `共 ${list.length} 条长期记忆。`;
+
+  for (const entry of list) {
+    const li = element("li", "memory-item");
+    if (editingMemoryId === entry.id) {
+      const row = element("div", "memory-edit-row");
+      const input = element("input");
+      input.type = "text";
+      input.maxLength = 500;
+      input.value = entry.text;
+      const saveBtn = element("button", "button primary sm", "保存");
+      saveBtn.type = "button";
+      const cancelBtn = element("button", "button quiet sm", "取消");
+      cancelBtn.type = "button";
+      saveBtn.onclick = () => requestSession({ type: "update_memory_entry", id: entry.id, text: input.value });
+      cancelBtn.onclick = () => {
+        editingMemoryId = null;
+        renderAgentMemoryEntries(entries, query, total);
+      };
+      input.addEventListener("keydown", ev => {
+        if (ev.key === "Enter") { ev.preventDefault(); saveBtn.click(); }
+        if (ev.key === "Escape") { ev.preventDefault(); cancelBtn.click(); }
+      });
+      row.append(input, saveBtn, cancelBtn);
+      li.append(row);
+    } else {
+      li.append(element("div", "memory-item-text", entry.text));
+    }
+
+    const foot = element("div", "memory-item-foot");
+    const sourceTone = entry.source === "agent" ? "ok" : "neutral";
+    foot.append(element("span", `badge ${sourceTone}`, sourceLabels[entry.source] || entry.source));
+    if (entry.session_title) {
+      foot.append(element("span", "", `来自：${entry.session_title}`));
+    }
+    if (entry.updated_at) {
+      const parsed = new Date(entry.updated_at);
+      if (!Number.isNaN(parsed.getTime())) foot.append(element("span", "", dateFormat.format(parsed)));
+    }
+    if (q && typeof entry.score === "number") {
+      foot.append(element("span", "badge accent", `相关度 ${Math.round(entry.score * 100)}%`));
+    }
+
+    if (editingMemoryId !== entry.id) {
+      const actions = element("div", "memory-item-actions");
+      const editBtn = element("button", "button quiet sm", "编辑");
+      editBtn.type = "button";
+      editBtn.disabled = sendBtn.disabled;
+      editBtn.onclick = () => {
+        editingMemoryId = entry.id;
+        renderAgentMemoryEntries(entries, query, total);
+      };
+      const delBtn = element("button", "button quiet danger sm", "删除");
+      delBtn.type = "button";
+      delBtn.disabled = sendBtn.disabled;
+      delBtn.onclick = () => requestSession({ type: "delete_memory_entry", id: entry.id });
+      actions.append(editBtn, delBtn);
+      foot.append(actions);
+    }
+    li.append(foot);
+    memoryEntriesList.append(li);
+  }
+}
+
+byId("addMemoryForm").onsubmit = event => {
+  event.preventDefault();
+  const text = newMemoryInput.value.trim();
+  if (!text) return;
+  requestSession({ type: "add_memory_entry", text });
+};
+memorySearchInput.addEventListener("input", () => {
+  clearTimeout(memorySearchTimer);
+  memorySearchTimer = setTimeout(() => requestMemorySearch(memorySearchInput.value), 160);
+});
+memorySearchClear.onclick = () => {
+  memorySearchInput.value = "";
+  requestMemorySearch("");
+  memorySearchInput.focus();
+};
+for (const button of directoryButtons) {
+  button.onclick = () => {
+    const target = button.dataset.openSkillDirectory;
+    directoryStatusScope = target === "pool" ? skillPoolForm : target === "storage" ? byId("aboutPanel") : agentSettings;
+    setLocalStatus(directoryStatusScope, "");
+    requestSession({ type: "open_skill_directory", target });
+  };
+}
+skillPoolForm.onsubmit = event => {
+  event.preventDefault();
+  requestSession({ type: "install_pool_skill", source: byId("poolSkillFolder").value.trim() });
+};
+for (const button of document.querySelectorAll("[data-close-local]")) {
+  button.onclick = () => button.closest("dialog").close();
+}
+window.addEventListener("pywebviewready", () => {
+  for (const button of document.querySelectorAll("[data-choose-folder]")) {
+    button.hidden = false;
+    button.onclick = async () => {
+      const dialog = button.closest("dialog");
+      try {
+        const folder = await window.pywebview.api.choose_folder();
+        if (folder && dialog.open) {
+          const input = byId(button.dataset.chooseFolder);
+          input.value = folder;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      } catch {
+        const statusScope = dialog === settings ? skillPoolForm : dialog;
+        setLocalStatus(statusScope, "无法打开文件夹选择器，可以直接输入完整路径。");
+      }
+    };
+  }
+  const chooseUnityAssetBtn = byId("chooseUnityAssetBtn");
+  if (chooseUnityAssetBtn && typeof window.pywebview?.api?.choose_file === "function") {
+    chooseUnityAssetBtn.hidden = false;
+    chooseUnityAssetBtn.onclick = async () => {
+      if (!modelState?.workspace) return;
+      try {
+        const picked = await window.pywebview.api.choose_file(modelState.workspace + "\\Assets");
+        if (!picked) return;
+        const normRoot = modelState.workspace.replace(/\\/g, "/").replace(/\/+$/, "");
+        const normPicked = picked.replace(/\\/g, "/");
+        if (!normPicked.toLowerCase().startsWith((normRoot + "/assets/").toLowerCase())) {
+          setUnityPanelStatus("unityRefsSummary", "请选择当前 Unity 项目 Assets 目录内的资源文件。", true);
+          return;
+        }
+        const rel = normPicked.slice(normRoot.length + 1);
+        const input = byId("unityRefAssetInput");
+        input.value = rel;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        setUnityPanelStatus("unityRefsSummary", "", false);
+      } catch {
+        setUnityPanelStatus("unityRefsSummary", "无法打开文件选择器，可直接输入 Assets/... 路径。", true);
+      }
+    };
+  }
+});
+function selectSettingsTab(selected) {
+  for (const tab of selected.parentElement.querySelectorAll('[role="tab"]')) {
+    const active = tab === selected;
+    tab.setAttribute("aria-selected", String(active));
+    tab.tabIndex = active ? 0 : -1;
+    byId(tab.getAttribute("aria-controls")).hidden = !active;
+  }
+  if (selected.id === "permissionsTab" && running) setPermissionStatus("本轮结束后可应用权限。");
+  if (selected.id === "mcpTab") loadMcpPanel(false);
+  if (selected.id === "agentMcpTab") loadMcpPanel(true);
+}
+
+const mcpForm = byId("mcpForm");
+const mcpTransport = byId("mcpTransport");
+const agentMcpForm = byId("agentMcpForm");
+const mcpList = byId("mcpConnectionList");
+const deleteMcpDialog = byId("deleteMcpDialog");
+let editingMcpId = "";
+let unityMcpId = "";
+
+async function mcpRequest(payload) {
+  const response = await fetch("/api/mcp", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "无法处理 MCP 请求。");
+  const path = byId("mcpConfigPath");
+  path.hidden = !data.config_path;
+  path.textContent = data.config_path ? "配置文件 · " + data.config_path : "";
+  unityMcpId = data.unity_id;
+  byId("addUnityMcpBtn").hidden = !data.unity_available || data.connections.some(item => item.id === unityMcpId);
+  return data.connections;
+}
+
+function showMcpTransport() {
+  const stdio = mcpTransport.value === "stdio";
+  byId("mcpStdioFields").hidden = !stdio;
+  byId("mcpHttpFields").hidden = stdio;
+  byId("mcpCommand").disabled = !stdio;
+  byId("mcpUrl").disabled = stdio;
+  byId("mcpUrl").required = !stdio;
+}
+
+function showMcpConnection(config, focus = false) {
+  editingMcpId = config?.id ?? "";
+  mcpForm.hidden = false;
+  byId("mcpEditorTitle").textContent = config ? "编辑连接" : "新建连接";
+  byId("mcpName").value = config?.name ?? "";
+  mcpTransport.value = config?.transport ?? "stdio";
+  byId("mcpCommand").value = config?.command ?? "";
+  byId("mcpArgs").value = config?.args.length ? JSON.stringify(config.args) : "";
+  byId("mcpUrl").value = config?.url ?? "";
+  byId("mcpBearerEnv").value = config?.bearer_env ?? "";
+  byId("testMcpBtn").disabled = !config;
+  byId("mcpEditHint").hidden = !config;
+  showMcpTransport();
+  for (const button of mcpList.querySelectorAll("[data-edit-mcp]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.editMcp === editingMcpId));
+  }
+  if (focus) byId("mcpName").focus();
+  const container = byId("mcpDiscoveredTools");
+  container.replaceChildren();
+  if (!config) return;
+  if (!config.tools.length) {
+    container.append(element("p", "settings-hint", config.server_name ? "服务未提供工具。" : "测试连接后会显示可用工具。"));
+    return;
+  }
+  const tools = element("ul", "settings-skill-list");
+  for (const tool of config.tools) tools.append(skillRow(tool.name, tool.description));
+  container.append(element("h4", "", config.server_name || config.name), tools);
+}
+
+function closeMcpEditor() {
+  const previous = editingMcpId;
+  editingMcpId = "";
+  mcpForm.hidden = true;
+  byId("mcpDiscoveredTools").replaceChildren();
+  const buttons = [...mcpList.querySelectorAll("[data-edit-mcp]")];
+  for (const button of buttons) button.setAttribute("aria-pressed", "false");
+  return buttons.find(button => button.dataset.editMcp === previous) ?? byId("newMcpBtn");
+}
+
+function renderMcpList() {
+  byId("mcpEmpty").hidden = Boolean(mcpConnections.length);
+  mcpList.replaceChildren();
+  for (const config of mcpConnections) {
+    const row = element("li");
+    const copy = element("div", "skill-list-copy");
+    const unity = config.id === unityMcpId;
+    const transport = unity ? "按会话目录连接 Unity" : config.transport === "stdio" ? "STDIO" : "Streamable HTTP";
+    const status = config.server_name ? config.tools.length + " 个工具" : "待测试";
+    copy.append(element("span", "", config.name), element("p", "settings-hint", transport + " · " + status));
+    const actions = element("div", "skill-list-actions");
+    const edit = element("button", "button quiet", "编辑");
+    edit.type = "button";
+    edit.dataset.editMcp = config.id;
+    edit.setAttribute("aria-label", "编辑 " + config.name);
+    edit.setAttribute("aria-pressed", String(config.id === editingMcpId));
+    edit.onclick = () => {
+      setLocalStatus(byId("mcpPanel"), "");
+      showMcpConnection(config, true);
+    };
+    const remove = element("button", "button quiet skill-remove-button", "删除");
+    remove.type = "button";
+    remove.setAttribute("aria-label", "删除 " + config.name);
+    remove.setAttribute("aria-haspopup", "dialog");
+    remove.onclick = () => {
+      deleteMcpDialog.dataset.connection = config.id;
+      deleteMcpDialog.returnValue = "";
+      byId("deleteMcpHint").textContent = "删除「" + config.name + "」后，使用此连接的 Agent 在后续任务中将无法使用相应工具。";
+      deleteMcpDialog.showModal();
+    };
+    if (!unity) actions.append(edit);
+    actions.append(remove);
+    row.append(copy, actions);
+    mcpList.append(row);
+  }
+}
+
+function showMcpPanels() {
+  renderMcpList();
+  if (agentSettings.open && !byId("agentMcpPanel").hidden && modelState?.agent) {
+    renderAgentMcp(modelState.agent);
+  }
+}
+
+function setMcpBusy(busy) {
+  mcpBusy = busy;
+  byId("mcpFields").disabled = busy;
+  byId("mcpListFields").disabled = busy;
+  updateControls();
+}
+
+function renderAgentMcp(agent) {
+  const container = byId("agentMcpConnections");
+  container.replaceChildren();
+  if (!mcpConnections.length) container.append(element("p", "settings-hint", "请先在「设置 → MCP 连接」添加并测试连接。"));
+  for (const config of mcpConnections) {
+    const card = element("div", "mcp-group-card");
+    const head = element("div", "mcp-group-head");
+    const titleWrap = element("div", "mcp-group-title");
+    const countBadge = element("span", "mcp-group-count");
+    titleWrap.append(element("span", "", config.name), countBadge);
+
+    const actions = element("div", "mcp-group-actions");
+    const selectAllBtn = element("button", "button quiet sm", "全选");
+    selectAllBtn.type = "button";
+    const clearAllBtn = element("button", "button quiet sm", "清空");
+    clearAllBtn.type = "button";
+    const toggleBtn = element("button", "button quiet sm", "收起");
+    toggleBtn.type = "button";
+    toggleBtn.setAttribute("aria-expanded", "true");
+
+    const list = element("div", "mcp-tool-list");
+    const checkboxes = [];
+    const syncCounts = () => {
+      const total = checkboxes.length;
+      const checked = checkboxes.filter(cb => cb.checked).length;
+      countBadge.textContent = `${checked} / ${total}`;
+      countBadge.classList.toggle("all", total > 0 && checked === total);
+      selectAllBtn.disabled = total === 0 || checked === total;
+      clearAllBtn.disabled = checked === 0;
+    };
+
+    if (!config.tools.length) {
+      countBadge.textContent = "0";
+      list.append(element("p", "settings-hint", "此连接暂无可用工具。"));
+      selectAllBtn.hidden = true;
+      clearAllBtn.hidden = true;
+    } else {
+      for (const tool of config.tools) {
+        const label = element("label", "mcp-tool-item");
+        if (tool.description) label.title = tool.description;
+        const checkbox = element("input");
+        checkbox.type = "checkbox";
+        checkbox.dataset.connection = config.id;
+        checkbox.value = tool.name;
+        checkbox.checked = agent.mcp_tools?.[config.id]?.includes(tool.name) ?? false;
+        checkbox.addEventListener("change", syncCounts);
+        checkboxes.push(checkbox);
+
+        const copy = element("span", "mcp-tool-copy");
+        const top = element("span", "mcp-tool-top");
+        top.append(element("span", "mcp-tool-name", tool.name));
+        if (Object.hasOwn(TOOL_LABELS, tool.name)) {
+          top.append(element("span", "mcp-tool-label", TOOL_LABELS[tool.name]));
+        }
+        copy.append(top);
+        if (tool.description) copy.append(element("span", "mcp-tool-desc", tool.description));
+        label.append(checkbox, copy);
+        list.append(label);
+      }
+    }
+
+    selectAllBtn.onclick = () => {
+      for (const cb of checkboxes) cb.checked = true;
+      syncCounts();
+    };
+    clearAllBtn.onclick = () => {
+      for (const cb of checkboxes) cb.checked = false;
+      syncCounts();
+    };
+    toggleBtn.onclick = () => {
+      const collapsed = card.classList.toggle("is-collapsed");
+      list.hidden = collapsed;
+      toggleBtn.textContent = collapsed ? "展开" : "收起";
+      toggleBtn.setAttribute("aria-expanded", String(!collapsed));
+    };
+
+    syncCounts();
+    actions.append(selectAllBtn, clearAllBtn, toggleBtn);
+    head.append(titleWrap, actions);
+    card.append(head, list);
+    container.append(card);
+  }
+  agentMcpLoaded = true;
+  updateControls();
+}
+
+async function loadMcpPanel(forAgent) {
+  if (mcpBusy) return;
+  const panel = byId("mcpPanel");
+  if (forAgent) {
+    agentMcpLoaded = false;
+    byId("agentMcpConnections").replaceChildren();
+  }
+  setMcpBusy(true);
+  setLocalStatus(panel, "正在读取连接…", false);
+  if (forAgent) setLocalStatus(agentMcpForm, "正在读取连接…", false);
+  try {
+    mcpConnections = await mcpRequest({ action: "list" });
+    byId("newMcpBtn").disabled = false;
+    if (editingMcpId && !mcpConnections.some(item => item.id === editingMcpId)) closeMcpEditor();
+    showMcpPanels();
+    setLocalStatus(panel, "");
+    if (forAgent) setLocalStatus(agentMcpForm, "");
+  } catch (error) {
+    setLocalStatus(panel, error.message);
+    if (forAgent) setLocalStatus(agentMcpForm, error.message);
+  } finally {
+    setMcpBusy(false);
+  }
+}
+
+async function updateMcpConnections(action, id, connection) {
+  if (mcpBusy) return;
+  const panel = byId("mcpPanel");
+  const progress = {test: "正在连接并读取工具…", save: "正在保存…", delete: "正在删除…", add_unity: "正在添加…"};
+  setMcpBusy(true);
+  setLocalStatus(panel, progress[action], false);
+  try {
+    mcpConnections = await mcpRequest({ action, id: id || undefined, connection });
+    const selected = mcpConnections.find(item => connection ? item.name === connection.name.trim() : item.id === id);
+    if (action === "save" || action === "test") showMcpConnection(selected);
+    else if (id === editingMcpId) closeMcpEditor();
+    showMcpPanels();
+    const message = action === "test" ? "测试通过，发现 " + selected.tools.length + " 个工具。"
+      : action === "delete" ? "连接已删除。"
+      : action === "add_unity" ? "已添加 Unity MCP。请到 Agent 配置 → MCP 连接启用工具。" : "连接已保存。";
+    setLocalStatus(panel, message, false);
+  } catch (error) {
+    setLocalStatus(panel, error.message);
+  } finally {
+    setMcpBusy(false);
+    if (action === "delete" && settings.open && !panel.hidden) byId("newMcpBtn").focus();
+  }
+}
+
+byId("addUnityMcpBtn").onclick = () => updateMcpConnections("add_unity");
+byId("newMcpBtn").onclick = () => {
+  setLocalStatus(byId("mcpPanel"), "");
+  showMcpConnection(null, true);
+};
+byId("closeMcpEditor").onclick = () => closeMcpEditor().focus();
+mcpTransport.onchange = showMcpTransport;
+mcpForm.onsubmit = event => {
+  event.preventDefault();
+  const transport = mcpTransport.value;
+  try {
+    const args = transport === "stdio" ? JSON.parse(byId("mcpArgs").value.trim() || "[]") : [];
+    if (!Array.isArray(args) || args.some(arg => typeof arg !== "string")) throw new Error();
+    updateMcpConnections("save", editingMcpId, {
+      name: byId("mcpName").value, transport, args,
+      command: byId("mcpCommand").value,
+      url: byId("mcpUrl").value, bearer_env: byId("mcpBearerEnv").value,
+    });
+  } catch {
+    setLocalStatus(byId("mcpPanel"), "启动参数需要是 JSON 字符串数组，例如 [\"--mcp\"]。");
+  }
+};
+byId("testMcpBtn").onclick = () => updateMcpConnections("test", editingMcpId);
+deleteMcpDialog.addEventListener("close", () => {
+  if (deleteMcpDialog.returnValue === "delete") updateMcpConnections("delete", deleteMcpDialog.dataset.connection);
+});
+agentMcpForm.onsubmit = event => {
+  event.preventDefault();
+  const tools = {};
+  for (const checkbox of agentMcpForm.querySelectorAll("input[data-connection]:checked")) {
+    (tools[checkbox.dataset.connection] ??= []).push(checkbox.value);
+  }
+  requestSession({ type: "save_agent_mcp", mcp_tools: tools });
+};
+
+function openSettings(tab) {
+  if (running) setConfigStatus("本轮结束后可应用配置。");
+  selectSettingsTab(tab);
+  settings.showModal();
+  tab.focus();
+}
+
+function applyAppearance({ theme, font, font_size }) {
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  root.dataset.font = font;
+  root.style.fontSize = font_size + "px";
+  byId("fontSizeOutput").value = font_size + " px";
+  resizeComposer();
+  followLatest();
+}
+
+function readAppearanceForm() {
+  return {
+    theme: appearanceForm.elements.theme.value,
+    font: appearanceForm.elements.font.value,
+    font_size: appearanceForm.elements.font_size.valueAsNumber,
+  };
+}
+
+async function loadAppearance() {
+  try {
+    const response = await fetch("/api/appearance", { cache: "no-store" });
+    if (!response.ok) throw new Error();
+    const preferences = await response.json();
+    appearanceForm.elements.theme.value = preferences.theme;
+    appearanceForm.elements.font.value = preferences.font;
+    appearanceForm.elements.font_size.value = preferences.font_size;
+    applyAppearance(preferences);
+    appearanceStatus.textContent = "调整后即时预览，保存后下次打开继续使用。";
+  } catch {
+    appearanceStatus.textContent = "读取外观失败，当前使用默认设置。";
+    appearanceStatus.classList.add("error");
+  } finally {
+    appearanceFields.disabled = false;
+    saveAppearanceBtn.disabled = false;
+  }
+}
+
+appearanceForm.addEventListener("input", () => {
+  applyAppearance(readAppearanceForm());
+  appearanceStatus.textContent = "当前为预览，尚未保存。";
+  appearanceStatus.classList.remove("error");
+});
+appearanceForm.onsubmit = async event => {
+  event.preventDefault();
+  if (appearanceFields.disabled) return;
+  const preferences = readAppearanceForm();
+  appearanceFields.disabled = true;
+  saveAppearanceBtn.disabled = true;
+  appearanceStatus.textContent = "正在保存…";
+  appearanceStatus.classList.remove("error");
+  try {
+    const response = await fetch("/api/appearance", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(preferences),
+    });
+    if (!response.ok) throw new Error();
+    appearanceStatus.textContent = "已保存。";
+  } catch {
+    appearanceStatus.textContent = "保存失败，请重试。";
+    appearanceStatus.classList.add("error");
+  } finally {
+    appearanceFields.disabled = false;
+    saveAppearanceBtn.disabled = false;
+  }
+};
+
+for (const dialog of [settings, agentSettings]) {
+  const settingsNav = dialog.querySelector('[role="tablist"]');
+  const settingsTabs = [...settingsNav.querySelectorAll('[role="tab"]')];
+  const updateOrientation = () => settingsNav.setAttribute("aria-orientation", narrowSettings.matches ? "horizontal" : "vertical");
+  updateOrientation();
+  narrowSettings.addEventListener("change", updateOrientation);
+  for (const tab of settingsTabs) tab.onclick = () => selectSettingsTab(tab);
+  settingsNav.onkeydown = event => {
+    const current = settingsTabs.indexOf(event.target);
+    if (current < 0) return;
+    const previous = narrowSettings.matches ? "ArrowLeft" : "ArrowUp";
+    const next = narrowSettings.matches ? "ArrowRight" : "ArrowDown";
+    let index;
+    if (event.key === previous) index = (current - 1 + settingsTabs.length) % settingsTabs.length;
+    else if (event.key === next) index = (current + 1) % settingsTabs.length;
+    else if (event.key === "Home") index = 0;
+    else if (event.key === "End") index = settingsTabs.length - 1;
+    else return;
+    event.preventDefault();
+    selectSettingsTab(settingsTabs[index]);
+    settingsTabs[index].focus();
+  };
+}
+byId("settingsBtn").onclick = () => openSettings(byId("modelsTab"));
+function syncInspector(title = "") {
+  const anyOpen = !fileReviewPanel.hidden || !tracePanel.hidden || !chatDetails.hidden || !unityPanel.hidden;
+  inspector.hidden = !anyOpen;
+  workspaceBody.classList.toggle("inspector-open", anyOpen);
+  if (title) inspectorTitle.textContent = title;
+}
+
+function requestCacheReview() {
+  if (!ready || !sessionId) return;
+  const request_id = ++cacheRequestId;
+  send({ type: "cache_review", conversation_id: sessionId, request_id });
+}
+
+function refreshCacheReview() {
+  if (!chatDetails.hidden) requestCacheReview();
+}
+
+function setDetailsOpen(open) {
+  chatDetails.hidden = !open;
+  detailsBtn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    fileReviewPanel.hidden = true;
+    fileReviewBtn.setAttribute("aria-expanded", "false");
+    tracePanel.hidden = true;
+    traceBtn.setAttribute("aria-expanded", "false");
+    unityPanel.hidden = true;
+    unityPanelBtn.setAttribute("aria-expanded", "false");
+    renderChatDetails();
+    requestCacheReview();
+  }
+  syncInspector(open ? "对话详情" : "");
+}
+
+function setUnityPanelOpen(open) {
+  const shouldOpen = open && isCurrentUnityWorkspace();
+  unityPanel.hidden = !shouldOpen;
+  unityPanelBtn.setAttribute("aria-expanded", String(shouldOpen));
+  if (shouldOpen) {
+    chatDetails.hidden = true;
+    detailsBtn.setAttribute("aria-expanded", "false");
+    fileReviewPanel.hidden = true;
+    fileReviewBtn.setAttribute("aria-expanded", "false");
+    tracePanel.hidden = true;
+    traceBtn.setAttribute("aria-expanded", "false");
+    unityPanel.scrollTop = 0;
+    requestUnityStatus();
+    requestUnityWorklogPreview();
+  }
+  syncInspector(shouldOpen ? "Unity 工具" : "");
+}
+
+function requestFileReview(task = null, file = null) {
+  const request_id = ++reviewRequestId;
+  if (!send({type: "file_review", conversation_id: sessionId, request_id, task, file})) {
+    byId("reviewStatus").textContent = "连接已中断，请重新打开文件改动。";
+  }
+}
+
+function refreshFileReview() {
+  if (!fileReviewPanel.hidden) requestFileReview();
+}
+
+function setReviewOpen(open) {
+  fileReviewPanel.hidden = !open;
+  fileReviewBtn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    chatDetails.hidden = true;
+    detailsBtn.setAttribute("aria-expanded", "false");
+    tracePanel.hidden = true;
+    traceBtn.setAttribute("aria-expanded", "false");
+    unityPanel.hidden = true;
+    unityPanelBtn.setAttribute("aria-expanded", "false");
+    byId("reviewContent").hidden = true;
+    byId("reviewStatus").textContent = "正在读取文件改动…";
+    fileReviewPanel.scrollTop = 0;
+    requestFileReview();
+  }
+  syncInspector(open ? "文件改动" : "");
+}
+
+function formatLatency(ms) {
+  if (!ms || ms < 0) return "0 ms";
+  return ms >= 1000 ? `${(ms / 1000).toFixed(2)} s` : `${ms} ms`;
+}
+
+function requestTraceReview(run = null) {
+  const request_id = ++traceRequestId;
+  if (!send({type: "trace_review", conversation_id: sessionId, request_id, run})) {
+    byId("traceStatus").textContent = "连接已中断，请重新打开运行记录。";
+  }
+}
+
+function refreshTraceReview() {
+  if (!tracePanel.hidden) requestTraceReview();
+}
+
+function setTraceOpen(open) {
+  tracePanel.hidden = !open;
+  traceBtn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    chatDetails.hidden = true;
+    detailsBtn.setAttribute("aria-expanded", "false");
+    fileReviewPanel.hidden = true;
+    fileReviewBtn.setAttribute("aria-expanded", "false");
+    unityPanel.hidden = true;
+    unityPanelBtn.setAttribute("aria-expanded", "false");
+    byId("traceContent").hidden = true;
+    byId("traceStatus").textContent = "正在读取运行记录…";
+    tracePanel.scrollTop = 0;
+    requestTraceReview();
+  }
+  syncInspector(open ? "运行记录" : "");
+}
+
+function renderTraceReview(data) {
+  const status = byId("traceStatus");
+  const content = byId("traceContent");
+  const runs = data.runs || [];
+  content.hidden = !runs.length;
+  status.textContent = runs.length ? "" : "本会话暂无运行记录。";
+  if (!runs.length) return;
+
+  const statusLabels = {completed: "完成", error: "失败/暂停", running: "进行中"};
+  const approvalLabels = {auto: "自动放行", approved: "已允许", denied: "已拒绝", interrupted: "中断"};
+
+  traceRun.replaceChildren();
+  for (const item of runs) {
+    const label = `${item.title} · ${statusLabels[item.status] || item.status} · ${formatLatency(item.latency_ms)}`;
+    addOption(traceRun, item.id, label);
+  }
+  traceRun.value = data.run;
+
+  const detail = data.detail;
+  traceSummary.replaceChildren();
+  const statusTone = {completed: "ok", error: "err", running: "accent"}[detail.status] || "neutral";
+  const summaryItems = [
+    ["模型", detail.model || "—", null],
+    ["状态", statusLabels[detail.status] || detail.status, statusTone],
+    ["总耗时", formatLatency(detail.total_latency_ms), null],
+    ["Token", detail.total_tokens ? `${detail.total_tokens.toLocaleString()} (入 ${detail.input_tokens.toLocaleString()} / 出 ${detail.output_tokens.toLocaleString()})` : "—", null],
+  ];
+  for (const [k, v, tone] of summaryItems) {
+    const span = element("span");
+    span.append(element("strong", "", `${k}：`), tone ? element("span", `badge ${tone}`, v) : v);
+    traceSummary.append(span);
+  }
+
+  traceSkills.replaceChildren();
+  const skills = detail.skills || [];
+  traceSkills.hidden = !skills.length;
+  if (skills.length) {
+    traceSkills.append(element("span", "settings-hint", "加载技能："));
+    for (const name of skills) traceSkills.append(element("span", "trace-chip", name));
+  }
+
+  traceError.hidden = !detail.error;
+  traceError.textContent = detail.error ? `失败/暂停原因：${detail.error}` : "";
+
+  traceTimeline.replaceChildren();
+  if (!detail.turns?.length) {
+    traceTimeline.append(element("p", "settings-hint", "本次执行尚无模型轮次记录。"));
+    return;
+  }
+  for (const turn of detail.turns) {
+    const card = element("div", "trace-turn");
+    const head = element("div", "trace-turn-head");
+    const turnTitle = turn.turn === 0 ? "恢复待执行工具" : `第 ${turn.turn} 轮`;
+    const tokens = turn.usage?.total_tokens ? ` · ${turn.usage.total_tokens.toLocaleString()} tok` : "";
+    head.append(element("strong", "", turnTitle), element("span", "", `${formatLatency(turn.latency_ms)}${tokens}`));
+    card.append(head);
+
+    if (turn.tools?.length) {
+      const list = element("div", "trace-tools");
+      for (const tool of turn.tools) {
+        const row = element("div", "trace-tool");
+        const rowHead = element("div", "trace-tool-head");
+        rowHead.append(element("span", "trace-tool-name", tool.name || "unknown"));
+        if (tool.source) rowHead.append(element("span", "badge accent", tool.source));
+        if (tool.approval) {
+          const approvalTone = {auto: "ok", approved: "ok", denied: "err", interrupted: "warn"}[tool.approval] || "neutral";
+          rowHead.append(element("span", `badge ${approvalTone}`, approvalLabels[tool.approval] || tool.approval));
+        }
+        rowHead.append(element("span", `badge ${tool.is_error ? "err" : "ok"}`, tool.is_error ? "失败" : "成功"));
+        rowHead.append(element("span", "trace-tool-meta", formatLatency(tool.latency_ms)));
+        row.append(rowHead);
+        if (tool.output_preview) {
+          const preview = element("div", "trace-tool-preview", tool.output_preview);
+          preview.title = "点击展开或收起输出内容";
+          preview.onclick = () => preview.classList.toggle("expanded");
+          row.append(preview);
+        }
+        list.append(row);
+      }
+      card.append(list);
+    }
+    traceTimeline.append(card);
+  }
+}
+
+function renderFileReview(data) {
+  const status = byId("reviewStatus");
+  const content = byId("reviewContent");
+  content.hidden = !data.tasks.length;
+  status.textContent = data.tasks.length ? "" : "本会话暂无内置文件工具记录的改动。";
+  if (!data.tasks.length) return;
+  const filesFocused = reviewFiles.contains(document.activeElement);
+  reviewTask.replaceChildren();
+  for (const task of data.tasks) addOption(reviewTask, task.id, task.title + " · " + task.count + " 个文件");
+  reviewTask.value = data.task;
+  reviewFiles.replaceChildren();
+  for (const [index, file] of data.files.entries()) {
+    const button = element("button", "button quiet review-file");
+    button.type = "button";
+    button.setAttribute("aria-pressed", String(index === data.file));
+    button.append(element("span", "", file.path), element("span", file.creating ? "badge ok" : "badge accent", file.creating ? "新建" : "修改"));
+    button.onclick = () => requestFileReview(Number(reviewTask.value), index);
+    reviewFiles.append(button);
+  }
+  if (filesFocused) reviewFiles.children[data.file]?.focus({preventScroll: true});
+  reviewDiff.replaceChildren();
+  if (data.segments.length > 1) {
+    reviewDiff.append(element("p", "operation-note", "写入间隔中检测到文件版本变化，以下按写入顺序分段显示。"));
+  }
+  for (const segment of data.segments) {
+    if (segment.lines?.length) reviewDiff.append(diffBlock(segment.lines));
+    if (segment.note) reviewDiff.append(element("p", "operation-note", segment.note));
+    if (segment.truncated) reviewDiff.append(element("p", "operation-note", "差异预览已截断。"));
+  }
+}
+
+reviewTask.onchange = () => requestFileReview(Number(reviewTask.value));
+fileReviewBtn.onclick = () => setReviewOpen(fileReviewPanel.hidden);
+traceRun.onchange = () => requestTraceReview(Number(traceRun.value));
+traceBtn.onclick = () => setTraceOpen(tracePanel.hidden);
+detailsBtn.onclick = () => setDetailsOpen(chatDetails.hidden);
+unityPanelBtn.onclick = () => setUnityPanelOpen(unityPanel.hidden);
+closeInspectorBtn.onclick = () => {
+  setDetailsOpen(false);
+  setReviewOpen(false);
+  setTraceOpen(false);
+  setUnityPanelOpen(false);
+};
+const chatPanels = [
+  [detailsBtn, chatDetails, setDetailsOpen],
+  [fileReviewBtn, fileReviewPanel, setReviewOpen],
+  [traceBtn, tracePanel, setTraceOpen],
+  [unityPanelBtn, unityPanel, setUnityPanelOpen],
+];
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || event.defaultPrevented) return;
+  for (const [button, panel, setOpen] of chatPanels) {
+    if (panel.hidden) continue;
+    if (panel.contains(document.activeElement)) button.focus();
+    setOpen(false);
+  }
+});
+byId("closeSettings").onclick = () => settings.close();
+settings.addEventListener("close", () => {
+  apiKeyInput.value = "";
+  visionProofs.clear();
+  resetModelLookup();
+  resetModelCheck();
+});
+fetchModelsBtn.onclick = lookupModels;
+checkConnectivityBtn.onclick = () => runModelCheck("connectivity");
+checkVisionBtn.onclick = () => runModelCheck("vision");
+for (const field of [providerSelect, baseUrlInput, apiKeyInput, keyEnvInput, clearKeyCheck]) {
+  field.addEventListener("input", resetModelLookup);
+  field.addEventListener("input", resetModelCheck);
+  field.addEventListener("input", () => visionProofs.clear());
+}
+modelInput.addEventListener("input", updateControls);
+addModelBtn.onclick = () => {
+  const model = modelInput.value.trim();
+  if (!model) return;
+  modelInput.value = "";
+  addModels([model]);
+  modelInput.focus();
+};
+modelInput.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.isComposing) return;
+  event.preventDefault();
+  addModelBtn.click();
+});
+modelResults.onchange = updateControls;
+addCatalogModels.onclick = () => {
+  addModels(Array.from(modelResults.querySelectorAll("input:checked"), input => input.value));
+  profileModels.focus();
+};
+profileModels.onchange = () => {
+  refreshReasoningEffort();
+  refreshContextBudget();
+  resetModelCheck();
+};
+removeModelBtn.onclick = () => {
+  const index = profileModels.selectedIndex;
+  reasoningByModel.delete(profileModels.value);
+  contextBudgetByModel.delete(profileModels.value);
+  profileModels.remove(index);
+  profileModels.selectedIndex = Math.min(index, profileModels.length - 1);
+  refreshReasoningEffort();
+  refreshContextBudget();
+  syncCatalogModels();
+  resetModelCheck();
+  (profileModels.value ? profileModels : modelInput).focus();
+};
+function positionModelMenu() {
+  const { top, bottom, left } = currentModel.getBoundingClientRect();
+  const gap = 8;
+  const above = top - 2 * gap;
+  const below = window.innerHeight - bottom - 2 * gap;
+  const openAbove = above >= Math.min(320, below);
+  const menuWidth = Math.min(window.innerWidth - 2 * gap, 410);
+  modelMenu.style.width = menuWidth + "px";
+  modelMenu.style.maxHeight = Math.min(360, Math.max(0, openAbove ? above : below)) + "px";
+  modelMenu.style.left = Math.max(gap, Math.min(left, window.innerWidth - menuWidth - gap)) + "px";
+  modelMenu.style.top = openAbove ? "auto" : (bottom + gap) + "px";
+  modelMenu.style.bottom = openAbove ? (window.innerHeight - top + gap) + "px" : "auto";
+  modelMenu.dataset.side = openAbove ? "above" : "below";
+}
+modelMenu.addEventListener("beforetoggle", event => {
+  const open = event.newState === "open";
+  currentModel.setAttribute("aria-expanded", String(open));
+  if (open) {
+    closeChannelModels();
+    positionModelMenu();
+  }
+});
+window.addEventListener("resize", () => {
+  if (modelMenu.matches(":popover-open")) positionModelMenu();
+  if (chatSkillMenu.matches(":popover-open")) positionSkillMenu();
+});
+chat.addEventListener("scroll", () => {
+  if (modelMenu.matches(":popover-open")) positionModelMenu();
+  if (chatSkillMenu.matches(":popover-open")) positionSkillMenu();
+});
+modelMenu.addEventListener("keydown", event => {
+  const channelFocused = modelChannels.contains(event.target);
+  if (event.key === "ArrowRight" && channelFocused) {
+    event.preventDefault();
+    event.target.click();
+    return;
+  }
+  if (event.key === "ArrowLeft" && !channelFocused && activeModelChannel) {
+    event.preventDefault();
+    activeModelChannel.focus();
+    closeChannelModels();
+    return;
+  }
+  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const pane = channelFocused ? modelChannels : channelModels;
+  const buttons = Array.from(pane.children);
+  const index = buttons.indexOf(document.activeElement);
+  let next = event.key === "ArrowDown" ? index + 1 : index - 1;
+  if (event.key === "Home") next = 0;
+  if (event.key === "End") next = buttons.length - 1;
+  event.preventDefault();
+  buttons[(next + buttons.length) % buttons.length].focus();
+});
+profileSelect.onchange = () => showProfileEditor(profileSelect.value);
+deleteProfileBtn.onclick = () => {
+  const profile = modelState?.profiles?.find(item => item.id === profileSelect.value);
+  if (!profile) return;
+  deleteProfileForm.dataset.profileId = profile.id;
+  byId("deleteProfileHint").textContent = `确定删除模型配置「${profile.name}」吗？已有会话的历史快照不受影响。`;
+  deleteProfileDialog.showModal();
+};
+deleteProfileForm.onsubmit = event => {
+  event.preventDefault();
+  const profile_id = deleteProfileForm.dataset.profileId;
+  deleteProfileDialog.close();
+  if (!profile_id) return;
+  requestSession({ type: "delete_profile", profile_id });
+};
+byId("settingsForm").onsubmit = event => {
+  event.preventDefault();
+  if (!profileName.value.trim()) {
+    setConfigStatus("请输入配置名称。", true);
+    profileName.focus();
+    return;
+  }
+  if (!profileModels.value) {
+    setConfigStatus("请先添加至少一个模型。", true);
+    modelInput.focus();
+    return;
+  }
+  const rawBudget = contextBudgetInput.value.trim();
+  if (rawBudget && (!/^\d+$/.test(rawBudget) || Number(rawBudget) < 4096 || Number(rawBudget) > 2000000)) {
+    setConfigStatus("上下文预算需为 4,096 ～ 2,000,000 之间的整数。", true);
+    contextBudgetInput.focus();
+    return;
+  }
+  requestSession({
+    type: "save_profile", ...connectionFields(),
+    name: profileName.value.trim(),
+    models: Array.from(profileModels.options, option => option.value),
+    vision_proofs: Object.fromEntries(visionProofs),
+    model_reasoning: reasoningEffort.disabled ? {} : Object.fromEntries(reasoningByModel),
+    model_context_budgets: Object.fromEntries(contextBudgetByModel),
+    model: profileModels.value,
+    make_default: defaultProfileCheck.checked,
+  });
+};
+byId("settingsForm").addEventListener("input", () => {
+  setConfigStatus(running ? "本轮结束后可应用配置。" : "");
+});
+byId("permissionsForm").onsubmit = event => {
+  event.preventDefault();
+  requestSession({ type: "update_permissions", auto_approve: autoApproveCheck.checked });
+};
+autoApproveCheck.onchange = () => setPermissionStatus("");
+function renderAboutInfo(info) {
+  const copyBtn = byId("copyAboutInfoBtn");
+  if (!info) {
+    copyBtn.disabled = true;
+    return;
+  }
+  byId("aboutVersion").textContent = "v" + (info.version || "0.1.0");
+  byId("aboutRuntime").textContent = info.runtime || "—";
+  byId("aboutPlatform").textContent = info.platform || "—";
+  byId("aboutPython").textContent = info.python || "—";
+  byId("aboutUnityTools").textContent = info.unity_tool_count ? `${info.unity_tool_count} 个内置工具` : "—";
+  byId("aboutStorageRoot").textContent = info.storage_root || "—";
+  const logRow = byId("aboutLogRow");
+  if (info.log_file) {
+    byId("aboutLogFile").textContent = info.log_file;
+    logRow.hidden = false;
+  } else {
+    logRow.hidden = true;
+  }
+  copyBtn.disabled = false;
+}
+
+byId("compactContextBtn").onclick = () => {
+  if (!ready || running || pending) return;
+  setCompactStatus("正在调用当前模型生成摘要…", false);
+  requestSession({ type: "compact_conversation" });
+};
+byId("copyPathBtn").onclick = event => copyText(dataPath.textContent, event.currentTarget);
+byId("copyAboutInfoBtn").onclick = event => {
+  const info = modelState?.app_info;
+  if (!info) return;
+  const lines = [
+    `${info.name || "HarnessWK"} v${info.version || "0.1.0"}`,
+    `运行方式: ${info.runtime || "—"}`,
+    `操作系统: ${info.platform || "—"}`,
+    `Python: ${info.python || "—"}`,
+    `当前模型: ${modelState?.provider || "—"} / ${modelState?.model || "—"}`,
+    `Unity MCP: ${info.unity_tool_count ?? 0} 个内置工具`,
+    `数据目录: ${info.storage_root || "—"}`,
+  ];
+  if (info.log_file) lines.push(`运行日志: ${info.log_file}`);
+  copyText(lines.join("\n"), event.currentTarget);
+};
+for (const button of document.querySelectorAll("[data-prompt]")) {
+  button.onclick = () => {
+    promptInput.value = button.dataset.prompt;
+    resizeComposer();
+    promptInput.focus();
+  };
+}
+
+function enhanceSelect(select) {
+  if (!select || select.dataset.enhanced === "true") return;
+  select.dataset.enhanced = "true";
+  const wrap = element("span", "custom-select");
+  const trigger = element("button", "button custom-select-btn");
+  trigger.type = "button";
+  const triggerId = (select.id || "select-" + Math.random().toString(36).slice(2, 8)) + "__trigger";
+  const menuId = triggerId + "__menu";
+  trigger.id = triggerId;
+  trigger.setAttribute("popovertarget", menuId);
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-expanded", "false");
+  const describedBy = select.getAttribute("aria-describedby");
+  if (describedBy) trigger.setAttribute("aria-describedby", describedBy);
+
+  const labelSpan = element("span", "custom-select-label");
+  const chevron = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  chevron.setAttribute("class", "agent-chevron");
+  chevron.setAttribute("width", "12");
+  chevron.setAttribute("height", "12");
+  chevron.setAttribute("viewBox", "0 0 24 24");
+  chevron.setAttribute("fill", "none");
+  chevron.setAttribute("stroke", "currentColor");
+  chevron.setAttribute("stroke-width", "2");
+  chevron.setAttribute("stroke-linecap", "round");
+  chevron.setAttribute("stroke-linejoin", "round");
+  chevron.setAttribute("aria-hidden", "true");
+  const chevronPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  chevronPath.setAttribute("d", "m6 9 6 6 6-6");
+  chevron.append(chevronPath);
+  trigger.append(labelSpan, chevron);
+
+  const menu = element("div", "custom-select-menu");
+  menu.id = menuId;
+  menu.setAttribute("popover", "auto");
+  menu.setAttribute("role", "listbox");
+
+  select.parentNode.insertBefore(wrap, select);
+  wrap.append(trigger, select);
+  select.classList.add("native-select-hidden");
+  select.tabIndex = -1;
+  select.setAttribute("aria-hidden", "true");
+
+  if (select.id) {
+    const explicitLabel = document.querySelector(`label[for="${CSS.escape(select.id)}"]`);
+    if (explicitLabel) explicitLabel.htmlFor = triggerId;
+  }
+
+  const hostDialog = select.closest("dialog");
+  (hostDialog || document.body).append(menu);
+  if (hostDialog) {
+    hostDialog.addEventListener("close", () => {
+      if (menu.matches(":popover-open")) menu.hidePopover();
+    });
+  }
+
+  const valueDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+  const indexDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "selectedIndex");
+  const disabledDesc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "disabled");
+
+  function isSelectDisabled() {
+    return Boolean(disabledDesc.get.call(select)) || Boolean(select.closest("fieldset:disabled"));
+  }
+
+  function sync() {
+    const options = select.options;
+    const selected = options[indexDesc.get.call(select)] || options[0] || null;
+    const empty = options.length === 0;
+    const text = selected ? selected.textContent : "暂无可选项";
+    labelSpan.textContent = text;
+    trigger.title = empty ? "" : text;
+    trigger.classList.toggle("is-empty", empty);
+    trigger.disabled = empty || isSelectDisabled();
+    if (trigger.disabled && menu.matches(":popover-open")) menu.hidePopover();
+  }
+
+  function positionMenu() {
+    const rect = trigger.getBoundingClientRect();
+    const gap = 6;
+    const above = rect.top - 2 * gap;
+    const below = window.innerHeight - rect.bottom - 2 * gap;
+    const openAbove = below < 180 && above > below;
+    const maxWidth = Math.min(window.innerWidth - 2 * gap, 420);
+    const width = Math.min(Math.max(rect.width, 160), maxWidth);
+    menu.style.width = width + "px";
+    menu.style.maxHeight = Math.min(280, Math.max(110, openAbove ? above : below)) + "px";
+    menu.style.left = Math.max(gap, Math.min(rect.left, window.innerWidth - width - gap)) + "px";
+    menu.style.top = openAbove ? "auto" : (rect.bottom + gap) + "px";
+    menu.style.bottom = openAbove ? (window.innerHeight - rect.top + gap) + "px" : "auto";
+  }
+
+  function renderOptions() {
+    menu.replaceChildren();
+    const currentValue = valueDesc.get.call(select);
+    const currentIndex = indexDesc.get.call(select);
+    Array.from(select.options).forEach((opt, idx) => {
+      const btn = element("button", "button custom-select-option");
+      btn.type = "button";
+      btn.setAttribute("role", "option");
+      const active = idx === currentIndex && opt.value === currentValue;
+      btn.setAttribute("aria-pressed", String(active));
+      btn.setAttribute("aria-selected", String(active));
+      btn.disabled = opt.disabled;
+      const textEl = element("span", "custom-select-option-label", opt.textContent);
+      const checkEl = element("span", "custom-select-check", active ? "✓" : "");
+      checkEl.setAttribute("aria-hidden", "true");
+      btn.append(textEl, checkEl);
+      btn.onclick = () => {
+        const changed = valueDesc.get.call(select) !== opt.value || indexDesc.get.call(select) !== idx;
+        indexDesc.set.call(select, idx);
+        sync();
+        menu.hidePopover();
+        if (changed) {
+          select.dispatchEvent(new Event("input", { bubbles: true }));
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        trigger.focus({ preventScroll: true });
+      };
+      menu.append(btn);
+    });
+  }
+
+  menu.addEventListener("beforetoggle", event => {
+    const open = event.newState === "open";
+    trigger.setAttribute("aria-expanded", String(open));
+    if (open) {
+      if (trigger.disabled) {
+        event.preventDefault();
+        return;
+      }
+      renderOptions();
+      positionMenu();
+      queueMicrotask(() => {
+        const current = menu.querySelector('[aria-pressed="true"]') || menu.firstElementChild;
+        current?.scrollIntoView({ block: "nearest" });
+      });
+    }
+  });
+
+  menu.addEventListener("keydown", event => {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const buttons = Array.from(menu.querySelectorAll("button:not(:disabled)"));
+    if (!buttons.length) return;
+    event.preventDefault();
+    const index = buttons.indexOf(document.activeElement);
+    let next = event.key === "ArrowDown" ? index + 1 : index - 1;
+    if (event.key === "Home") next = 0;
+    if (event.key === "End") next = buttons.length - 1;
+    buttons[(next + buttons.length) % buttons.length].focus();
+  });
+
+  trigger.addEventListener("keydown", event => {
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !trigger.disabled && !menu.matches(":popover-open")) {
+      event.preventDefault();
+      menu.showPopover();
+      const target = menu.querySelector('[aria-pressed="true"]') || menu.firstElementChild;
+      target?.focus();
+    }
+  });
+
+  const scrollHost = select.closest(".settings-panel, .chat-panel");
+  if (scrollHost) {
+    scrollHost.addEventListener("scroll", () => {
+      if (menu.matches(":popover-open")) menu.hidePopover();
+    }, { passive: true });
+  }
+  window.addEventListener("resize", () => {
+    if (menu.matches(":popover-open")) positionMenu();
+  });
+
+  Object.defineProperty(select, "value", {
+    configurable: true,
+    get() { return valueDesc.get.call(this); },
+    set(next) { valueDesc.set.call(this, next); sync(); },
+  });
+  Object.defineProperty(select, "selectedIndex", {
+    configurable: true,
+    get() { return indexDesc.get.call(this); },
+    set(next) { indexDesc.set.call(this, next); sync(); },
+  });
+  Object.defineProperty(select, "disabled", {
+    configurable: true,
+    get() { return disabledDesc.get.call(this); },
+    set(next) { disabledDesc.set.call(this, next); sync(); },
+  });
+  select.focus = opts => trigger.focus(opts);
+  select.addEventListener("change", sync);
+
+  const observer = new MutationObserver(sync);
+  observer.observe(select, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["disabled"] });
+  let fieldset = select.closest("fieldset");
+  while (fieldset) {
+    observer.observe(fieldset, { attributes: true, attributeFilter: ["disabled"] });
+    fieldset = fieldset.parentElement?.closest("fieldset") || null;
+  }
+  sync();
+}
+
+function enhanceAllSelects() {
+  for (const select of document.querySelectorAll("select")) enhanceSelect(select);
+}
+
+enhanceAllSelects();
+setEmptyState(true);
+updateControls();
+loadAppearance();
+connect();
