@@ -16,7 +16,14 @@ description: Unity 项目开发与编辑器操作。用于修改 C# 脚本、定
 - `unity_console` 提供编译状态、错误位置和最近日志。改 C# 前记录 `latest_cursor`，改完后可调用 `unity_refresh` 主动触发 `AssetDatabase.Refresh()`，再轮询 `unity_console` 直到编译和导入结束并读取新日志。`last_compilation=unknown` 表示插件还未观察到本次编辑器会话中的编译结果。
 - `unity_hierarchy` 用 `scope=scene` 和空 `path` 列出已加载的已保存场景。指定场景路径或 `scope=prefab_asset` 与 `Assets/...prefab` 路径时，默认只返回根级对象（`direct_children=true`）并附带 `child_count`；展开某个父对象传 `parent_id`，按名称或路径关键词全树查找传 `name_contains`。避免在大型场景中盲目用 `offset` 逐页扫描。将返回的对象 ID 传给 `unity_inspector` 读取组件、完整局部/世界 Transform（位置/旋转/缩放）、激活状态和渲染包围盒（`bounds_center`/`bounds_size`），再按返回的组件索引读取可见字段。用 `next_offset` 翻页。
 - **体检与依赖反查**：排查场景或 Prefab 的丢失脚本与断链引用时调用只读工具 `unity_audit_missing`（`scope` 可选 `scene` / `prefabs` / `all`）；修改或删除脚本、Prefab、材质等资产前先调用 `unity_find_references(asset_path=...)` 核对项目内引用范围。
-- **画面验证与运行检查**：需要确认物体位置、朝向、遮挡或 UI 排版时，调用 `unity_capture_view(view="scene"|"game")` 截取视口画面并结合 Transform/Bounds 数值核对；需要验证运行时行为或抓取 `NullReferenceException` 等运行报错时，调用 `unity_playmode(action="enter")`（需用户审批），稍后用 `unity_console(offset=cursor_before)` 读取新增日志，验证结束后调用 `unity_playmode(action="exit")` 退回 Edit Mode。
+- **画面验证与运行检查**：需要确认物体位置、朝向、遮挡、UI 排版或编辑器面板状态时，调用 `unity_capture_view`：
+  - `view="scene"`：截取 Scene View（含 Gizmos、线框、选框）；
+  - `view="game"`：截取 Game View（含 Screen Space - Overlay Canvas UI 叠加层）；
+  - `view="editor"`：截取整个 Unity 编辑器主窗口（同时看到 Hierarchy、Scene/Game、Inspector、Project、Console）；
+  - `view="window", window="Inspector"|"Hierarchy"|"Console"|"Project"|"Animator"|...`：截取任意已打开的 Unity 面板（`window` 传空或 `"list"` 可列出所有已打开窗口）；
+  - `view="camera"`：强制离屏 3D 相机渲染（Unity 窗口最小化时也可用）。
+  - 截图会自动展示在用户对话流中（开启识图时也会自动附带给模型核对）；若需给用户看项目里的其他贴图/图片文件，可调用 `show_image(path=..., caption=...)`。
+  - 需要验证运行时行为或抓取 `NullReferenceException` 等运行报错时，调用 `unity_playmode(action="enter")`（需用户审批），稍后用 `unity_console(offset=cursor_before)` 读取新增日志，验证结束后调用 `unity_playmode(action="exit")` 退回 Edit Mode。
 
 ## 执行改动
 

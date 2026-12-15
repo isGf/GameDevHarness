@@ -97,15 +97,18 @@ TOOLS = {
         ),
     ),
     "unity_capture_view": (
-        "截取当前 Unity Scene View 或 Game View 画面（JPEG，保存到项目 Temp/HarnessWK_Captures/）。"
-        "若当前模型已启用识图，截图会自动附加到下一轮对话供直接查看画面，同时返回相机位姿供配合 Transform/Bounds 核对。",
+        "截取 Unity 编辑器画面（JPEG，保存到项目 Temp/HarnessWK_Captures/ 并自动在对话流里展示给用户）。"
+        "view 可选：scene（Scene View 含 Gizmos）、game（Game View 含 Screen Space Overlay UI 叠加层）、"
+        "editor（整个 Unity 编辑器主窗口）、window（按 window 参数截取指定已打开窗口，如 Inspector / Hierarchy / Console / Project / Animator，传空或 list 返回所有已打开窗口名）、"
+        "camera（强制离屏 3D 相机渲染，窗口最小化时也可用）。若当前模型已启用识图，截图还会自动附带到下一轮对话供模型直接核对画面。",
         object_schema(
             {
-                "view": {"type": "string", "enum": ["scene", "game"]},
-                "width": {"type": "integer", "minimum": 320, "maximum": 1280},
-                "height": {"type": "integer", "minimum": 240, "maximum": 720},
+                "view": {"type": "string", "enum": ["scene", "game", "editor", "window", "camera"]},
+                "window": {"type": "string", "minLength": 1},
+                "width": {"type": "integer", "minimum": 320, "maximum": 1920},
+                "height": {"type": "integer", "minimum": 240, "maximum": 1200},
             },
-            optional=("view", "width", "height"),
+            optional=("view", "window", "width", "height"),
         ),
     ),
     "unity_playmode": (

@@ -55,7 +55,7 @@
 - **0 Token 本地体检**：一键扫描当前场景或 Prefab 中的 Missing Script 与断链引用；按 `.meta` GUID 反查任意资产在项目里的引用位置。
 - **开发日志**：代码和场景改动后自动摘要写入项目根目录 `HarnessWK_WorkLog.md`，面板内可预览和一键「定位文件」。
 - **编辑器操作与审批**：可读取 Console、场景/Prefab 层级、Inspector 组件字段、Transform 与包围盒；写入类操作（挂脚本、改字段、调 Transform、创建/删除物体、实例化 Prefab、切换显隐与父级、进出 Play Mode）均先预览再审批，成功后支持 Unity `Ctrl+Z` 一步撤销。场景需手动保存，Prefab 遵循 Auto Save。
-- **视口截图**：`unity_capture_view` 可截取 Scene / Game 视口画面；当前模型通过「测试识图」时会自动把截图传给模型直接查看效果。
+- **编辑器画面截图与内联发图**：`unity_capture_view` 支持截取 Scene View（含 Gizmos）、Game View（含 Overlay UI）、整个 Unity 编辑器主窗口、任意已打开子窗口（Inspector / Hierarchy / Console / Project / Animator 等）以及离屏 3D 相机渲染；截图会自动显示在对话流中（点击可放大查看原图），模型通过「测试识图」时也会自动附带给模型核对。此外模型可通过内置 `show_image` 工具把当前工作区里的图片文件直接发到对话流里展示给用户。
 - **团队项目建议**：在 `.gitignore` 中忽略 `Assets/HarnessWK/`、`Assets/HarnessWK.meta` 和 `HarnessWK_WorkLog.md`。
 
 ## 技能池与长期记忆

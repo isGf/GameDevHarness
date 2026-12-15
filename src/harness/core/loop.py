@@ -200,12 +200,15 @@ class AgentLoop:
                     )
 
                 task = asyncio.create_task(call_model())
+                first_token_at: float | None = None
                 try:
                     while True:
                         item = await queue.get()
                         if item is None:
                             break
                         kind, chunk = item
+                        if first_token_at is None and chunk:
+                            first_token_at = time.perf_counter()
                         if kind == "thinking":
                             yield ThinkingDeltaEvent(text=chunk)
                         else:
@@ -234,7 +237,17 @@ class AgentLoop:
                     with suppress(asyncio.CancelledError, Exception):
                         await task
 
-                latency_ms = int((time.perf_counter() - t0) * 1000)
+                t_end = time.perf_counter()
+                latency_ms = int((t_end - t0) * 1000)
+                ttft_ms = int((first_token_at - t0) * 1000) if first_token_at is not None else None
+                decode_ms = int((t_end - first_token_at) * 1000) if first_token_at is not None else None
+                out_toks = int(candidate.usage.output_tokens or 0)
+                output_tps: float | None = None
+                if out_toks > 0:
+                    if decode_ms is not None and decode_ms >= 50:
+                        output_tps = round(out_toks / (decode_ms / 1000.0), 1)
+                    elif latency_ms >= 50:
+                        output_tps = round(out_toks / (latency_ms / 1000.0), 1)
 
                 if not candidate.tool_calls and not candidate.content.strip():
                     if not candidate.stop_reason and candidate.usage.total_tokens == 0 and attempt < max_attempts:
@@ -277,6 +290,9 @@ class AgentLoop:
                     "llm_response",
                     turn=turn,
                     latency_ms=latency_ms,
+                    ttft_ms=ttft_ms,
+                    decode_ms=decode_ms,
+                    output_tps=output_tps,
                     usage=response.usage.model_dump(),
                     stop_reason=response.stop_reason,
                     tool_calls=[tc.model_dump() for tc in response.tool_calls],
@@ -290,7 +306,14 @@ class AgentLoop:
                     + (response.usage.output_tokens or estimate_tokens(self.context.messages[-1].model_dump_json()))
                 )
                 spent_task_tokens += task_tokens
-            yield TurnCompleteEvent(turn=turn, usage=response.usage, task_tokens=task_tokens)
+            yield TurnCompleteEvent(
+                turn=turn,
+                usage=response.usage,
+                task_tokens=task_tokens,
+                latency_ms=latency_ms,
+                ttft_ms=ttft_ms,
+                output_tps=output_tps,
+            )
 
             if not response.tool_calls:
                 if self.trace:

@@ -212,6 +212,7 @@ namespace HarnessWK.UnityEditor
             public string folder = null;
             public int max_results = 0;
             public string view = null;
+            public string window = null;
             public int width = 0;
             public int height = 0;
             public string action = null;

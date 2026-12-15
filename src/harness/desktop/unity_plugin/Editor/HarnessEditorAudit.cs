@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -160,50 +162,166 @@ namespace HarnessWK.UnityEditor
 
         internal static string CaptureView(string projectRoot, Request request)
         {
-            var view = string.IsNullOrEmpty(request.view) ? "scene" : request.view;
-            if (view != "scene" && view != "game")
-                throw new ArgumentException("view must be scene or game.");
+            var view = string.IsNullOrEmpty(request.view) ? "scene" : request.view.Trim().ToLowerInvariant();
+            if (view != "scene" && view != "game" && view != "editor" && view != "window" && view != "camera")
+                throw new ArgumentException("view must be scene, game, editor, window, or camera.");
 
-            var width = request.width > 0 ? Mathf.Clamp(request.width, 320, 1280) : 960;
-            var height = request.height > 0 ? Mathf.Clamp(request.height, 240, 720) : 540;
-
-            Camera camera = null;
-            if (view == "scene")
+            var openWindowNames = ListOpenWindowNames();
+            if (view == "window" && (string.IsNullOrWhiteSpace(request.window) ||
+                string.Equals(request.window.Trim(), "list", StringComparison.OrdinalIgnoreCase)))
             {
-                var sceneView = SceneView.lastActiveSceneView;
-                if (sceneView == null && SceneView.sceneViews.Count > 0)
-                    sceneView = SceneView.sceneViews[0] as SceneView;
-                if (sceneView == null || sceneView.camera == null)
-                    throw new InvalidOperationException("No open Scene View camera is available in Unity.");
-                camera = sceneView.camera;
-            }
-            else
-            {
-                camera = Camera.main;
-                if (camera == null)
+                return JsonUtility.ToJson(new CaptureResult
                 {
-                    foreach (var candidate in Camera.allCameras)
-                    {
-                        if (candidate != null && candidate.enabled && candidate.cameraType == CameraType.Game)
-                        {
-                            camera = candidate;
-                            break;
-                        }
-                    }
-                }
-                if (camera == null)
-                    throw new InvalidOperationException("No active Game Camera found in the loaded scenes.");
+                    view = "window",
+                    capture_mode = "list",
+                    playing = EditorApplication.isPlaying,
+                    open_windows = openWindowNames,
+                    note = "Specify the window parameter using one of open_windows (e.g. Inspector, Hierarchy, Console, Project, Game, Scene).",
+                });
             }
+
+            var isUiHeavy = view == "editor" || view == "window";
+            var maxWidth = request.width > 0 ? Mathf.Clamp(request.width, 320, 1920) : (isUiHeavy ? 1440 : 1280);
+            var maxHeight = request.height > 0 ? Mathf.Clamp(request.height, 240, 1200) : (isUiHeavy ? 960 : 720);
 
             var capturesDir = Path.Combine(projectRoot, "Temp", "HarnessWK_Captures");
             Directory.CreateDirectory(capturesDir);
             PruneOldCaptures(capturesDir);
 
-            var fileName = view + "_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + "_" +
+            var filePrefix = view == "window" ? "win_" + SanitizeFileToken(request.window) : view;
+            var fileName = filePrefix + "_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + "_" +
                 Guid.NewGuid().ToString("N").Substring(0, 6) + ".jpg";
             var fullPath = Path.Combine(capturesDir, fileName);
             var relativePath = "Temp/HarnessWK_Captures/" + fileName;
 
+            if (view == "editor" || view == "window")
+            {
+                EditorWindow targetWin = null;
+                var targetLabel = "Unity Editor";
+                if (view == "window")
+                {
+                    targetWin = FindEditorWindow(request.window);
+                    if (targetWin == null)
+                        throw new InvalidOperationException(
+                            "No open Unity window matches '" + request.window + "'. Open windows: " + string.Join(", ", openWindowNames));
+                    targetLabel = WindowDisplayName(targetWin);
+                    string covering;
+                    if (!IsWindowTabVisible(targetWin, out covering))
+                        throw new InvalidOperationException(
+                            "Unity window '" + targetLabel + "' is currently hidden behind tab '" + covering +
+                            "'. Switch to '" + targetLabel + "' in Unity (or capture view='editor') and retry.");
+                }
+
+                int outW, outH;
+                string failReason;
+                if (!TryCaptureEditorWindowToJpg(targetWin, maxWidth, maxHeight, fullPath, out outW, out outH, out failReason))
+                    throw new InvalidOperationException(failReason);
+
+                return JsonUtility.ToJson(new CaptureResult
+                {
+                    view = view,
+                    window = targetLabel,
+                    capture_mode = "window_capture",
+                    path = relativePath,
+                    width = outW,
+                    height = outH,
+                    playing = EditorApplication.isPlaying,
+                    open_windows = openWindowNames,
+                });
+            }
+
+            // For scene / game: prefer capturing the actual EditorWindow so Overlay Canvas UI & Gizmos are visible;
+            // fall back to offscreen camera.Render() if the window is closed, minimized, or returns a blank frame.
+            Camera camera = FindViewCamera(view == "scene" ? "scene" : "game");
+            string windowSkipReason = null;
+            if (view == "scene" || view == "game")
+            {
+                var targetWin = FindEditorWindow(view == "scene" ? "Scene" : "Game");
+                if (targetWin != null)
+                {
+                    string covering;
+                    if (!IsWindowTabVisible(targetWin, out covering))
+                    {
+                        windowSkipReason = WindowDisplayName(targetWin) + " tab is hidden behind '" + covering + "'";
+                    }
+                    else
+                    {
+                        int outW, outH;
+                        string failReason;
+                        if (TryCaptureEditorWindowToJpg(targetWin, maxWidth, maxHeight, fullPath, out outW, out outH, out failReason))
+                        {
+                            return JsonUtility.ToJson(new CaptureResult
+                            {
+                                view = view,
+                                window = WindowDisplayName(targetWin),
+                                capture_mode = "window_capture",
+                                path = relativePath,
+                                width = outW,
+                                height = outH,
+                                camera = camera != null ? camera.name : "",
+                                camera_position = camera != null ? camera.transform.position : Vector3.zero,
+                                camera_euler = camera != null ? camera.transform.eulerAngles : Vector3.zero,
+                                playing = EditorApplication.isPlaying,
+                            });
+                        }
+                        windowSkipReason = failReason;
+                    }
+                }
+            }
+
+            if (camera == null)
+            {
+                throw new InvalidOperationException(view == "scene"
+                    ? "No open Scene View camera is available in Unity."
+                    : "No active Game Camera found in the loaded scenes.");
+            }
+
+            var camW = Mathf.Clamp(maxWidth, 320, 1280);
+            var camH = Mathf.Clamp(maxHeight, 240, 720);
+            CaptureCameraToJpg(camera, camW, camH, fullPath);
+
+            var fallbackDetail = string.IsNullOrEmpty(windowSkipReason)
+                ? "window was closed or minimized"
+                : windowSkipReason;
+            return JsonUtility.ToJson(new CaptureResult
+            {
+                view = view,
+                capture_mode = view == "camera" ? "camera_render" : "camera_fallback",
+                path = relativePath,
+                width = camW,
+                height = camH,
+                camera = camera.name,
+                camera_position = camera.transform.position,
+                camera_euler = camera.transform.eulerAngles,
+                playing = EditorApplication.isPlaying,
+                note = view == "game"
+                    ? "Captured via Camera.Render fallback (" + fallbackDetail + "); Screen Space Overlay Canvas UI is not included."
+                    : (view == "scene" ? "Captured via Scene Camera fallback (" + fallbackDetail + "); editor Gizmos are not included." : ""),
+            });
+        }
+
+        private static Camera FindViewCamera(string kind)
+        {
+            if (kind == "scene")
+            {
+                var sceneView = SceneView.lastActiveSceneView;
+                if (sceneView == null && SceneView.sceneViews.Count > 0)
+                    sceneView = SceneView.sceneViews[0] as SceneView;
+                return sceneView != null ? sceneView.camera : null;
+            }
+            var cam = Camera.main;
+            if (cam != null)
+                return cam;
+            foreach (var candidate in Camera.allCameras)
+            {
+                if (candidate != null && candidate.enabled && candidate.cameraType == CameraType.Game)
+                    return candidate;
+            }
+            return null;
+        }
+
+        private static void CaptureCameraToJpg(Camera camera, int width, int height, string fullPath)
+        {
             var prevTarget = camera.targetTexture;
             var prevActive = RenderTexture.active;
             RenderTexture rt = null;
@@ -217,7 +335,7 @@ namespace HarnessWK.UnityEditor
                 RenderTexture.active = rt;
                 tex.ReadPixels(new Rect(0, 0, width, height), 0, 0);
                 tex.Apply();
-                var bytes = tex.EncodeToJPG(82);
+                var bytes = tex.EncodeToJPG(84);
                 File.WriteAllBytes(fullPath, bytes);
             }
             finally
@@ -232,19 +350,492 @@ namespace HarnessWK.UnityEditor
                 if (tex != null)
                     UnityEngine.Object.DestroyImmediate(tex);
             }
-
-            return JsonUtility.ToJson(new CaptureResult
-            {
-                view = view,
-                path = relativePath,
-                width = width,
-                height = height,
-                camera = camera.name,
-                camera_position = camera.transform.position,
-                camera_euler = camera.transform.eulerAngles,
-                playing = EditorApplication.isPlaying,
-            });
         }
+
+        private static string WindowDisplayName(EditorWindow win)
+        {
+            var title = win.titleContent != null ? (win.titleContent.text ?? "").Trim() : "";
+            return string.IsNullOrEmpty(title) ? win.GetType().Name : title;
+        }
+
+        private static string[] ListOpenWindowNames()
+        {
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var win in Resources.FindObjectsOfTypeAll<EditorWindow>())
+            {
+                if (win == null || win.position.width < 16f || win.position.height < 16f)
+                    continue;
+                var label = WindowDisplayName(win);
+                if (seen.Add(label))
+                    result.Add(label);
+            }
+            result.Sort(StringComparer.OrdinalIgnoreCase);
+            return result.ToArray();
+        }
+
+        private static EditorWindow FindEditorWindow(string query)
+        {
+            if (string.IsNullOrWhiteSpace(query))
+                return null;
+            var needle = query.Trim();
+            EditorWindow partial = null;
+            foreach (var win in Resources.FindObjectsOfTypeAll<EditorWindow>())
+            {
+                if (win == null || win.position.width < 16f || win.position.height < 16f)
+                    continue;
+                var title = win.titleContent != null ? (win.titleContent.text ?? "").Trim() : "";
+                var typeName = win.GetType().Name;
+                if (string.Equals(title, needle, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(typeName, needle, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(typeName, needle + "Window", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(typeName, needle + "View", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (EditorWindow.focusedWindow == win)
+                        return win;
+                    partial = win;
+                    if (win.hasFocus)
+                        return win;
+                }
+            }
+            if (partial != null)
+                return partial;
+            foreach (var win in Resources.FindObjectsOfTypeAll<EditorWindow>())
+            {
+                if (win == null || win.position.width < 16f || win.position.height < 16f)
+                    continue;
+                var title = win.titleContent != null ? (win.titleContent.text ?? "").Trim() : "";
+                var typeName = win.GetType().Name;
+                if (title.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    typeName.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return win;
+            }
+            return null;
+        }
+
+        private static bool IsWindowTabVisible(EditorWindow win, out string coveringTab)
+        {
+            coveringTab = "";
+            if (win == null)
+                return false;
+            try
+            {
+                var parentField = typeof(EditorWindow).GetField("m_Parent", BindingFlags.Instance | BindingFlags.NonPublic);
+                var hostView = parentField != null ? parentField.GetValue(win) : null;
+                if (hostView == null)
+                    return true;
+                var actualProp = hostView.GetType().GetProperty("actualView", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (actualProp != null && actualProp.GetValue(hostView, null) is EditorWindow activeTab && activeTab != win)
+                {
+                    coveringTab = WindowDisplayName(activeTab);
+                    return false;
+                }
+            }
+            catch (Exception) { }
+            return true;
+        }
+
+        private static bool TryGetContainerRect(EditorWindow win, out Rect containerRect)
+        {
+            containerRect = default(Rect);
+            if (win == null)
+                return false;
+            try
+            {
+                var parentField = typeof(EditorWindow).GetField("m_Parent", BindingFlags.Instance | BindingFlags.NonPublic);
+                var hostView = parentField != null ? parentField.GetValue(win) : null;
+                if (hostView == null)
+                    return false;
+                var windowProp = hostView.GetType().GetProperty("window", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                var container = windowProp != null ? windowProp.GetValue(hostView, null) : null;
+                if (container == null)
+                    return false;
+                var posProp = container.GetType().GetProperty("position", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (posProp == null)
+                    return false;
+                var posVal = posProp.GetValue(container, null);
+                if (posVal is Rect rect && rect.width > 16f && rect.height > 16f)
+                {
+                    containerRect = rect;
+                    return true;
+                }
+            }
+            catch (Exception) { }
+            return false;
+        }
+
+        private static string SanitizeFileToken(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return "window";
+            var chars = new List<char>(24);
+            foreach (var ch in value.Trim())
+            {
+                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')
+                    chars.Add(char.ToLowerInvariant(ch));
+                if (chars.Count >= 20)
+                    break;
+            }
+            return chars.Count > 0 ? new string(chars.ToArray()) : "window";
+        }
+
+        private static bool IsMostlyBlack(Texture2D tex)
+        {
+            var w = tex.width;
+            var h = tex.height;
+            if (w <= 0 || h <= 0)
+                return true;
+            var stepX = Math.Max(1, w / 8);
+            var stepY = Math.Max(1, h / 8);
+            for (var y = stepY / 2; y < h; y += stepY)
+            {
+                for (var x = stepX / 2; x < w; x += stepX)
+                {
+                    var c = tex.GetPixel(x, y);
+                    if (c.r > 0.01f || c.g > 0.01f || c.b > 0.01f)
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private static bool TryCaptureEditorWindowToJpg(
+            EditorWindow targetWin,
+            int maxWidth,
+            int maxHeight,
+            string fullPath,
+            out int outW,
+            out int outH,
+            out string failReason)
+        {
+            outW = 0;
+            outH = 0;
+            failReason = "";
+#if UNITY_EDITOR_WIN
+            Rect containerRect;
+            var hasContainer = TryGetContainerRect(targetWin, out containerRect);
+            var ppp = EditorGUIUtility.pixelsPerPoint > 0f ? EditorGUIUtility.pixelsPerPoint : 1f;
+
+            IntPtr hwnd;
+            RECT winRect;
+            if (!TryFindUnityHwnd(hasContainer, containerRect, ppp, out hwnd, out winRect, out failReason))
+                return false;
+
+            var physW = winRect.Right - winRect.Left;
+            var physH = winRect.Bottom - winRect.Top;
+            if (physW < 32 || physH < 32)
+            {
+                failReason = "Unity Editor window has an invalid capture size.";
+                return false;
+            }
+
+            byte[] rawBgra;
+            if (!TryPrintWindowBgra(hwnd, physW, physH, out rawBgra))
+            {
+                failReason = "Windows PrintWindow failed to capture the Unity Editor window.";
+                return false;
+            }
+
+            var cropX = 0;
+            var cropBottomY = 0;
+            var cropW = physW;
+            var cropH = physH;
+
+            if (targetWin != null)
+            {
+                var wRect = targetWin.position;
+                if (wRect.width >= 32f && wRect.height >= 32f)
+                {
+                    var scaleX = hasContainer && containerRect.width > 16f ? (physW / containerRect.width) : ppp;
+                    var scaleY = hasContainer && containerRect.height > 16f ? (physH / containerRect.height) : ppp;
+                    var originX = hasContainer ? containerRect.x : (winRect.Left / ppp);
+                    var originY = hasContainer ? containerRect.y : (winRect.Top / ppp);
+
+                    cropX = Mathf.Clamp(Mathf.RoundToInt((wRect.x - originX) * scaleX), 0, physW - 1);
+                    var cropTop = Mathf.Clamp(Mathf.RoundToInt((wRect.y - originY) * scaleY), 0, physH - 1);
+                    cropW = Mathf.Clamp(Mathf.RoundToInt(wRect.width * scaleX), 1, physW - cropX);
+                    cropH = Mathf.Clamp(Mathf.RoundToInt(wRect.height * scaleY), 1, physH - cropTop);
+                    cropBottomY = Mathf.Clamp(physH - cropTop - cropH, 0, physH - cropH);
+                }
+            }
+
+            var fitScale = Math.Min(1.0, Math.Min((double)maxWidth / cropW, (double)maxHeight / cropH));
+            outW = Math.Max(64, (int)Math.Round(cropW * fitScale));
+            outH = Math.Max(64, (int)Math.Round(cropH * fitScale));
+
+            var prevActive = RenderTexture.active;
+            Texture2D fullTex = null;
+            Texture2D croppedTex = null;
+            RenderTexture rt = null;
+            Texture2D outTex = null;
+            try
+            {
+                fullTex = new Texture2D(physW, physH, TextureFormat.BGRA32, false);
+                fullTex.LoadRawTextureData(rawBgra);
+                fullTex.Apply(false, false);
+
+                Texture2D sourceTex = fullTex;
+                if (cropX != 0 || cropBottomY != 0 || cropW != physW || cropH != physH)
+                {
+                    croppedTex = new Texture2D(cropW, cropH, TextureFormat.RGBA32, false);
+                    croppedTex.SetPixels(fullTex.GetPixels(cropX, cropBottomY, cropW, cropH));
+                    croppedTex.Apply(false, false);
+                    sourceTex = croppedTex;
+                }
+
+                rt = RenderTexture.GetTemporary(outW, outH, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+                Graphics.Blit(sourceTex, rt);
+                RenderTexture.active = rt;
+                outTex = new Texture2D(outW, outH, TextureFormat.RGB24, false);
+                outTex.ReadPixels(new Rect(0, 0, outW, outH), 0, 0);
+                outTex.Apply(false, false);
+
+                if (IsMostlyBlack(outTex))
+                {
+                    failReason = "Captured window image was blank (Unity window may be minimized or occluded by hardware overlay).";
+                    return false;
+                }
+
+                File.WriteAllBytes(fullPath, outTex.EncodeToJPG(84));
+                return true;
+            }
+            finally
+            {
+                RenderTexture.active = prevActive;
+                if (rt != null)
+                    RenderTexture.ReleaseTemporary(rt);
+                if (outTex != null)
+                    UnityEngine.Object.DestroyImmediate(outTex);
+                if (croppedTex != null)
+                    UnityEngine.Object.DestroyImmediate(croppedTex);
+                if (fullTex != null)
+                    UnityEngine.Object.DestroyImmediate(fullTex);
+            }
+#else
+            failReason = "Editor window capture is currently supported on Windows only.";
+            return false;
+#endif
+        }
+
+#if UNITY_EDITOR_WIN
+        private const uint PW_RENDERFULLCONTENT = 0x00000002u;
+        private const uint DIB_RGB_COLORS = 0u;
+        private const uint BI_RGB = 0u;
+
+        private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left, Top, Right, Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFOHEADER
+        {
+            public uint biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public uint bmiColors;
+        }
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentProcessId();
+
+        [DllImport("user32.dll")]
+        private static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("user32.dll")]
+        private static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+
+        [DllImport("gdi32.dll")]
+        private static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("gdi32.dll")]
+        private static extern IntPtr CreateDIBSection(
+            IntPtr hdc,
+            ref BITMAPINFO pbmi,
+            uint iUsage,
+            out IntPtr ppvBits,
+            IntPtr hSection,
+            uint dwOffset);
+
+        private static bool TryFindUnityHwnd(
+            bool hasContainer,
+            Rect containerRect,
+            float ppp,
+            out IntPtr bestHwnd,
+            out RECT bestRect,
+            out string failReason)
+        {
+            bestHwnd = IntPtr.Zero;
+            bestRect = default(RECT);
+            failReason = "";
+
+            var pid = GetCurrentProcessId();
+            var candidates = new List<KeyValuePair<IntPtr, RECT>>();
+            var foundMinimized = false;
+
+            EnumWindows((hwnd, _) =>
+            {
+                uint winPid;
+                GetWindowThreadProcessId(hwnd, out winPid);
+                if (winPid != pid || !IsWindowVisible(hwnd))
+                    return true;
+                if (IsIconic(hwnd))
+                {
+                    foundMinimized = true;
+                    return true;
+                }
+                RECT rect;
+                if (!GetWindowRect(hwnd, out rect))
+                    return true;
+                var w = rect.Right - rect.Left;
+                var h = rect.Bottom - rect.Top;
+                if (w >= 160 && h >= 120)
+                    candidates.Add(new KeyValuePair<IntPtr, RECT>(hwnd, rect));
+                return true;
+            }, IntPtr.Zero);
+
+            if (candidates.Count == 0)
+            {
+                failReason = foundMinimized
+                    ? "Unity 编辑器窗口当前处于最小化状态，无法截取编辑器画面，请先取消最小化后再试。"
+                    : "未找到可见的 Unity 编辑器窗口。";
+                return false;
+            }
+
+            if (hasContainer)
+            {
+                var expectedLeft = containerRect.x * ppp;
+                var expectedTop = containerRect.y * ppp;
+                var expectedW = containerRect.width * ppp;
+                var expectedH = containerRect.height * ppp;
+                var bestScore = double.MaxValue;
+                foreach (var item in candidates)
+                {
+                    var r = item.Value;
+                    var score = Math.Abs(r.Left - expectedLeft) + Math.Abs(r.Top - expectedTop) +
+                        Math.Abs((r.Right - r.Left) - expectedW) + Math.Abs((r.Bottom - r.Top) - expectedH);
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestHwnd = item.Key;
+                        bestRect = r;
+                    }
+                }
+                if (bestHwnd != IntPtr.Zero)
+                    return true;
+            }
+
+            long maxArea = -1;
+            foreach (var item in candidates)
+            {
+                var r = item.Value;
+                long area = (long)(r.Right - r.Left) * (r.Bottom - r.Top);
+                if (area > maxArea)
+                {
+                    maxArea = area;
+                    bestHwnd = item.Key;
+                    bestRect = r;
+                }
+            }
+            return bestHwnd != IntPtr.Zero;
+        }
+
+        private static bool TryPrintWindowBgra(IntPtr hwnd, int width, int height, out byte[] bgra)
+        {
+            bgra = null;
+            var screenDc = GetDC(IntPtr.Zero);
+            if (screenDc == IntPtr.Zero)
+                return false;
+            var memDc = IntPtr.Zero;
+            var dib = IntPtr.Zero;
+            var oldObj = IntPtr.Zero;
+            try
+            {
+                memDc = CreateCompatibleDC(screenDc);
+                if (memDc == IntPtr.Zero)
+                    return false;
+                var bmi = new BITMAPINFO
+                {
+                    bmiHeader = new BITMAPINFOHEADER
+                    {
+                        biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER)),
+                        biWidth = width,
+                        biHeight = height, // positive = bottom-up, matches Unity Texture2D directly
+                        biPlanes = 1,
+                        biBitCount = 32,
+                        biCompression = BI_RGB,
+                    },
+                };
+                IntPtr bitsPtr;
+                dib = CreateDIBSection(memDc, ref bmi, DIB_RGB_COLORS, out bitsPtr, IntPtr.Zero, 0u);
+                if (dib == IntPtr.Zero || bitsPtr == IntPtr.Zero)
+                    return false;
+                oldObj = SelectObject(memDc, dib);
+                var ok = PrintWindow(hwnd, memDc, PW_RENDERFULLCONTENT);
+                if (!ok)
+                    ok = PrintWindow(hwnd, memDc, 0u);
+                if (!ok)
+                    return false;
+                bgra = new byte[width * height * 4];
+                Marshal.Copy(bitsPtr, bgra, 0, bgra.Length);
+                return true;
+            }
+            finally
+            {
+                if (oldObj != IntPtr.Zero && memDc != IntPtr.Zero)
+                    SelectObject(memDc, oldObj);
+                if (dib != IntPtr.Zero)
+                    DeleteObject(dib);
+                if (memDc != IntPtr.Zero)
+                    DeleteDC(memDc);
+                ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+#endif
 
         internal static string PlayMode(Request request)
         {
@@ -356,10 +947,11 @@ namespace HarnessWK.UnityEditor
         [Serializable]
         private sealed class CaptureResult
         {
-            public string view, path, camera;
+            public string view, window, capture_mode, path, camera, note;
             public int width, height;
             public Vector3 camera_position, camera_euler;
             public bool playing;
+            public string[] open_windows;
         }
 
         [Serializable]

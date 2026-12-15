@@ -142,6 +142,7 @@ class UnityMcp:
         workspace: Path | None,
         *,
         on_capture: Callable[[str, Attachment], None] | None = None,
+        on_display_image: Callable[..., dict[str, Any]] | None = None,
         vision_enabled: bool = False,
     ) -> None:
         if os.name != "nt" or not grants:
@@ -168,7 +169,13 @@ class UnityMcp:
                 )(tool_handler(client, name))
             elif name == "unity_capture_view":
                 registry.register(name, description, McpArguments, input_schema=schema)(
-                    self._capture_handler(client, workspace, on_capture=on_capture, vision_enabled=vision_enabled),
+                    self._capture_handler(
+                        client,
+                        workspace,
+                        on_capture=on_capture,
+                        on_display_image=on_display_image,
+                        vision_enabled=vision_enabled,
+                    ),
                 )
             elif name in unity_relay.PREVIEW_TOOLS:
                 registry.register(name, description, McpArguments, input_schema=schema)(
@@ -183,17 +190,17 @@ class UnityMcp:
         workspace: Path | None,
         *,
         on_capture: Callable[[str, Attachment], None] | None,
+        on_display_image: Callable[..., dict[str, Any]] | None = None,
         vision_enabled: bool,
     ):
         async def capture(args: McpArguments) -> str:
             result = await client.call_tool("unity_capture_view", args.model_dump())
             data = json.loads(result)
             attached = False
+            shown_to_user = False
             rel = data.get("path")
             if (
-                vision_enabled
-                and on_capture is not None
-                and workspace is not None
+                workspace is not None
                 and isinstance(rel, str)
                 and rel.startswith("Temp/HarnessWK_Captures/")
             ):
@@ -201,23 +208,58 @@ class UnityMcp:
                 captures_root = (root / "Temp" / "HarnessWK_Captures").resolve()
                 file_path = (root / rel).resolve()
                 if file_path.is_relative_to(captures_root) and file_path.is_file():
-                    raw = file_path.read_bytes()
-                    if 0 < len(raw) <= 2 * 1024 * 1024:
-                        part = Attachment(
-                            id=uuid4().hex,
-                            kind="image",
-                            name=file_path.name,
-                            media_type="image/jpeg",
-                            data=base64.b64encode(raw).decode("ascii"),
-                        )
-                        view_label = "Game View" if data.get("view") == "game" else "Scene View"
-                        dims = f"{data.get('width', '?')}×{data.get('height', '?')}"
-                        cam = data.get("camera") or "Camera"
-                        on_capture(f"[Unity {view_label} 截图 ({dims} · {cam})，请直接结合画面查看效果]", part)
-                        attached = True
+                    view_kind = str(data.get("view") or "scene")
+                    win_name = str(data.get("window") or "").strip()
+                    view_label = {
+                        "editor": "Unity 编辑器主窗口",
+                        "window": f"Unity {win_name or '窗口'}",
+                        "game": "Unity Game View",
+                        "camera": "Unity 相机渲染",
+                        "scene": "Unity Scene View",
+                    }.get(view_kind, f"Unity {view_kind}")
+                    width = int(data.get("width") or 0)
+                    height = int(data.get("height") or 0)
+                    dims = f"{width}×{height}" if width and height else ""
+                    mode_tag = " · 相机回退" if data.get("capture_mode") == "camera_fallback" else ""
+                    caption = f"{view_label}{(' (' + dims + ')') if dims else ''}{mode_tag}"
+
+                    if on_display_image is not None:
+                        try:
+                            on_display_image(
+                                file_path,
+                                caption=caption,
+                                source_path=rel,
+                                width=width,
+                                height=height,
+                            )
+                            shown_to_user = True
+                        except ValueError:
+                            pass
+
+                    if vision_enabled and on_capture is not None:
+                        raw = file_path.read_bytes()
+                        if 0 < len(raw) <= 4 * 1024 * 1024:
+                            part = Attachment(
+                                id=uuid4().hex,
+                                kind="image",
+                                name=file_path.name,
+                                media_type="image/jpeg",
+                                data=base64.b64encode(raw).decode("ascii"),
+                            )
+                            cam = data.get("camera") or ""
+                            cam_suffix = f" · {cam}" if cam else ""
+                            on_capture(
+                                f"[{view_label} 截图 ({dims or '?'}{cam_suffix})，请直接结合画面查看效果]",
+                                part,
+                            )
+                            attached = True
+            data["shown_to_user"] = shown_to_user
             data["vision_attached"] = attached
-            if not attached and not vision_enabled:
-                data["note"] = "当前模型未启用识图（可在设置中通过「测试识图」开启），截图已保存至 Temp 目录。"
+            if not attached and not vision_enabled and isinstance(rel, str) and rel:
+                data["note"] = (
+                    (str(data.get("note") or "") + " ").strip()
+                    + "截图已展示给用户；当前模型未启用识图（可在「设置 → 模型」通过「测试识图」开启），模型本身无法直接看到像素内容。"
+                ).strip()
             return json.dumps(data, ensure_ascii=False)
         return capture
 

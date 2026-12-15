@@ -21,6 +21,10 @@ SHIPPED_SCRIPT_HASHES = {
         "80962d8e5a5576dd87a3e4be47ce3ffe7bd612ce6b7dc424fdb7b816acda6657",
         "81364ca1d24a1871e46abecc9bab64033a9d7af85c27e4a9ae51c0d41bf8465b",
         "03612a852ad3416680506320ca5abcefc5c6a9c14423de4ef6913a9c6964ace1",
+        "a974394c47c4143ebd3f4f303e0835c52711d1cbbbb97824429dc13beee44db7",
+    },
+    "HarnessEditorAudit.cs": {
+        "c164eccf55c22a2a1630a62eac49387e03754db8a16cf041932882c8e930311d",
     },
     "HarnessEditorConsole.cs": {
         "f7b41cab2360cb960cefa4810b3b07066a6bc277a9f246151ad90be51f4aa21e",

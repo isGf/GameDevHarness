@@ -119,6 +119,9 @@ class TurnCompleteEvent(BaseModel):
     turn: int
     usage: Usage
     task_tokens: int = 0
+    latency_ms: int | None = None
+    ttft_ms: int | None = None
+    output_tps: float | None = None
 
 
 class RunCompleteEvent(BaseModel):

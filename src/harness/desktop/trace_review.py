@@ -235,6 +235,7 @@ def cache_analytics(trace_path: Path, *, max_calls: int = 48) -> dict[str, Any]:
         if not isinstance(usage, dict):
             usage = {}
         input_tokens = int(usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("output_tokens") or 0)
         raw_cached = usage.get("cached_input_tokens")
         if raw_cached is not None and input_tokens > 0:
             cached = max(0, min(int(raw_cached), input_tokens))
@@ -244,6 +245,24 @@ def cache_analytics(trace_path: Path, *, max_calls: int = 48) -> dict[str, Any]:
             cached = None
             uncached = None
             hit_rate = None
+
+        raw_latency = record.get("latency_ms")
+        latency_ms = int(raw_latency) if isinstance(raw_latency, (int, float)) and raw_latency >= 0 else None
+        raw_ttft = record.get("ttft_ms")
+        ttft_ms = int(raw_ttft) if isinstance(raw_ttft, (int, float)) and raw_ttft >= 0 else None
+        raw_decode = record.get("decode_ms")
+        decode_ms = int(raw_decode) if isinstance(raw_decode, (int, float)) and raw_decode >= 0 else None
+        raw_tps = record.get("output_tps")
+        output_tps: float | None = (
+            round(float(raw_tps), 1)
+            if isinstance(raw_tps, (int, float)) and raw_tps > 0
+            else None
+        )
+        if output_tps is None and output_tokens > 0:
+            gen_ms = decode_ms if (decode_ms is not None and decode_ms >= 50) else latency_ms
+            if gen_ms is not None and gen_ms >= 50:
+                output_tps = round(output_tokens / (gen_ms / 1000.0), 1)
+
         calls.append({
             "index": len(calls) + 1,
             "run": run_idx,
@@ -251,9 +270,14 @@ def cache_analytics(trace_path: Path, *, max_calls: int = 48) -> dict[str, Any]:
             "turn": int(record.get("turn") or 0),
             "model": run_model,
             "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
             "cached_tokens": cached,
             "uncached_tokens": uncached,
             "hit_rate": hit_rate,
+            "latency_ms": latency_ms,
+            "ttft_ms": ttft_ms,
+            "decode_ms": decode_ms,
+            "output_tps": output_tps,
         })
 
     reported = [item for item in calls if item["hit_rate"] is not None]
@@ -268,6 +292,20 @@ def cache_analytics(trace_path: Path, *, max_calls: int = 48) -> dict[str, Any]:
             cache_breaks += 1
         prev_rate = rate
 
+    ttft_values = [item["ttft_ms"] for item in calls if item["ttft_ms"] is not None]
+    tps_values = [item["output_tps"] for item in calls if item["output_tps"] is not None]
+    weighted_out = 0
+    weighted_ms = 0
+    for item in calls:
+        if item["output_tokens"] > 0:
+            gen_ms = item["decode_ms"] if (item["decode_ms"] is not None and item["decode_ms"] >= 50) else item["latency_ms"]
+            if gen_ms is not None and gen_ms >= 50:
+                weighted_out += item["output_tokens"]
+                weighted_ms += gen_ms
+    avg_tps = round(weighted_out / (weighted_ms / 1000.0), 1) if weighted_ms > 0 else (
+        round(sum(tps_values) / len(tps_values), 1) if tps_values else None
+    )
+
     summary = {
         "total_calls": len(calls),
         "reported_calls": len(reported),
@@ -278,6 +316,10 @@ def cache_analytics(trace_path: Path, *, max_calls: int = 48) -> dict[str, Any]:
         "latest_hit_rate": reported[-1]["hit_rate"] if reported else None,
         "best_hit_rate": max((item["hit_rate"] for item in reported), default=None),
         "cache_breaks": cache_breaks,
+        "latest_ttft_ms": ttft_values[-1] if ttft_values else None,
+        "avg_ttft_ms": int(round(sum(ttft_values) / len(ttft_values))) if ttft_values else None,
+        "latest_tps": tps_values[-1] if tps_values else None,
+        "avg_tps": avg_tps,
     }
     return {
         "summary": summary,

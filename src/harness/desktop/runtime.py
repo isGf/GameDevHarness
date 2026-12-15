@@ -7,17 +7,18 @@ import hmac
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 from uuid import uuid4
 
 from fastapi import Request
 from markdown_it import MarkdownIt
-from pydantic import BaseModel, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
 from pygments.lexers import get_lexer_by_name
@@ -186,6 +187,70 @@ def open_directory(path: Path) -> None:
     else:
         command = "open" if sys.platform == "darwin" else "xdg-open"
         subprocess.Popen([command, str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def open_file(path: Path) -> None:
+    resolved = path.resolve()
+    if sys.platform == "win32":
+        os.startfile(resolved)
+    else:
+        command = "open" if sys.platform == "darwin" else "xdg-open"
+        subprocess.Popen([command, str(resolved)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+_BLOCKED_OPEN_SUFFIXES = frozenset({
+    ".exe", ".bat", ".cmd", ".com", ".ps1", ".psm1", ".psd1",
+    ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+    ".msi", ".msp", ".scr", ".hta", ".cpl", ".msc", ".reg", ".pif", ".lnk", ".jar",
+})
+_WIN_DRIVE_PREFIX_RE = re.compile(r"^/([A-Za-z]:[/\\])")
+_LINE_SUFFIX_RE = re.compile(r":\d+(?::\d+)?$")
+
+
+def resolve_chat_link_target(
+    raw_href: str,
+    workspace: Path | None,
+    *,
+    private_roots: tuple[Path, ...] = (),
+) -> Path:
+    if not isinstance(raw_href, str) or not raw_href.strip():
+        raise ValueError("链接路径为空。")
+    if workspace is None or not workspace.is_dir():
+        raise ValueError("当前会话未设置工作目录，无法定位本地文件。")
+
+    cleaned = raw_href.strip()
+    if cleaned.lower().startswith("file:"):
+        parsed = urlsplit(cleaned)
+        path_part = unquote(parsed.path or "")
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            path_part = f"//{parsed.netloc}{path_part}"
+        cleaned = _WIN_DRIVE_PREFIX_RE.sub(r"\1", path_part)
+    else:
+        cleaned = cleaned.split("#", 1)[0].split("?", 1)[0]
+        cleaned = unquote(cleaned)
+        cleaned = _WIN_DRIVE_PREFIX_RE.sub(r"\1", cleaned)
+    # Strip trailing :line or :line:col without breaking Windows drive letters like D:\foo
+    if len(cleaned) > 2:
+        drive_prefix = cleaned[:2] if cleaned[1] == ":" else ""
+        rest = cleaned[2:] if drive_prefix else cleaned
+        cleaned = drive_prefix + _LINE_SUFFIX_RE.sub("", rest)
+
+    cleaned = cleaned.strip()
+    if not cleaned:
+        raise ValueError("链接路径无效。")
+
+    policy = SafetyPolicy(workspace.resolve(), excluded_roots=private_roots)
+    try:
+        resolved = policy.resolve_path(cleaned)
+    except PermissionError as exc:
+        raise ValueError("出于安全限制，仅允许打开当前工作目录内的文件。") from exc
+    if not resolved.exists():
+        raise ValueError(f"找不到文件或目录：{cleaned}")
+    return resolved
+
+
+def is_blocked_open_file(path: Path) -> bool:
+    return path.is_file() and path.suffix.lower() in _BLOCKED_OPEN_SUFFIXES
 
 
 def reveal_file(path: Path) -> None:
@@ -471,11 +536,90 @@ def fork_session_snapshot(
     )
 
 
+_MAX_DISPLAY_IMAGE_BYTES = 10 * 1024 * 1024
+
+
+class ShowImageArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, description="Workspace-relative or in-workspace path to an image file (PNG/JPEG/WebP/GIF).")
+    caption: str = Field(default="", max_length=240, description="Optional short caption shown below the image in chat.")
+
+
+def _detect_image_format(raw: bytes) -> tuple[str, str]:
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png", "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):
+        return ".jpg", "image/jpeg"
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return ".webp", "image/webp"
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return ".gif", "image/gif"
+    raise ValueError("该文件不是受支持的图片格式（仅支持 PNG、JPEG、WebP、GIF）。")
+
+
+def _probe_image_dimensions(raw: bytes) -> tuple[int, int]:
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as img:
+            return int(img.width), int(img.height)
+    except Exception:
+        return 0, 0
+
+
+def save_display_image(
+    media_dir: Path,
+    source: Path,
+    *,
+    caption: str = "",
+    source_path: str = "",
+    width: int = 0,
+    height: int = 0,
+    agent_id: str = "",
+) -> dict[str, Any]:
+    if not source.is_file():
+        raise ValueError(f"找不到图片文件：{source_path or source.name}")
+    size = source.stat().st_size
+    if size <= 0:
+        raise ValueError("图片文件为空，无法展示。")
+    if size > _MAX_DISPLAY_IMAGE_BYTES:
+        raise ValueError("图片文件超过 10 MiB 限制，无法在对话中内联展示。")
+    raw = source.read_bytes()
+    ext, media_type = _detect_image_format(raw)
+    if width <= 0 or height <= 0:
+        width, height = _probe_image_dimensions(raw)
+    media_dir.mkdir(parents=True, exist_ok=True)
+    media_id = uuid4().hex
+    stored_name = f"{media_id}{ext}"
+    target = media_dir / stored_name
+    tmp = media_dir / f".{stored_name}.tmp"
+    try:
+        tmp.write_bytes(raw)
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
+    query = f"?agent={agent_id}" if agent_id else ""
+    return {
+        "id": media_id,
+        "filename": stored_name,
+        "url": f"/api/media/{stored_name}{query}",
+        "media_type": media_type,
+        "name": source.name,
+        "caption": caption.strip(),
+        "source_path": source_path or source.name,
+        "width": width,
+        "height": height,
+        "size_bytes": len(raw),
+    }
+
+
 def build_session_loop(
     session: Session, auto_approve: bool, approval_callback: ApprovalCallback,
     *, data_dir: Path, agent: Agent | None, private_roots: tuple[Path, ...],
     attached_skills: dict[str, str] | None = None,
     record_write: Callable[[FileVersion, FileVersion], None] | None = None,
+    record_image: Callable[..., dict[str, Any]] | None = None,
     session_title: str | None = None,
     provider_factory: Callable[..., Any] = create_provider,
 ) -> AgentLoop:
@@ -498,6 +642,34 @@ def build_session_loop(
             registry.disable("read_file", "list_dir", "search_files")
         if permissions and permissions.write_files == "deny":
             registry.disable("write_file", "edit_file")
+        if record_image is not None and (permissions is None or permissions.read_files):
+            @registry.register(
+                "show_image",
+                "Display an existing workspace image file (PNG/JPEG/WebP/GIF) directly to the user in the chat stream.",
+                ShowImageArgs,
+                "read",
+            )
+            def show_image(args: ShowImageArgs) -> str:
+                resolved = policy.resolve_path(args.path)
+                if not resolved.is_file():
+                    raise ValueError(f"找不到图片文件：{args.path}")
+                try:
+                    rel = resolved.relative_to(policy.workspace_root).as_posix()
+                except ValueError:
+                    rel = resolved.name
+                meta = record_image(resolved, caption=args.caption, source_path=rel)
+                return json.dumps(
+                    {
+                        "shown": True,
+                        "path": rel,
+                        "name": meta["name"],
+                        "caption": meta["caption"],
+                        "width": meta["width"],
+                        "height": meta["height"],
+                        "size_bytes": meta["size_bytes"],
+                    },
+                    ensure_ascii=False,
+                )
         prompt.append(f"Current working directory: {session.workspace}")
         if permissions is None or permissions.read_files:
             unity_context = unity_project_context(policy)
@@ -518,7 +690,11 @@ def build_session_loop(
             "as a substitute for a disabled filesystem tool or to bypass a denied operation. "
             "When exploring a codebase or Unity project, batch independent read-only tool calls "
             "(such as list_dir, search_files, read_file, unity_hierarchy, unity_inspector) in a single turn "
-            "whenever possible instead of issuing them one by one."
+            "whenever possible instead of issuing them one by one. "
+            "When the user asks to see an image file from the workspace (or after generating/exporting a plot or image), "
+            "call show_image to render it inline in the conversation. "
+            "When referencing or creating local files in your reply, use standard workspace-relative Markdown links "
+            "(for example [plan.md](Docs/plan.md)) so the user can open or locate them directly."
         )
     else:
         prompt.append("No working directory is attached. If the task needs file operations, ask the user to set one.")
@@ -623,6 +799,7 @@ class DesktopContext:
     provider_factory: Callable[..., Any] = create_provider
     check_model_fn: Callable[..., Awaitable[dict[str, Any]]] = check_model
     open_directory_fn: Callable[[Path], None] = open_directory
+    open_file_fn: Callable[[Path], None] = open_file
     reveal_file_fn: Callable[[Path], None] = reveal_file
     check_unity_connection_fn: Callable[[Path], Awaitable[None]] = check_unity_connection
     probe_unity_status_fn: Callable[[Path], dict[str, Any]] = probe_unity_status

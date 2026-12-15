@@ -580,7 +580,53 @@ function followLatest() {
   });
 }
 
+let resizingPane = false;
+function captureChatScrollAnchor() {
+  const maxScroll = Math.max(0, chat.scrollHeight - chat.clientHeight);
+  const atBottom = following || (chat.scrollHeight - chat.scrollTop - chat.clientHeight <= 48);
+  if (atBottom) return { atBottom: true, el: null, offsetInEl: 0, ratio: 1 };
+  const chatRect = chat.getBoundingClientRect();
+  let anchorEl = null;
+  let offsetInEl = 0;
+  for (const child of stream.children) {
+    if (child.hidden) continue;
+    const rect = child.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    if (rect.bottom > chatRect.top + 8) {
+      anchorEl = child;
+      offsetInEl = (chatRect.top - rect.top) / Math.max(1, rect.height);
+      break;
+    }
+  }
+  return {
+    atBottom: false,
+    el: anchorEl,
+    offsetInEl,
+    ratio: maxScroll > 0 ? (chat.scrollTop / maxScroll) : 0,
+  };
+}
+function restoreChatScrollAnchor(anchor) {
+  if (!anchor) return;
+  if (anchor.atBottom) {
+    chat.scrollTop = chat.scrollHeight;
+    following = true;
+    updateScrollButton();
+    return;
+  }
+  if (anchor.el && anchor.el.isConnected) {
+    const chatRect = chat.getBoundingClientRect();
+    const elRect = anchor.el.getBoundingClientRect();
+    const targetTop = chat.scrollTop + (elRect.top - chatRect.top) + anchor.offsetInEl * elRect.height;
+    chat.scrollTop = Math.max(0, Math.min(chat.scrollHeight - chat.clientHeight, targetTop));
+  } else {
+    const maxScroll = Math.max(0, chat.scrollHeight - chat.clientHeight);
+    chat.scrollTop = Math.round(anchor.ratio * maxScroll);
+  }
+  updateScrollButton();
+}
+
 chat.addEventListener("scroll", () => {
+  if (resizingPane) return;
   following = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 60;
   updateScrollButton();
 }, { passive: true });
@@ -960,11 +1006,118 @@ function renderMarkdown(html, complete = true) {
     frame.append(toolbar, pre);
   }
   for (const link of body.querySelectorAll("a")) {
-    link.target = "_blank";
-    link.rel = "noopener noreferrer";
+    const rawHref = (link.getAttribute("href") || "").trim();
+    if (!rawHref || rawHref.startsWith("#")) continue;
+    if (/^https?:\/\//i.test(rawHref)) {
+      link.dataset.linkKind = "external";
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.title = rawHref;
+    } else if (/^mailto:/i.test(rawHref)) {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    } else if (!/^(javascript|data|vbscript):/i.test(rawHref)) {
+      link.dataset.linkKind = "local";
+      link.dataset.localHref = rawHref;
+      link.removeAttribute("target");
+      link.title = formatLocalLinkTooltip(rawHref);
+    }
   }
   if (complete) textPart = null;
 }
+
+function formatLocalLinkTooltip(rawHref) {
+  let clean = rawHref.trim();
+  if (/^file:/i.test(clean)) {
+    try { clean = decodeURIComponent(clean.replace(/^file:\/+/i, "")); } catch {}
+    if (/^\/[A-Za-z]:/.test(clean)) clean = clean.slice(1);
+  } else {
+    try { clean = decodeURIComponent(clean); } catch {}
+  }
+  return clean + "（点击打开文件或目录）";
+}
+
+const linkActionMenu = byId("linkActionMenu");
+const linkOpenFileBtn = byId("linkOpenFileBtn");
+const linkRevealFileBtn = byId("linkRevealFileBtn");
+const linkActionError = byId("linkActionError");
+let activeLocalHref = "";
+
+function openLinkActionMenu(anchorEl, href) {
+  activeLocalHref = href;
+  linkActionError.hidden = true;
+  linkActionError.textContent = "";
+  linkOpenFileBtn.disabled = false;
+  linkRevealFileBtn.disabled = false;
+  if (linkActionMenu.matches(":popover-open")) linkActionMenu.hidePopover();
+  linkActionMenu.showPopover();
+  const rect = anchorEl.getBoundingClientRect();
+  const menuRect = linkActionMenu.getBoundingClientRect();
+  const gap = 6;
+  const maxLeft = Math.max(gap, window.innerWidth - menuRect.width - gap);
+  const left = Math.max(gap, Math.min(rect.left, maxLeft));
+  const fitsBelow = rect.bottom + gap + menuRect.height <= window.innerHeight - gap;
+  const top = fitsBelow
+    ? rect.bottom + gap
+    : Math.max(gap, rect.top - menuRect.height - gap);
+  linkActionMenu.style.left = left + "px";
+  linkActionMenu.style.top = top + "px";
+}
+
+async function runChatLinkAction(action, href) {
+  if (action !== "external") {
+    linkOpenFileBtn.disabled = true;
+    linkRevealFileBtn.disabled = true;
+    linkActionError.hidden = true;
+    linkActionError.textContent = "";
+  }
+  try {
+    const res = await fetch("/api/chat/link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action,
+        href,
+        workspace: modelState?.workspace || "",
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      if (action !== "external") {
+        linkActionError.textContent = data.error || "无法打开该路径。";
+        linkActionError.hidden = false;
+      }
+      return;
+    }
+    if (action !== "external" && linkActionMenu.matches(":popover-open")) {
+      linkActionMenu.hidePopover();
+    }
+  } catch {
+    if (action !== "external") {
+      linkActionError.textContent = "无法连接本地服务，请稍后重试。";
+      linkActionError.hidden = false;
+    }
+  } finally {
+    if (action !== "external") {
+      linkOpenFileBtn.disabled = false;
+      linkRevealFileBtn.disabled = false;
+    }
+  }
+}
+
+linkOpenFileBtn.onclick = () => { if (activeLocalHref) runChatLinkAction("open", activeLocalHref); };
+linkRevealFileBtn.onclick = () => { if (activeLocalHref) runChatLinkAction("reveal", activeLocalHref); };
+
+stream.addEventListener("click", event => {
+  const link = event.target.closest?.("a[data-link-kind]");
+  if (!link) return;
+  event.preventDefault();
+  if (link.dataset.linkKind === "external") {
+    runChatLinkAction("external", link.getAttribute("href") || "");
+  } else if (link.dataset.linkKind === "local") {
+    openLinkActionMenu(link, link.dataset.localHref || link.getAttribute("href") || "");
+  }
+});
 
 function finishTurn() {
   flushText();
@@ -1019,9 +1172,12 @@ function addConversationUsage(data) {
       run_title: `第 ${conversationUsage.runs.length + 1} 轮任务`,
       turn: data.turns || 0,
       input_tokens: runCacheInput || usage.input_tokens || 0,
+      output_tokens: usage.output_tokens || 0,
       cached_tokens: runCacheInput > 0 ? Math.min(runCached, runCacheInput) : null,
       uncached_tokens: runCacheInput > 0 ? Math.max(0, runCacheInput - runCached) : null,
       hit_rate: runCacheInput > 0 ? Math.min(1, runCached / runCacheInput) : null,
+      ttft_ms: data.ttft_ms ?? null,
+      output_tps: data.output_tps ?? null,
     });
   } else if (data.total_tokens > 0) {
     conversationUsage.legacyTotal = true;
@@ -1039,7 +1195,52 @@ function cacheRateTone(rate) {
   return "low";
 }
 
+function formatTtft(ms) {
+  if (ms == null || !Number.isFinite(Number(ms))) return "—";
+  const value = Number(ms);
+  if (value < 1000) return `${Math.round(value)} ms`;
+  return `${(value / 1000).toFixed(2)} s`;
+}
+
+function formatTps(tps) {
+  if (tps == null || !Number.isFinite(Number(tps)) || Number(tps) <= 0) return "—";
+  return `${Number(tps).toFixed(1)} tok/s`;
+}
+
+function renderSpeedBoard() {
+  const fromTrace = Boolean(cacheReviewData?.calls?.length);
+  const summary = fromTrace ? cacheReviewData.summary : null;
+  const runs = conversationUsage.runs || [];
+  const runTtfts = runs.map(r => r.ttft_ms).filter(v => v != null && Number.isFinite(Number(v)));
+  const runTps = runs.map(r => r.output_tps).filter(v => v != null && Number(v) > 0);
+
+  const latestTtft = summary ? summary.latest_ttft_ms : (runTtfts.at(-1) ?? null);
+  const avgTtft = summary
+    ? summary.avg_ttft_ms
+    : (runTtfts.length ? Math.round(runTtfts.reduce((a, b) => a + b, 0) / runTtfts.length) : null);
+  const latestTps = summary ? summary.latest_tps : (runTps.at(-1) ?? null);
+  const avgTps = summary
+    ? summary.avg_tps
+    : (runTps.length ? Number((runTps.reduce((a, b) => a + b, 0) / runTps.length).toFixed(1)) : null);
+
+  byId("speedLatestTtft").textContent = formatTtft(latestTtft);
+  byId("speedAvgTtft").textContent = `均值 ${formatTtft(avgTtft)}`;
+  byId("speedLatestTps").textContent = formatTps(latestTps);
+  byId("speedAvgTps").textContent = `均值 ${formatTps(avgTps)}`;
+
+  const metaEl = byId("speedSampleMeta");
+  if (latestTtft != null || latestTps != null) {
+    const count = fromTrace ? (summary?.total_calls ?? cacheReviewData.calls.length) : runs.length;
+    metaEl.textContent = `最近调用 · 共 ${count} 次`;
+  } else if (conversationUsage.calls > 0) {
+    metaEl.textContent = "新调用起统计";
+  } else {
+    metaEl.textContent = "暂无数据";
+  }
+}
+
 function renderCacheBoard() {
+  renderSpeedBoard();
   const format = value => value.toLocaleString("zh-CN");
   const fromTrace = Boolean(cacheReviewData?.calls?.length);
   const points = fromTrace ? cacheReviewData.calls : (conversationUsage.runs || []);
@@ -1118,10 +1319,14 @@ function renderCacheBoard() {
     const label = fromTrace
       ? `#${item.index} · ${item.run_title || "任务"}（第 ${item.turn || 1} 轮）`
       : item.run_title;
+    const speedBits = [];
+    if (item.ttft_ms != null) speedBits.push(`首字 ${formatTtft(item.ttft_ms)}`);
+    if (item.output_tps != null) speedBits.push(formatTps(item.output_tps));
+    const speedSuffix = speedBits.length ? ` · ${speedBits.join(" · ")}` : "";
     if (item.hit_rate == null) {
-      return `${label} · 未上报缓存（输入 ${format(item.input_tokens || 0)} tok）`;
+      return `${label} · 未上报缓存（输入 ${format(item.input_tokens || 0)} tok）${speedSuffix}`;
     }
-    return `${label} · 命中 ${formatRate(item.hit_rate)}（${format(item.cached_tokens)} / ${format(item.input_tokens)} tok）`;
+    return `${label} · 命中 ${formatRate(item.hit_rate)}（${format(item.cached_tokens)} / ${format(item.input_tokens)} tok）${speedSuffix}`;
   };
 
   let activeCol = null;
@@ -1225,9 +1430,10 @@ const TOOL_LABELS = {
   unity_selection: "读取 Unity 选中对象",
   unity_console: "查看 Unity 控制台",
   unity_refresh: "刷新 Unity 资产",
+  show_image: "展示图片",
   unity_audit_missing: "扫描缺失脚本与引用",
   unity_find_references: "反查资源引用",
-  unity_capture_view: "截取 Unity 视口画面",
+  unity_capture_view: "截取 Unity 画面",
   unity_playmode: "控制 Unity Play Mode",
   unity_hierarchy: "浏览 Unity 层级",
   unity_inspector: "检查 Unity 属性",
@@ -1246,7 +1452,11 @@ const TOOL_LABELS = {
 
 function toolPresentation(data) {
   const args = data.arguments || {};
-  const subject = args.path ?? args.command ?? args.name ?? "";
+  let subject = args.path ?? args.command ?? args.name ?? "";
+  if (data.name === "unity_capture_view") {
+    const view = args.view || "scene";
+    subject = view === "window" ? (args.window ? `窗口 · ${args.window}` : "窗口列表") : view;
+  }
   return { label: data.source || (Object.hasOwn(TOOL_LABELS, data.name) ? TOOL_LABELS[data.name] : data.name), subject: String(subject) };
 }
 
@@ -1348,6 +1558,66 @@ function updateToolGroupSummary(group) {
     group.badge.className = "badge ok";
     group.badge.textContent = "✓";
   }
+}
+
+const imageLightbox = byId("imageLightbox");
+byId("closeLightboxBtn").onclick = () => imageLightbox.close();
+imageLightbox.addEventListener("click", event => {
+  if (event.target === imageLightbox) imageLightbox.close();
+});
+
+function openImageLightbox(data) {
+  if (!data?.url) return;
+  const img = byId("lightboxImg");
+  img.src = data.url;
+  img.alt = data.caption || data.name || "图片预览";
+  byId("lightboxTitle").textContent = data.caption || data.name || "图片预览";
+  const parts = [];
+  if (data.source_path) parts.push(data.source_path);
+  if (data.width && data.height) parts.push(`${data.width}×${data.height}`);
+  byId("lightboxMeta").textContent = parts.join(" · ");
+  imageLightbox.showModal();
+}
+
+function showAssistantImage(data) {
+  if (!data?.url) return;
+  const article = assistantEntry().article;
+  activeToolGroup = null;
+  if (textPart) {
+    textPart.body.classList.remove("is-streaming");
+    textPart = null;
+  }
+  const anchor = (liveActivity && liveActivity.el.parentElement === article)
+    ? liveActivity.el
+    : article.querySelector(":scope > .entry-foot");
+  const prev = anchor ? anchor.previousElementSibling : article.lastElementChild;
+  let grid = prev?.classList.contains("assistant-media-grid") ? prev : null;
+  if (!grid) {
+    grid = element("div", "assistant-media-grid");
+    if (anchor) article.insertBefore(grid, anchor);
+    else article.append(grid);
+  }
+  const card = element("figure", "assistant-media-card");
+  const btn = element("button", "assistant-media-btn");
+  btn.type = "button";
+  btn.title = "点击查看大图";
+  const img = element("img", "assistant-media-img");
+  img.loading = "lazy";
+  img.src = data.url;
+  img.alt = data.caption || data.name || "图片";
+  btn.append(img);
+  btn.onclick = () => openImageLightbox(data);
+
+  const meta = element("figcaption", "assistant-media-meta");
+  meta.append(element("span", "assistant-media-caption", data.caption || data.name || "图片"));
+  if (data.width && data.height) {
+    meta.append(element("span", "assistant-media-dims", `${data.width}×${data.height}`));
+  }
+  card.append(btn, meta);
+  grid.append(card);
+  const foot = article.querySelector(":scope > .entry-foot");
+  if (foot) foot.hidden = false;
+  followLatest();
 }
 
 function showTool(data) {
@@ -1822,6 +2092,80 @@ function openChannelModels(channel, models, profileId) {
   return selected || channelModels.firstElementChild;
 }
 
+function collapseAssistantTurnProcess(article) {
+  if (!article || article.querySelector(":scope > .turn-process-collapse")) return;
+  const bodyChildren = [...article.children].filter(el => (
+    !el.classList.contains("entry-head")
+    && !el.classList.contains("entry-foot")
+    && !el.classList.contains("live-activity")
+    && !el.classList.contains("approval-box")
+    && !el.classList.contains("run-notice")
+  ));
+  let lastProcessIdx = -1;
+  for (let i = 0; i < bodyChildren.length; i += 1) {
+    const el = bodyChildren[i];
+    if (el.classList.contains("thinking-card") || el.classList.contains("tool-group") || el.classList.contains("tool-card")) {
+      lastProcessIdx = i;
+    }
+  }
+  if (lastProcessIdx < 0) return;
+  const processNodes = bodyChildren
+    .slice(0, lastProcessIdx + 1)
+    .filter(el => !el.classList.contains("assistant-media-grid"));
+  if (!processNodes.length) return;
+
+  let toolSteps = 0;
+  let thinkingCount = 0;
+  let intermediateTextCount = 0;
+  let failCount = 0;
+  const editedFiles = new Set();
+
+  for (const node of processNodes) {
+    if (node.classList.contains("thinking-card")) {
+      thinkingCount += 1;
+    } else if (node.classList.contains("tool-group")) {
+      const cards = node.querySelectorAll(".tool-group-list > .tool-card");
+      toolSteps += cards.length;
+      if (node.classList.contains("kind-edit")) {
+        for (const f of node.querySelectorAll(".tool-group-list > .tool-card .tool-subject-file")) {
+          if (f.textContent.trim()) editedFiles.add(f.textContent.trim());
+        }
+      }
+      failCount += node.querySelectorAll(".tool-group-list > .tool-card > summary .badge.err").length;
+    } else if (node.classList.contains("tool-card")) {
+      toolSteps += 1;
+      if (node.querySelector(":scope > summary .badge.err")) failCount += 1;
+    } else if (node.classList.contains("content")) {
+      intermediateTextCount += 1;
+    }
+  }
+
+  const shouldCollapse = processNodes.length >= 3 || toolSteps >= 4 || (processNodes.length >= 2 && intermediateTextCount >= 1);
+  if (!shouldCollapse) return;
+
+  const stats = [];
+  if (toolSteps > 0) stats.push(`执行 ${toolSteps} 步`);
+  if (editedFiles.size > 0) stats.push(`修改 ${editedFiles.size} 个文件`);
+  if (thinkingCount > 0) stats.push(`思考 ${thinkingCount} 次`);
+  if (!stats.length) stats.push(`${processNodes.length} 项记录`);
+
+  const wrapper = element("details", "turn-process-collapse");
+  const summary = element("summary");
+  summary.append(
+    makeChevronIcon(),
+    element("span", "turn-process-title", "执行过程"),
+    element("span", "turn-process-stats", stats.join(" · ")),
+  );
+  const badge = element("span", "badge " + (failCount > 0 ? "err" : "ok"), failCount > 0 ? `${failCount} 项失败` : "✓");
+  summary.append(badge);
+  const body = element("div", "turn-process-body");
+  wrapper.append(summary, body);
+
+  const firstNode = processNodes[0];
+  article.insertBefore(wrapper, firstNode);
+  for (const node of processNodes) body.append(node);
+}
+
 function handle(data) {
   if (data.type === "file_review") {
     if (data.conversation_id === sessionId && !fileReviewPanel.hidden && data.request_id === reviewRequestId) {
@@ -2143,6 +2487,9 @@ function handle(data) {
     case "tool_call":
       showTool(data);
       break;
+    case "assistant_image":
+      showAssistantImage(data);
+      break;
     case "tool_result": {
       const card = toolCards.get(data.id);
       if (card) {
@@ -2178,6 +2525,7 @@ function handle(data) {
       addConversationUsage(data);
       renderMarkdown(data.preceding_html);
       if (assistant) {
+        collapseAssistantTurnProcess(assistant.article);
         const foot = assistant.article.querySelector(":scope > .entry-foot");
         const footActions = foot?.querySelector(".entry-foot-actions");
         if (foot) foot.hidden = false;
@@ -3204,8 +3552,12 @@ function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, de
     try { localStorage.setItem(storageKey, String(clamped)); } catch {}
   };
   const reset = () => {
+    const anchor = captureChatScrollAnchor();
+    resizingPane = true;
     document.documentElement.style.removeProperty(cssVar);
     try { localStorage.removeItem(storageKey); } catch {}
+    restoreChatScrollAnchor(anchor);
+    resizingPane = false;
   };
   try {
     const saved = Number(localStorage.getItem(storageKey));
@@ -3215,11 +3567,14 @@ function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, de
   let startX = 0;
   let startWidth = 0;
   let dragging = false;
+  let dragAnchor = null;
 
   handle.addEventListener("pointerdown", event => {
     if (event.button !== 0) return;
     event.preventDefault();
     dragging = true;
+    resizingPane = true;
+    dragAnchor = captureChatScrollAnchor();
     startX = event.clientX;
     startWidth = getWidth();
     handle.classList.add("active");
@@ -3229,10 +3584,14 @@ function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, de
   handle.addEventListener("pointermove", event => {
     if (!dragging) return;
     apply(startWidth + (event.clientX - startX) * deltaSign);
+    restoreChatScrollAnchor(dragAnchor);
   });
   const finish = event => {
     if (!dragging) return;
     dragging = false;
+    restoreChatScrollAnchor(dragAnchor);
+    dragAnchor = null;
+    resizingPane = false;
     handle.classList.remove("active");
     document.body.classList.remove("resizing");
     if (event?.pointerId != null && handle.hasPointerCapture(event.pointerId)) {
@@ -3245,8 +3604,12 @@ function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, de
   handle.addEventListener("keydown", event => {
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
+      const anchor = captureChatScrollAnchor();
+      resizingPane = true;
       const step = event.key === "ArrowRight" ? 20 : -20;
       apply(getWidth() + step * deltaSign);
+      restoreChatScrollAnchor(anchor);
+      resizingPane = false;
     } else if (event.key === "Home") {
       event.preventDefault();
       reset();
@@ -3890,10 +4253,14 @@ for (const dialog of [settings, agentSettings]) {
 }
 byId("settingsBtn").onclick = () => openSettings(byId("modelsTab"));
 function syncInspector(title = "") {
+  const anchor = captureChatScrollAnchor();
+  resizingPane = true;
   const anyOpen = !fileReviewPanel.hidden || !tracePanel.hidden || !chatDetails.hidden || !unityPanel.hidden;
   inspector.hidden = !anyOpen;
   workspaceBody.classList.toggle("inspector-open", anyOpen);
   if (title) inspectorTitle.textContent = title;
+  restoreChatScrollAnchor(anchor);
+  resizingPane = false;
 }
 
 function requestCacheReview() {

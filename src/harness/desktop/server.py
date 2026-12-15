@@ -27,6 +27,7 @@ from harness.desktop.runtime import (
     highlight_code,
     load_attached_skills,
     open_directory,
+    open_file,
     parse_attachments,
     profile_is_current,
     profile_supports_images,
@@ -65,6 +66,7 @@ __all__ = [
     "highlight_code",
     "load_attached_skills",
     "open_directory",
+    "open_file",
     "parse_attachments",
     "profile_is_current",
     "profile_supports_images",
@@ -79,12 +81,14 @@ def build_session_loop(
     *, data_dir: Path, agent: Agent | None, private_roots: tuple[Path, ...],
     attached_skills: dict[str, str] | None = None,
     record_write: Callable[[FileVersion, FileVersion], None] | None = None,
+    record_image: Callable[..., dict] | None = None,
     session_title: str | None = None,
 ) -> AgentLoop:
     return _build_session_loop(
         session, auto_approve, approval_callback,
         data_dir=data_dir, agent=agent, private_roots=private_roots,
         attached_skills=attached_skills, record_write=record_write,
+        record_image=record_image,
         session_title=session_title,
         provider_factory=lambda **kwargs: create_provider(**kwargs),
     )
@@ -135,6 +139,7 @@ def create_app(
         provider_factory=lambda **kwargs: create_provider(**kwargs),
         check_model_fn=lambda *args, **kwargs: check_model(*args, **kwargs),
         open_directory_fn=lambda path: open_directory(path),
+        open_file_fn=lambda path: open_file(path),
         reveal_file_fn=lambda path: reveal_file(path),
         check_unity_connection_fn=lambda folder: check_unity_connection(folder),
         probe_unity_status_fn=lambda folder: probe_unity_status(folder),

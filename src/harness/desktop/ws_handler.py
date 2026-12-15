@@ -72,6 +72,7 @@ from harness.desktop.runtime import (
     parse_attachments,
     profile_is_current,
     profile_supports_images,
+    save_display_image,
     trim_dangling_tool_calls,
 )
 from harness.desktop.sessions import ModelProfile, RunCheckpoint, Session, SessionConflict, SessionStore
@@ -415,6 +416,32 @@ class DesktopWebSocketSession:
                 )
                 return
             unity = UnityMcp()
+            pending_images: list[dict[str, Any]] = []
+            run_ttft_samples: list[int] = []
+            run_tps_samples: list[float] = []
+            media_dir = run.store.path.parent / "media"
+            agent_id_for_media = run.agent.id if run.agent else ""
+
+            def record_image(
+                source: Path,
+                *,
+                caption: str = "",
+                source_path: str = "",
+                width: int = 0,
+                height: int = 0,
+            ) -> dict[str, Any]:
+                meta = save_display_image(
+                    media_dir,
+                    source,
+                    caption=caption,
+                    source_path=source_path,
+                    width=width,
+                    height=height,
+                    agent_id=agent_id_for_media,
+                )
+                pending_images.append(meta)
+                return meta
+
             effective_title = current.title or (
                 (" ".join(user_text.split())[:40]) if user_text and user_text.strip() else "附件任务"
             )
@@ -426,6 +453,7 @@ class DesktopWebSocketSession:
                 ),
                 data_dir=run.store.path.parent, agent=run.agent, private_roots=self.ctx.private_roots(),
                 attached_skills=attached_skills, record_write=record_write,
+                record_image=record_image,
                 session_title=effective_title,
                 provider_factory=self.ctx.provider_factory,
             )
@@ -484,6 +512,7 @@ class DesktopWebSocketSession:
                             cleanup,
                             current.workspace,
                             on_capture=loop.context.queue_tool_attachment,
+                            on_display_image=record_image,
                             vision_enabled=vision_enabled,
                         )
                         if loop.registry.get(UNITY_APPLY_TOOL):
@@ -540,6 +569,10 @@ class DesktopWebSocketSession:
                         checkpoint_state.usage.add(event.usage)
                         checkpoint_state.task_tokens += event.task_tokens
                         checkpoint_state.turns += 1
+                        if event.ttft_ms is not None:
+                            run_ttft_samples.append(event.ttft_ms)
+                        if event.output_tps is not None:
+                            run_tps_samples.append(event.output_tps)
                         reply = loop.context.messages[-1].content
                         if reply and not response_started:
                             await emit({"type": "text_delta", "text": reply})
@@ -566,6 +599,9 @@ class DesktopWebSocketSession:
                             data["file_change"] = file_change
                             file_change = None
                         await emit(data, save_result=True)
+                        while pending_images:
+                            image_meta = pending_images.pop(0)
+                            await emit({"type": "assistant_image", **image_meta})
                     elif isinstance(event, RunCompleteEvent):
                         if current.workspace and unity_project_context(loop.policy):
                             last_user_idx = max(
@@ -592,6 +628,8 @@ class DesktopWebSocketSession:
                             "total_tokens": checkpoint_state.usage.total_tokens,
                             "duration_ms": int((time.monotonic() - run_started_at) * 1000),
                             "usage": checkpoint_state.usage.model_dump(),
+                            "ttft_ms": run_ttft_samples[-1] if run_ttft_samples else None,
+                            "output_tps": run_tps_samples[-1] if run_tps_samples else None,
                         }
                         transcript.append(complete)
                         run.session = run.store.save(run.session.model_copy(update={

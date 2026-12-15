@@ -2670,6 +2670,241 @@ def test_updater_windows_powershell_swap_preserves_portable_data(tmp_path: Path)
     assert not temp_root.exists()
 
 
+@pytest.mark.asyncio
+async def test_show_image_emits_inline_media_and_serves_via_api(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from fastapi.testclient import TestClient
+
+    from harness.desktop import server
+
+    # Minimal valid 1x1 PNG
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc```\x00\x00"
+        b"\x00\x04\x00\x01\xf6\x178U\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    img_dir = tmp_path / "Assets" / "UI"
+    img_dir.mkdir(parents=True)
+    (img_dir / "banner.png").write_bytes(png_bytes)
+    (img_dir / "not_an_image.txt").write_text("hello", encoding="utf-8")
+
+    provider = MockProvider([
+        ModelResponse(
+            content="我把图发给你看。",
+            tool_calls=[
+                ToolCall(id="img1", name="show_image", arguments={"path": "Assets/UI/banner.png", "caption": "主界面横幅"}),
+                ToolCall(id="img2", name="show_image", arguments={"path": "Assets/UI/not_an_image.txt"}),
+            ],
+        ),
+        ModelResponse(content="已经展示在上面了。"),
+    ])
+    monkeypatch.setattr(server, "create_provider", lambda **kwargs: provider)
+
+    app = server.create_app(default_workspace=tmp_path, default_model="mock-model")
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        with client.websocket_connect("/ws") as ws:
+            initial = ws.receive_json()
+            assert initial["type"] == "session_info"
+            ws.send_json({"type": "set_workspace", "workspace": str(tmp_path)})
+            assert ws.receive_json()["type"] == "session_info"
+            ws.send_json({"type": "user_message", "text": "把 banner.png 发我看看"})
+
+            events = []
+            while True:
+                ev = ws.receive_json()
+                events.append(ev)
+                if ev["type"] == "run_complete":
+                    break
+
+            media_events = [e for e in events if e["type"] == "assistant_image"]
+            assert len(media_events) == 1
+            media = media_events[0]
+            assert media["caption"] == "主界面横幅"
+            assert media["source_path"] == "Assets/UI/banner.png"
+            assert media["url"].startswith("/api/media/")
+
+            # Bad file returned tool error cleanly without emitting assistant_image
+            tool_results = {e["id"]: e for e in events if e["type"] == "tool_result"}
+            assert tool_results["img1"]["is_error"] is False
+            assert tool_results["img2"]["is_error"] is True
+
+            # Serving stored image via HTTP works and rejects invalid filenames
+            resp = client.get(media["url"])
+            assert resp.status_code == 200
+            assert resp.headers["content-type"] == "image/png"
+            assert resp.content == png_bytes
+            assert client.get("/api/media/..%2Fsecret.png").status_code in {400, 404}
+            assert client.get("/api/media/not-a-valid-name.png").status_code == 400
+
+            # Re-opening session replays assistant_image from saved transcript
+            session_id = events[-1]["id"]
+            ws.send_json({"type": "open_session", "id": session_id})
+            reopened = ws.receive_json()
+            assert any(e.get("type") == "assistant_image" and e.get("url") == media["url"] for e in reopened["transcript"])
+
+
+@pytest.mark.asyncio
+async def test_unity_capture_displays_to_user_even_without_vision(tmp_path: Path) -> None:
+    import json
+
+    from harness.desktop.unity_mcp import UnityMcp
+    from harness.mcp.tools import McpArguments
+
+    captures = tmp_path / "Temp" / "HarnessWK_Captures"
+    captures.mkdir(parents=True)
+    jpg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
+    (captures / "editor_test.jpg").write_bytes(jpg_bytes)
+
+    class FakeClient:
+        async def call_tool(self, name: str, arguments: dict) -> str:
+            assert name == "unity_capture_view"
+            return json.dumps({
+                "view": arguments.get("view", "editor"),
+                "window": "Unity Editor",
+                "capture_mode": "window_capture",
+                "path": "Temp/HarnessWK_Captures/editor_test.jpg",
+                "width": 1280,
+                "height": 720,
+            })
+
+    displayed: list[dict] = []
+    captured: list[str] = []
+    unity = UnityMcp()
+    handler = unity._capture_handler(
+        FakeClient(),  # type: ignore[arg-type]
+        tmp_path,
+        on_capture=lambda text, _att: captured.append(text),
+        on_display_image=lambda path, **kw: displayed.append({"path": path, **kw}) or {"shown": True},
+        vision_enabled=False,
+    )
+    out = json.loads(await handler(McpArguments(view="editor")))
+    assert out["shown_to_user"] is True
+    assert out["vision_attached"] is False
+    assert len(displayed) == 1
+    assert "Unity 编辑器主窗口" in displayed[0]["caption"]
+    assert captured == []
+
+
+def test_chat_link_api_open_reveal_and_security(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from urllib.parse import quote
+    from fastapi.testclient import TestClient
+
+    from harness.desktop import http_routes, server
+
+    docs = tmp_path / "Docs"
+    docs.mkdir()
+    plan = docs / "方案文档.md"
+    plan.write_text("# 方案", encoding="utf-8")
+    script = docs / "run.ps1"
+    script.write_text("Write-Host hi", encoding="utf-8")
+
+    opened: list[Path] = []
+    revealed: list[Path] = []
+    urls: list[str] = []
+    monkeypatch.setattr(server, "open_file", lambda p: opened.append(p))
+    monkeypatch.setattr(server, "reveal_file", lambda p: revealed.append(p))
+    monkeypatch.setattr(http_routes.webbrowser, "open", lambda u: urls.append(u) or True)
+
+    app = server.create_app(default_workspace=tmp_path, default_model="mock-model")
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        headers = {"Origin": "http://127.0.0.1"}
+
+        # Relative markdown link with Chinese + #L anchor
+        r1 = client.post("/api/chat/link", headers=headers, json={
+            "action": "open", "href": f"Docs/{quote('方案文档.md')}#L12", "workspace": str(tmp_path),
+        })
+        assert r1.status_code == 200
+        assert opened == [plan.resolve()]
+
+        # file:/// URI with :line suffix -> reveal in folder
+        file_uri = plan.resolve().as_uri() + ":10"
+        r2 = client.post("/api/chat/link", headers=headers, json={
+            "action": "reveal", "href": file_uri, "workspace": str(tmp_path),
+        })
+        assert r2.status_code == 200
+        assert revealed == [plan.resolve()]
+
+        # Executable/script blocked on direct open, allowed on reveal
+        r3 = client.post("/api/chat/link", headers=headers, json={
+            "action": "open", "href": "Docs/run.ps1", "workspace": str(tmp_path),
+        })
+        assert r3.status_code == 400
+        assert "可执行文件" in r3.json()["error"]
+        r4 = client.post("/api/chat/link", headers=headers, json={
+            "action": "reveal", "href": "Docs/run.ps1", "workspace": str(tmp_path),
+        })
+        assert r4.status_code == 200
+        assert revealed[-1] == script.resolve()
+
+        # Traversal outside workspace rejected
+        r5 = client.post("/api/chat/link", headers=headers, json={
+            "action": "open", "href": "../outside.md", "workspace": str(tmp_path),
+        })
+        assert r5.status_code == 400
+
+        # External http/https link allowed, javascript: rejected
+        r6 = client.post("/api/chat/link", headers=headers, json={
+            "action": "external", "href": "https://github.com/isGf/HarnessWK",
+        })
+        assert r6.status_code == 200
+        assert urls == ["https://github.com/isGf/HarnessWK"]
+        r7 = client.post("/api/chat/link", headers=headers, json={
+            "action": "external", "href": "javascript:alert(1)",
+        })
+        assert r7.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_ttft_and_output_tps_recorded_in_trace_and_analytics(tmp_path: Path) -> None:
+    import asyncio
+
+    from harness.desktop.trace_review import cache_analytics
+
+    class StreamingTimedProvider(ModelProvider):
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            await asyncio.sleep(0.06)
+            if stream_callback is not None:
+                await stream_callback("第一段")
+            await asyncio.sleep(0.08)
+            if stream_callback is not None:
+                await stream_callback("第二段")
+            return ModelResponse(
+                content="第一段第二段",
+                usage=Usage(input_tokens=100, output_tokens=40, total_tokens=140, cached_input_tokens=80),
+            )
+
+    policy = SafetyPolicy(workspace_root=tmp_path)
+    registry = ToolRegistry()
+    context = ContextManager(system_prompt="test")
+    trace = TraceLogger(trace_dir=tmp_path / "traces", session_id="speed_sess")
+    loop = AgentLoop(
+        provider=StreamingTimedProvider("mock-speed"),
+        context=context,
+        registry=registry,
+        policy=policy,
+        trace=trace,
+    )
+    turn_events = []
+    async for ev in loop.run("测速度"):
+        if ev.type == "turn_complete":
+            turn_events.append(ev)
+
+    assert len(turn_events) == 1
+    assert turn_events[0].ttft_ms is not None and turn_events[0].ttft_ms >= 30
+    assert turn_events[0].output_tps is not None and turn_events[0].output_tps > 0
+
+    analytics = cache_analytics(tmp_path / "traces" / "speed_sess.jsonl")
+    summary = analytics["summary"]
+    assert summary["latest_ttft_ms"] is not None and summary["latest_ttft_ms"] >= 30
+    assert summary["avg_ttft_ms"] == summary["latest_ttft_ms"]
+    assert summary["latest_tps"] is not None and summary["latest_tps"] > 0
+    assert summary["avg_tps"] is not None and summary["avg_tps"] > 0
+    assert analytics["calls"][0]["ttft_ms"] == summary["latest_ttft_ms"]
+    assert analytics["calls"][0]["output_tps"] == summary["latest_tps"]
+
+
+
+
+
 
 
 

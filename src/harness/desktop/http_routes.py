@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import webbrowser
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -15,7 +17,14 @@ from pydantic import ValidationError
 
 from harness.core.provider import OPENAI_COMPATIBLE_PROVIDERS
 from harness.desktop.model_catalog import fetch_model_ids
-from harness.desktop.runtime import REASONING_EFFORT, STATIC_DIR, DesktopContext, valid_local_origin
+from harness.desktop.runtime import (
+    REASONING_EFFORT,
+    STATIC_DIR,
+    DesktopContext,
+    is_blocked_open_file,
+    resolve_chat_link_target,
+    valid_local_origin,
+)
 from harness.desktop.sessions import AppearancePreferences
 from harness.desktop.unity_mcp import UNITY_MCP_ID, unity_connection
 from harness.mcp.client import McpError
@@ -151,78 +160,6 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
             message = str(exc)
         return JSONResponse({"error": message}, status_code=400)
 
-    def _is_local_request(request: Request, *, require_origin: bool = False) -> bool:
-        if request.url.hostname not in {"127.0.0.1", "localhost", "::1"}:
-            return False
-        if require_origin and not valid_local_origin(request):
-            return False
-        return True
-
-    @app.get("/api/update/check")
-    async def check_update(request: Request) -> JSONResponse:
-        if not _is_local_request(request):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
-        if ctx.updater is None:
-            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
-        try:
-            info = await ctx.updater.check()
-            return JSONResponse({**info, "status": ctx.updater.status()})
-        except httpx.TimeoutException:
-            return JSONResponse({"error": "连接 GitHub 超时，请检查网络或系统代理。"}, status_code=504)
-        except httpx.HTTPStatusError as exc:
-            return JSONResponse({"error": f"GitHub 接口返回 HTTP {exc.response.status_code}。"}, status_code=502)
-        except httpx.HTTPError:
-            return JSONResponse({"error": "无法连接 GitHub，请检查网络或系统代理。"}, status_code=502)
-        except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-
-    @app.get("/api/update/status")
-    async def update_status(request: Request) -> JSONResponse:
-        if not _is_local_request(request):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
-        if ctx.updater is None:
-            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
-        return JSONResponse(ctx.updater.status())
-
-    @app.post("/api/update/start")
-    async def start_update(request: Request) -> JSONResponse:
-        if not _is_local_request(request, require_origin=True):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
-        if ctx.updater is None:
-            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
-        try:
-            state = await ctx.updater.start_download(active_runs=len(ctx.active_sessions))
-            return JSONResponse(state)
-        except httpx.TimeoutException:
-            return JSONResponse({"error": "连接 GitHub 超时，请检查网络或系统代理。"}, status_code=504)
-        except httpx.HTTPError:
-            return JSONResponse({"error": "无法连接 GitHub，请检查网络或系统代理。"}, status_code=502)
-        except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-
-    @app.post("/api/update/apply")
-    async def apply_update(request: Request) -> JSONResponse:
-        if not _is_local_request(request, require_origin=True):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
-        if ctx.updater is None:
-            return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
-        try:
-            state = ctx.updater.apply_and_schedule_exit(active_runs=len(ctx.active_sessions))
-            return JSONResponse(state)
-        except (ValueError, OSError) as exc:
-            return JSONResponse({"error": str(exc)}, status_code=400)
-
-    @app.post("/api/update/open-release")
-    async def open_release_page(request: Request, payload: dict[str, Any]) -> JSONResponse:
-        if not _is_local_request(request, require_origin=True):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
-        raw_url = str(payload.get("url") or "").strip()
-        parsed = urlsplit(raw_url)
-        if parsed.scheme != "https" or (parsed.hostname or "").lower() != "github.com":
-            return JSONResponse({"error": "无效的 GitHub 链接。"}, status_code=400)
-        webbrowser.open(raw_url)
-        return JSONResponse({"opened": True})
-
     @app.post("/api/models/check")
     async def model_check(request: Request, payload: dict[str, Any]) -> JSONResponse:
         if not valid_local_origin(request):
@@ -279,6 +216,70 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
         if require_origin and not valid_local_origin(request):
             return False
         return True
+
+    _MEDIA_FILE_RE = re.compile(r"^[0-9a-f]{32}\.(png|jpg|jpeg|webp|gif)$")
+    _MEDIA_MIME = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+        ".gif": "image/gif",
+    }
+
+    @app.get("/api/media/{filename}", response_model=None)
+    async def get_media(request: Request, filename: str, agent: str = "") -> FileResponse | JSONResponse:
+        if not _is_local_request(request):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        if not _MEDIA_FILE_RE.fullmatch(filename):
+            return JSONResponse({"error": "无效的媒体文件名。"}, status_code=400)
+        if agent:
+            try:
+                loaded = ctx.library.load(agent)
+            except (OSError, ValueError):
+                return JSONResponse({"error": "找不到媒体资源。"}, status_code=404)
+            media_root = (loaded.folder / "media").resolve()
+        else:
+            media_root = (ctx.storage_root / "media").resolve()
+        target = (media_root / filename).resolve()
+        if not target.is_relative_to(media_root) or not target.is_file():
+            return JSONResponse({"error": "找不到媒体资源。"}, status_code=404)
+        return FileResponse(
+            target,
+            media_type=_MEDIA_MIME.get(target.suffix.lower(), "application/octet-stream"),
+            headers={"Cache-Control": "private, max-age=86400"},
+        )
+
+    @app.post("/api/chat/link")
+    async def handle_chat_link(request: Request, payload: dict[str, Any]) -> JSONResponse:
+        if not _is_local_request(request, require_origin=True):
+            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+        action = str(payload.get("action") or "").strip().lower()
+        href = str(payload.get("href") or "").strip()
+        if action == "external":
+            parsed = urlsplit(href)
+            if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                return JSONResponse({"error": "仅支持打开 HTTP 或 HTTPS 网页链接。"}, status_code=400)
+            webbrowser.open(href)
+            return JSONResponse({"ok": True})
+        if action not in {"open", "reveal"}:
+            return JSONResponse({"error": "无效的链接操作。"}, status_code=400)
+        raw_workspace = str(payload.get("workspace") or "").strip()
+        try:
+            workspace = ctx.working_directory(Path(raw_workspace).resolve()) if raw_workspace else None
+            target = resolve_chat_link_target(href, workspace, private_roots=ctx.private_roots())
+            if action == "reveal":
+                ctx.reveal_file_fn(target)
+            elif target.is_dir():
+                ctx.open_directory_fn(target)
+            else:
+                if is_blocked_open_file(target):
+                    raise ValueError("出于安全限制，暂不支持直接运行脚本或可执行文件，请使用「打开文件目录」查看。")
+                ctx.open_file_fn(target)
+            return JSONResponse({"ok": True, "path": str(target)})
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"error": f"无法打开目标：{exc}"}, status_code=400)
 
     @app.get("/api/update/check")
     async def check_update(request: Request) -> JSONResponse:

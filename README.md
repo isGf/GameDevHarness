@@ -35,7 +35,7 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 - **多模型渠道**：支持 OpenAI 兼容接口（DeepSeek、Qwen、NewAPI、Ollama 等）、Anthropic 和 Gemini。每个模型可以单独配置思考强度（`reasoning_effort`）和上下文预算（4k ～ 2M）。
 - **独立 Agent**：每个自建 Agent 有独立的数据目录、默认模型、系统提示词、技能副本（支持检测更新和同步）、长期记忆和权限配置。
 - **权限隔离与 Diff 审阅**：读文件、写文件、Shell 命令分开管控；内置 `edit_file` 支持单次多处修改，改前弹窗审批，改后可在右侧「文件改动」里随时回看历史 Diff。
-- **长对话与容错**：支持推理过程折叠流式渲染、连续只读/改文件步骤自动归组、运行中排队续发消息、从任意历史回复创建分支（Fork）、手动压缩对话、中断后从断点继续，以及 429/502/断流自动重试和只读死循环熔断。
+- **长对话与容错**：支持推理过程折叠流式渲染、连续只读/改文件步骤自动归组、对话流内联发图（内置 `show_image` 工具与点击放大预览）、运行中排队续发消息、从任意历史回复创建分支（Fork）、手动压缩对话、中断后从断点继续，以及 429/502/断流自动重试和只读死循环熔断。
 - **运行记录与用量看板**：右侧「运行记录」按轮展示工具参数与输出；「对话详情」查看上下文窗口占用和缓存命中率变化。
 - **通用 MCP 客户端**：支持 STDIO 和 Streamable HTTP 两种外部 MCP 服务，按 Agent 单独勾选授权工具。
 
@@ -56,7 +56,7 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 | 查询与体检 | `unity_inspector` | 自动放行 | 查看组件、局部/世界 Transform、激活状态、渲染包围盒及序列化字段 |
 | 查询与体检 | `unity_audit_missing` | 自动放行 | 扫描场景或 Prefab 中的 Missing Script 与断链引用 |
 | 查询与体检 | `unity_find_references` | 自动放行 | 按 `.meta` GUID 反查资产在全项目中的引用位置 |
-| 查询与体检 | `unity_capture_view` | 自动放行 | 截取 Scene / Game 视口画面（开启识图时自动附带给模型查看） |
+| 查询与体检 | `unity_capture_view` | 自动放行 | 截取 Scene / Game（含 Overlay UI）/ 整个 Unity 编辑器 / 任意已打开子窗口（Inspector、Hierarchy、Console 等）或离屏相机，并自动在对话流展示 |
 | 编译与运行 | `unity_refresh` | 自动放行 | 触发 `AssetDatabase.Refresh()` 立即导入并编译新改动 |
 | 编译与运行 | `unity_playmode` | 逐次审批 | 查询、进入或退出 Play Mode，便于捕获运行时报错 |
 | 场景编辑预览 | `unity_preview_add_component` | 仅预览 | 预览给选中对象或指定 `object_id` 挂载 MonoBehaviour 并绑定引用 |

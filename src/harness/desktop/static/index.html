@@ -198,6 +198,24 @@
               <span class="settings-status" id="compactContextStatus" role="status"></span>
             </div>
           </div>
+          <div class="speed-board" id="speedBoard">
+            <div class="cache-board-head">
+              <h3>响应速度</h3>
+              <span class="settings-hint" id="speedSampleMeta">暂无数据</span>
+            </div>
+            <div class="speed-grid">
+              <div class="speed-tile">
+                <span class="speed-label">首字耗时 (TTFT)</span>
+                <strong class="speed-value" id="speedLatestTtft">—</strong>
+                <span class="speed-sub" id="speedAvgTtft">均值 —</span>
+              </div>
+              <div class="speed-tile">
+                <span class="speed-label">输出速度 (TPS)</span>
+                <strong class="speed-value" id="speedLatestTps">—</strong>
+                <span class="speed-sub" id="speedAvgTps">均值 —</span>
+              </div>
+            </div>
+          </div>
           <div class="cache-board" id="cacheBoard">
             <div class="cache-board-head">
               <h3>缓存命中率看板</h3>
@@ -808,6 +826,25 @@
       </section>
     </div>
   </dialog>
+
+  <dialog id="imageLightbox" class="image-lightbox" aria-label="图片预览">
+    <div class="image-lightbox-head">
+      <div class="image-lightbox-copy">
+        <strong id="lightboxTitle"></strong>
+        <span id="lightboxMeta"></span>
+      </div>
+      <button type="button" class="button quiet sm" id="closeLightboxBtn">关闭</button>
+    </div>
+    <div class="image-lightbox-stage">
+      <img id="lightboxImg" alt="">
+    </div>
+  </dialog>
+
+  <div id="linkActionMenu" class="link-action-menu" popover="auto" role="menu" aria-label="文件链接操作">
+    <button type="button" class="button quiet link-action-item" id="linkOpenFileBtn" role="menuitem">打开文件</button>
+    <button type="button" class="button quiet link-action-item" id="linkRevealFileBtn" role="menuitem">打开文件目录</button>
+    <p class="link-action-error" id="linkActionError" role="status" hidden></p>
+  </div>
 
   <script src="/static/app.js" defer></script>
 </body>
