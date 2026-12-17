@@ -760,7 +760,7 @@ function userMessage(text, skills = [], attachments = []) {
     appendToEntry(message, bubble);
     if (!isLongByText) {
       requestAnimationFrame(() => {
-        if (content.isConnected && content.scrollHeight > 210) {
+        if (content.isConnected && content.clientWidth >= 180 && content.scrollHeight > 210) {
           attachUserBubbleCollapse(bubble, content, text);
         }
       });
@@ -1428,19 +1428,28 @@ const TOOL_LABELS = {
   read_agent_skill: "读取技能", read_harnesswk_support: "查阅产品手册",
   remember_agent_note: "保存长期记忆",
   unity_selection: "读取 Unity 选中对象",
+  unity_select_object: "选中 Unity 对象",
+  unity_project_info: "读取 Unity 项目信息",
+  unity_find_assets: "搜索 Unity 资产",
+  unity_scene: "管理 Unity 场景",
   unity_console: "查看 Unity 控制台",
   unity_refresh: "刷新 Unity 资产",
   show_image: "展示图片",
+  save_attachment: "保存附件到工作区",
   unity_audit_missing: "扫描缺失脚本与引用",
   unity_find_references: "反查资源引用",
   unity_capture_view: "截取 Unity 画面",
   unity_playmode: "控制 Unity Play Mode",
+  unity_run_tests: "运行 Unity 测试",
+  unity_menu_item: "执行 Unity 菜单命令",
   unity_hierarchy: "浏览 Unity 层级",
   unity_inspector: "检查 Unity 属性",
   unity_preview_add_component: "预览挂载组件",
   unity_preview_set_field: "预览修改组件字段",
   unity_preview_move_object: "预览移动物体",
   unity_preview_transform: "预览调整 Transform",
+  unity_preview_rect_transform: "预览调整 RectTransform",
+  unity_preview_object_meta: "预览修改对象属性",
   unity_preview_create_object: "预览新建物体",
   unity_preview_set_active: "预览切换显隐",
   unity_preview_reparent: "预览调整父级",
@@ -1456,6 +1465,16 @@ function toolPresentation(data) {
   if (data.name === "unity_capture_view") {
     const view = args.view || "scene";
     subject = view === "window" ? (args.window ? `窗口 · ${args.window}` : "窗口列表") : view;
+  } else if (data.name === "unity_select_object") {
+    subject = args.clear ? "清空选中" : (args.asset_path || args.name_contains || args.object_id || "");
+  } else if (data.name === "unity_scene") {
+    subject = [args.action, args.path].filter(Boolean).join(" · ");
+  } else if (data.name === "unity_find_assets") {
+    subject = [args.filter, args.folder].filter(Boolean).join(" · ");
+  } else if (data.name === "unity_run_tests") {
+    subject = [args.action || "run", args.mode, args.filter].filter(Boolean).join(" · ");
+  } else if (data.name === "unity_menu_item") {
+    subject = args.menu_path || "";
   }
   return { label: data.source || (Object.hasOwn(TOOL_LABELS, data.name) ? TOOL_LABELS[data.name] : data.name), subject: String(subject) };
 }
@@ -1468,14 +1487,16 @@ function rawArguments(args) {
 
 const READ_ONLY_TOOLS = new Set([
   "list_dir", "search_files", "read_file", "read_agent_skill", "read_harnesswk_support",
-  "unity_selection", "unity_console", "unity_hierarchy", "unity_inspector",
+  "unity_selection", "unity_select_object", "unity_project_info", "unity_find_assets",
+  "unity_console", "unity_hierarchy", "unity_inspector",
   "unity_audit_missing", "unity_find_references",
 ]);
 const EDIT_TOOLS = new Set(["edit_file", "write_file"]);
 const READ_TOOL_CATEGORY = {
   list_dir: "目录", search_files: "搜索", read_file: "读取",
   read_agent_skill: "技能", read_harnesswk_support: "手册",
-  unity_selection: "选中", unity_console: "Console", unity_hierarchy: "层级",
+  unity_selection: "选中", unity_select_object: "定位", unity_project_info: "项目",
+  unity_find_assets: "资产", unity_console: "Console", unity_hierarchy: "层级",
   unity_inspector: "属性", unity_audit_missing: "体检", unity_find_references: "引用",
 };
 
@@ -2459,10 +2480,15 @@ function handle(data) {
       const summary = element("summary");
       const before = formatCompactTokens(data.before_tokens || 0);
       const after = formatCompactTokens(data.after_tokens || 0);
-      summary.append(makeChevronIcon(), element("span", "", `已压缩历史上下文 · ${before} → ${after} tok（查看交接摘要）`));
+      const prefix = data.auto ? "已自动压缩历史上下文（达到 95% 上限）" : "已压缩历史上下文";
+      summary.append(makeChevronIcon(), element("span", "", `${prefix} · ${before} → ${after} tok（查看交接摘要）`));
       const body = element("div", "compact-card-body", data.summary || "");
       card.append(summary, body);
       stream.append(card);
+      if (!replaying && data.context_status && modelState) {
+        modelState.context_status = data.context_status;
+        renderContextBoard(data.context_status);
+      }
       followLatest();
       break;
     }
@@ -3539,10 +3565,14 @@ removeAgentForm.onsubmit = event => {
   removeAgentDialog.close();
   requestSession({ type: "remove_agent", delete_files });
 };
+let railAnimTimer = 0;
 toggleRailBtn.onclick = () => {
+  clearTimeout(railAnimTimer);
+  document.body.classList.add("rail-animating");
   const collapsed = document.body.classList.toggle("rail-collapsed");
   toggleRailBtn.setAttribute("aria-expanded", String(!collapsed));
   toggleRailBtn.setAttribute("aria-label", collapsed ? "展开侧栏" : "收起侧栏");
+  railAnimTimer = setTimeout(() => document.body.classList.remove("rail-animating"), 190);
 };
 function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, deltaSign = 1 }) {
   if (!handle) return;
@@ -3568,6 +3598,8 @@ function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, de
   let startWidth = 0;
   let dragging = false;
   let dragAnchor = null;
+  let pendingClientX = null;
+  let dragRaf = 0;
 
   handle.addEventListener("pointerdown", event => {
     if (event.button !== 0) return;
@@ -3583,11 +3615,25 @@ function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, de
   });
   handle.addEventListener("pointermove", event => {
     if (!dragging) return;
-    apply(startWidth + (event.clientX - startX) * deltaSign);
-    restoreChatScrollAnchor(dragAnchor);
+    pendingClientX = event.clientX;
+    if (dragRaf) return;
+    dragRaf = requestAnimationFrame(() => {
+      dragRaf = 0;
+      if (!dragging || pendingClientX == null) return;
+      apply(startWidth + (pendingClientX - startX) * deltaSign);
+      restoreChatScrollAnchor(dragAnchor);
+    });
   });
   const finish = event => {
     if (!dragging) return;
+    if (dragRaf) {
+      cancelAnimationFrame(dragRaf);
+      dragRaf = 0;
+    }
+    if (pendingClientX != null) {
+      apply(startWidth + (pendingClientX - startX) * deltaSign);
+      pendingClientX = null;
+    }
     dragging = false;
     restoreChatScrollAnchor(dragAnchor);
     dragAnchor = null;

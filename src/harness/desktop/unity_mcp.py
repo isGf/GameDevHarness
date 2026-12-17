@@ -167,6 +167,21 @@ class UnityMcp:
                     name, description, McpArguments, "write",
                     input_schema=schema, approval_source="Unity · 播放控制",
                 )(tool_handler(client, name))
+            elif name == "unity_scene":
+                registry.register(
+                    name, description, McpArguments, "write",
+                    input_schema=schema, approval_source="Unity · 场景管理",
+                )(tool_handler(client, name))
+            elif name == "unity_run_tests":
+                registry.register(
+                    name, description, McpArguments, "write",
+                    input_schema=schema, approval_source="Unity · 单元测试",
+                )(tool_handler(client, name))
+            elif name == "unity_menu_item":
+                registry.register(
+                    name, description, McpArguments, "write",
+                    input_schema=schema, approval_source="Unity · 菜单命令",
+                )(tool_handler(client, name))
             elif name == "unity_capture_view":
                 registry.register(name, description, McpArguments, input_schema=schema)(
                     self._capture_handler(

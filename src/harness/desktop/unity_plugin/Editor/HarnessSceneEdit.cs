@@ -26,6 +26,12 @@ namespace HarnessWK.UnityEditor
 
         internal HarnessSceneEdit(string projectRoot, GameObject target, MonoScript script,
             string[] fields, UnityEngine.Object[] references)
+            : this(projectRoot, target, script, null, fields, references)
+        {
+        }
+
+        internal HarnessSceneEdit(string projectRoot, GameObject target, MonoScript script, Type explicitType,
+            string[] fields, UnityEngine.Object[] references)
         {
             var actualRoot = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
             if (!string.Equals(Path.GetFullPath(projectRoot).TrimEnd(Path.DirectorySeparatorChar),
@@ -33,46 +39,76 @@ namespace HarnessWK.UnityEditor
                 throw new InvalidOperationException("The editor is open on a different Unity project.");
 
             ValidateTarget(target);
-            componentType = script != null ? script.GetClass() : null;
-            if (componentType == null || componentType.IsAbstract || componentType.ContainsGenericParameters ||
-                !typeof(MonoBehaviour).IsAssignableFrom(componentType))
-                throw new ArgumentException("Select a compiled MonoBehaviour script.");
+            if (script != null)
+            {
+                componentType = script.GetClass();
+                if (componentType == null || componentType.IsAbstract || componentType.ContainsGenericParameters ||
+                    !typeof(MonoBehaviour).IsAssignableFrom(componentType))
+                    throw new ArgumentException("Select a compiled MonoBehaviour script.");
+                scriptPath = AssetDatabase.GetAssetPath(script);
+            }
+            else if (explicitType != null)
+            {
+                if (explicitType.IsAbstract || explicitType.ContainsGenericParameters ||
+                    !typeof(Component).IsAssignableFrom(explicitType) ||
+                    explicitType == typeof(Transform) || explicitType == typeof(RectTransform))
+                    throw new ArgumentException("Select a valid concrete Unity Component type.");
+                componentType = explicitType;
+                scriptPath = "";
+            }
+            else
+            {
+                throw new ArgumentException("Provide either a MonoBehaviour script path or a component_type.");
+            }
 
             if (fields.Length != references.Length || fields.Length > 16 ||
                 new HashSet<string>(fields, StringComparer.Ordinal).Count != fields.Length)
                 throw new ArgumentException("Provide up to 16 distinct field bindings.");
 
             this.target = target;
+            var stage = PrefabStageUtility.GetPrefabStage(target);
             sceneHandle = target.scene.handle;
-            scenePath = target.scene.path;
+            scenePath = stage != null ? stage.assetPath : target.scene.path;
             targetPath = HierarchyPath(target);
             originalComponents = target.GetComponents<Component>();
             this.script = script;
-            scriptPath = AssetDatabase.GetAssetPath(script);
             this.fields = (string[])fields.Clone();
             this.references = (UnityEngine.Object[])references.Clone();
             referenceLabels = new string[references.Length];
 
+            var addSummary = string.IsNullOrEmpty(scriptPath)
+                ? "Add " + componentType.FullName + " (Built-in / Assembly Component)"
+                : "Add " + componentType.FullName + " (" + scriptPath + ")";
             var lines = new List<string>
             {
-                "Project: " + actualRoot, "Scene: " + scenePath, "Target: " + targetPath,
-                "Add " + componentType.FullName + " (" + scriptPath + ")",
+                "Project: " + actualRoot,
+                (stage != null ? "Prefab: " : "Scene: ") + scenePath,
+                "Target: " + targetPath,
+                addSummary,
             };
-            if (PrefabUtility.IsPartOfPrefabInstance(target))
+            if (stage != null)
+            {
+                lines.Add("Scope: Prefab Mode (affects prefab asset on save)");
+            }
+            else if (PrefabUtility.IsPartOfPrefabInstance(target))
             {
                 var prefabSource = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(target);
                 lines.Add("Scope: Scene Prefab Instance (override on this instance only)");
                 if (!string.IsNullOrEmpty(prefabSource))
                     lines.Add("Prefab Source: " + prefabSource);
             }
+            var isMonoBehaviour = typeof(MonoBehaviour).IsAssignableFrom(componentType);
             for (var i = 0; i < fields.Length; i++)
             {
                 ValidateReference(references[i]);
-                var field = FindBindingField(componentType, fields[i]);
-                if (field == null || field.IsStatic || field.IsInitOnly || field.IsNotSerialized ||
-                    (!field.IsPublic && !field.IsDefined(typeof(SerializeField), false)) ||
-                    !field.FieldType.IsInstanceOfType(references[i]))
-                    throw new ArgumentException("Invalid serialized reference field: " + fields[i]);
+                if (isMonoBehaviour)
+                {
+                    var field = FindBindingField(componentType, fields[i]);
+                    if (field == null || field.IsStatic || field.IsInitOnly || field.IsNotSerialized ||
+                        (!field.IsPublic && !field.IsDefined(typeof(SerializeField), false)) ||
+                        !field.FieldType.IsInstanceOfType(references[i]))
+                        throw new ArgumentException("Invalid serialized reference field: " + fields[i]);
+                }
                 referenceLabels[i] = ReferenceLabel(references[i]);
                 lines.Add(fields[i] + " → " + referenceLabels[i]);
             }
@@ -83,13 +119,15 @@ namespace HarnessWK.UnityEditor
         {
             ValidateTarget(target);
             var components = target.GetComponents<Component>();
-            if (target.scene.handle != sceneHandle || target.scene.path != scenePath ||
+            var stage = PrefabStageUtility.GetPrefabStage(target);
+            var currentPath = stage != null ? stage.assetPath : target.scene.path;
+            if (target.scene.handle != sceneHandle || currentPath != scenePath ||
                 HierarchyPath(target) != targetPath || components.Length != originalComponents.Length)
                 throw new InvalidOperationException("The target changed after preview.");
             for (var i = 0; i < components.Length; i++)
                 if (components[i] != originalComponents[i])
                     throw new InvalidOperationException("The target's components changed after preview.");
-            if (script == null || script.GetClass() != componentType || AssetDatabase.GetAssetPath(script) != scriptPath)
+            if (script != null && (script.GetClass() != componentType || AssetDatabase.GetAssetPath(script) != scriptPath))
                 throw new InvalidOperationException("The script changed after preview.");
             for (var i = 0; i < references.Length; i++)
             {
@@ -167,9 +205,17 @@ namespace HarnessWK.UnityEditor
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling)
                 throw new InvalidOperationException("Wait until Unity returns to Edit Mode and finishes compiling.");
-            if (target == null || EditorUtility.IsPersistent(target) || !target.scene.isLoaded ||
-                string.IsNullOrEmpty(target.scene.path) || PrefabStageUtility.GetPrefabStage(target) != null ||
+            if (target == null || EditorUtility.IsPersistent(target) ||
                 (target.hideFlags & (HideFlags.NotEditable | HideFlags.DontSaveInEditor)) != 0)
+                throw new InvalidOperationException("Select an editable GameObject in a loaded, saved scene or open Prefab Mode.");
+            var stage = PrefabStageUtility.GetPrefabStage(target);
+            if (stage != null)
+            {
+                if (string.IsNullOrEmpty(stage.assetPath))
+                    throw new InvalidOperationException("Open a saved Prefab asset in Prefab Mode.");
+                return;
+            }
+            if (!target.scene.isLoaded || string.IsNullOrEmpty(target.scene.path))
                 throw new InvalidOperationException("Select an editable GameObject in a loaded, saved scene.");
         }
 
@@ -177,7 +223,7 @@ namespace HarnessWK.UnityEditor
         {
             const BindingFlags flags = BindingFlags.Public | BindingFlags.NonPublic |
                 BindingFlags.Instance | BindingFlags.DeclaredOnly;
-            for (; type != typeof(MonoBehaviour); type = type.BaseType)
+            for (; type != null && type != typeof(Component) && type != typeof(UnityEngine.Object); type = type.BaseType)
             {
                 var field = type.GetField(name, flags);
                 if (field != null)

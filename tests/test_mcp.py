@@ -770,3 +770,135 @@ def test_unity_plugin_install_handles_empty_dir_and_windows_replace_lock(tmp_pat
     assert unity_project.unity_plugin_status(policy) == "up_to_date"
     assert not list(editor_dir.glob("*.tmp"))
 
+
+def test_unity_relay_new_editor_tools_validation_and_dispatch(tmp_path, monkeypatch):
+    calls: list[tuple[str, dict]] = []
+
+    def fake_exchange(proj, op, args):
+        calls.append((op, dict(args)))
+        return {"ok": True, "op": op}
+
+    monkeypatch.setattr(unity_relay, "exchange", fake_exchange)
+
+    listed = unity_relay.respond("tools/list", {}, tmp_path)["tools"]
+    names = {item["name"] for item in listed}
+    assert len(names) == 28
+    for expected in (
+        "unity_select_object",
+        "unity_project_info",
+        "unity_find_assets",
+        "unity_scene",
+        "unity_preview_rect_transform",
+        "unity_preview_object_meta",
+        "unity_run_tests",
+        "unity_menu_item",
+    ):
+        assert expected in names
+
+    # unity_select_object requires selector and defaults ping=True
+    assert unity_relay.respond("tools/call", {"name": "unity_select_object", "arguments": {}}, tmp_path).get("isError")
+    res = unity_relay.respond(
+        "tools/call",
+        {"name": "unity_select_object", "arguments": {"name_contains": "Main Camera", "focus_scene_view": True}},
+        tmp_path,
+    )
+    assert not res.get("isError")
+    assert calls[-1] == ("unity_select_object", {"name_contains": "Main Camera", "focus_scene_view": True, "ping": True})
+
+    # unity_project_info & unity_find_assets
+    assert not unity_relay.respond("tools/call", {"name": "unity_project_info", "arguments": {}}, tmp_path).get("isError")
+    assert not unity_relay.respond(
+        "tools/call",
+        {"name": "unity_find_assets", "arguments": {"filter": "t:Prefab", "folder": "Assets/Prefabs"}},
+        tmp_path,
+    ).get("isError")
+
+    # unity_scene validation
+    assert unity_relay.respond("tools/call", {"name": "unity_scene", "arguments": {"action": "open"}}, tmp_path).get("isError")
+    assert not unity_relay.respond(
+        "tools/call",
+        {"name": "unity_scene", "arguments": {"action": "open_prefab", "path": "Assets/Prefabs/Hero.prefab"}},
+        tmp_path,
+    ).get("isError")
+
+    # unity_preview_rect_transform sets has_* flags and validates Vec2/Vec3
+    base_target = {"scope": "scene", "path": "Assets/Scenes/Main.unity", "object_id": "42"}
+    assert unity_relay.respond("tools/call", {"name": "unity_preview_rect_transform", "arguments": base_target}, tmp_path).get("isError")
+    assert unity_relay.respond(
+        "tools/call",
+        {"name": "unity_preview_rect_transform", "arguments": {**base_target, "size_delta": {"x": 100}}},
+        tmp_path,
+    ).get("isError")
+    res = unity_relay.respond(
+        "tools/call",
+        {"name": "unity_preview_rect_transform", "arguments": {**base_target, "anchored_position": {"x": 10, "y": -20}, "size_delta": {"x": 320, "y": 48}}},
+        tmp_path,
+    )
+    assert not res.get("isError")
+    assert calls[-1][1]["has_anchored_position"] is True
+    assert calls[-1][1]["has_size_delta"] is True
+    assert "has_pivot" not in calls[-1][1]
+
+    # unity_preview_object_meta sets has_* flags
+    assert unity_relay.respond("tools/call", {"name": "unity_preview_object_meta", "arguments": base_target}, tmp_path).get("isError")
+    res = unity_relay.respond(
+        "tools/call",
+        {"name": "unity_preview_object_meta", "arguments": {**base_target, "tag": "Player", "layer": "UI", "is_static": True}},
+        tmp_path,
+    )
+    assert not res.get("isError")
+    assert calls[-1][1]["has_tag"] is True
+    assert calls[-1][1]["has_layer"] is True
+    assert calls[-1][1]["has_is_static"] is True
+    assert "has_name" not in calls[-1][1]
+
+    # unity_preview_add_component supports built-in component_type without script
+    assert unity_relay.respond(
+        "tools/call",
+        {"name": "unity_preview_add_component", "arguments": {**base_target}},
+        tmp_path,
+    ).get("isError")
+    res = unity_relay.respond(
+        "tools/call",
+        {"name": "unity_preview_add_component", "arguments": {**base_target, "component_type": "CanvasGroup"}},
+        tmp_path,
+    )
+    assert not res.get("isError")
+    assert calls[-1][1]["component_type"] == "CanvasGroup"
+    assert calls[-1][1]["bindings"] == []
+
+    # unity_run_tests & unity_menu_item
+    res = unity_relay.respond(
+        "tools/call",
+        {"name": "unity_run_tests", "arguments": {"mode": "edit", "filter": "LoginTests"}},
+        tmp_path,
+    )
+    assert not res.get("isError")
+    assert calls[-1][1]["action"] == "run"
+    assert unity_relay.respond("tools/call", {"name": "unity_menu_item", "arguments": {"menu_path": "  "}}, tmp_path).get("isError")
+    assert not unity_relay.respond(
+        "tools/call",
+        {"name": "unity_menu_item", "arguments": {"menu_path": "Tools/Build/Refresh"}},
+        tmp_path,
+    ).get("isError")
+
+
+def test_unity_plugin_upgrade_adds_extras_script(tmp_path):
+    from harness.desktop import unity_project
+    from harness.safety.policy import SafetyPolicy
+
+    for name in ("Assets", "Packages", "ProjectSettings"):
+        (tmp_path / name).mkdir(parents=True)
+    (tmp_path / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.62f3c1\n", encoding="utf-8")
+    policy = SafetyPolicy(tmp_path)
+
+    assert unity_project.install_unity_plugin(policy) is True
+    extras = tmp_path / "Assets" / "HarnessWK" / "Editor" / "HarnessEditorExtras.cs"
+    assert extras.is_file()
+    extras.unlink()
+    assert unity_project.unity_plugin_status(policy) == "update_available"
+    assert unity_project.install_unity_plugin(policy) is True
+    assert extras.is_file()
+    assert unity_project.unity_plugin_status(policy) == "up_to_date"
+
+

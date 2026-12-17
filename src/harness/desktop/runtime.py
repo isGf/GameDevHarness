@@ -309,6 +309,9 @@ def resolve_input_budget(session: Session, provider: Any | None = None) -> int:
     return DEFAULT_CONTEXT_BUDGET
 
 
+AUTO_COMPACT_THRESHOLD = 0.95
+
+
 def estimate_session_context(
     session: Session,
     agent: Agent | None,
@@ -330,6 +333,28 @@ def estimate_session_context(
         "message_count": len(session.messages),
         "can_compact": len(session.messages) >= 4 and not running,
     }
+
+
+def should_auto_compact(
+    session: Session,
+    agent: Agent | None,
+    *,
+    incoming_text: str = "",
+    incoming_attachments: list[Attachment] | None = None,
+    threshold: float = AUTO_COMPACT_THRESHOLD,
+) -> tuple[bool, dict[str, Any]]:
+    """Return whether prior history should be auto-compacted before running the next turn."""
+    status = estimate_session_context(session, agent, running=False)
+    clean_messages = trim_dangling_tool_calls(session.messages)
+    if len(clean_messages) < 4 or status["budget"] <= 0:
+        return False, status
+    incoming_cost = (
+        message_cost(Message(role="user", content=incoming_text, attachments=list(incoming_attachments or ())))
+        if (incoming_text or incoming_attachments)
+        else 0
+    )
+    trigger_at = int(status["budget"] * threshold)
+    return (status["used_tokens"] + incoming_cost) >= trigger_at, status
 
 
 _COMPACT_SYSTEM_PROMPT = (
@@ -546,6 +571,112 @@ class ShowImageArgs(BaseModel):
     caption: str = Field(default="", max_length=240, description="Optional short caption shown below the image in chat.")
 
 
+class SaveAttachmentArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, description="Workspace-relative destination file path, e.g. Assets/AllAssets/g/screen.png.")
+    attachment_name: str = Field(
+        default="",
+        description="Optional filename of the user attachment to save; leave empty to save the latest attachment.",
+    )
+    attachment_index: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional 1-based index when the latest attachment message contains multiple attachments.",
+    )
+    overwrite: bool = Field(default=False, description="Set true to overwrite an existing file at path.")
+
+
+def resolve_session_attachment(
+    messages: list[Message],
+    *,
+    attachment_name: str = "",
+    attachment_index: int | None = None,
+) -> Attachment:
+    """Locate a user-supplied chat attachment from session history (newest message first)."""
+    user_groups = [msg.attachments for msg in reversed(messages) if msg.role == "user" and msg.attachments]
+    if not user_groups:
+        raise ValueError("当前对话中没有找到可保存的用户附件。")
+
+    query = attachment_name.strip()
+    if query:
+        query_lower = query.lower()
+        query_base = Path(query).name.lower()
+        for group in user_groups:
+            for part in group:
+                if part.name.lower() == query_lower:
+                    return part
+        for group in user_groups:
+            for part in group:
+                if Path(part.name).name.lower() == query_base:
+                    return part
+        available = list(dict.fromkeys(part.name for group in user_groups for part in group))
+        raise ValueError(f"找不到名为 {query!r} 的附件。当前对话可用附件：{', '.join(available)}")
+
+    latest = user_groups[0]
+    if attachment_index is not None:
+        if attachment_index < 1 or attachment_index > len(latest):
+            raise ValueError(
+                f"最近一条带附件的消息共有 {len(latest)} 个附件，请传入 1 到 {len(latest)} 的 attachment_index。"
+            )
+        return latest[attachment_index - 1]
+    if len(latest) == 1:
+        return latest[0]
+    listing = ", ".join(f"{idx}: {part.name}" for idx, part in enumerate(latest, start=1))
+    raise ValueError(f"最近一条消息包含多个附件，请指定 attachment_name 或 attachment_index（{listing}）。")
+
+
+def write_attachment_to_workspace(
+    policy: SafetyPolicy,
+    attachment: Attachment,
+    dest_path: str,
+    *,
+    overwrite: bool = False,
+    record_write: Callable[[FileVersion, FileVersion], None] | None = None,
+) -> dict[str, Any]:
+    """Safely write a chat attachment's raw bytes into the workspace under SafetyPolicy."""
+    resolved = policy.resolve_path(dest_path)
+    if resolved.exists():
+        if resolved.is_dir():
+            raise ValueError(f"目标路径是目录，无法写入文件：{dest_path}")
+        if not overwrite:
+            raise ValueError(f"目标文件已存在：{dest_path}。如需覆盖请传入 overwrite=true。")
+    if attachment.is_image:
+        try:
+            raw = base64.b64decode(attachment.data, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError(f"附件 {attachment.name} 的图片数据损坏，无法保存。") from exc
+    else:
+        raw = attachment.data.encode("utf-8")
+
+    before = FileVersion.read(resolved)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    tmp = resolved.parent / f".{resolved.name}.{uuid4().hex[:8]}.tmp"
+    try:
+        tmp.write_bytes(raw)
+        tmp.replace(resolved)
+    except Exception:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+    after = FileVersion.read(resolved)
+    if record_write is not None:
+        record_write(before, after)
+    try:
+        rel = resolved.relative_to(policy.workspace_root).as_posix()
+    except ValueError:
+        rel = resolved.name
+    return {
+        "saved": True,
+        "path": rel,
+        "attachment_name": attachment.name,
+        "media_type": attachment.media_type,
+        "size_bytes": len(raw),
+    }
+
+
 def _detect_image_format(raw: bytes) -> tuple[str, str]:
     if raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return ".png", "image/png"
@@ -633,6 +764,7 @@ def build_session_loop(
         excluded_roots=private_roots,
     )
     registry = ToolRegistry()
+    context_holder: list[ContextManager] = []
     prompt = [DEFAULT_SYSTEM_PROMPT]
     if session.workspace:
         register_fs_tools(registry, policy, record_write=record_write)
@@ -642,6 +774,29 @@ def build_session_loop(
             registry.disable("read_file", "list_dir", "search_files")
         if permissions and permissions.write_files == "deny":
             registry.disable("write_file", "edit_file")
+        if permissions is None or permissions.write_files != "deny":
+            @registry.register(
+                "save_attachment",
+                "Save an image or text file attached by the user in chat directly to a workspace path (supports binary PNG/JPEG/WebP and UTF-8 files).",
+                SaveAttachmentArgs,
+                "write",
+                approval_source="保存聊天附件",
+            )
+            def save_attachment(args: SaveAttachmentArgs) -> str:
+                messages = context_holder[0].messages if context_holder else list(session.messages)
+                part = resolve_session_attachment(
+                    messages,
+                    attachment_name=args.attachment_name,
+                    attachment_index=args.attachment_index,
+                )
+                meta = write_attachment_to_workspace(
+                    policy,
+                    part,
+                    args.path,
+                    overwrite=args.overwrite,
+                    record_write=record_write,
+                )
+                return json.dumps(meta, ensure_ascii=False)
         if record_image is not None and (permissions is None or permissions.read_files):
             @registry.register(
                 "show_image",
@@ -693,6 +848,9 @@ def build_session_loop(
             "whenever possible instead of issuing them one by one. "
             "When the user asks to see an image file from the workspace (or after generating/exporting a plot or image), "
             "call show_image to render it inline in the conversation. "
+            "When the user attaches an image or file in chat and wants it saved, imported, or used inside the workspace "
+            "(for example as a Unity texture or config asset), call save_attachment(path=..., attachment_name=...) directly "
+            "instead of asking the user to save the file manually. "
             "When referencing or creating local files in your reply, use standard workspace-relative Markdown links "
             "(for example [plan.md](Docs/plan.md)) so the user can open or locate them directly."
         )
@@ -762,6 +920,7 @@ def build_session_loop(
         input_budget=resolve_input_budget(session, provider),
     )
     context.messages = list(session.messages)
+    context_holder.append(context)
     return AgentLoop(
         provider=provider,
         context=context,

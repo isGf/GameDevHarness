@@ -56,6 +56,7 @@ from harness.desktop.memory import (
     update_memory_entry,
 )
 from harness.desktop.runtime import (
+    AUTO_COMPACT_THRESHOLD,
     BUILTIN_SKILLS,
     BUILTIN_UNITY_SKILL,
     MARKDOWN,
@@ -73,6 +74,7 @@ from harness.desktop.runtime import (
     profile_is_current,
     profile_supports_images,
     save_display_image,
+    should_auto_compact,
     trim_dangling_tool_calls,
 )
 from harness.desktop.sessions import ModelProfile, RunCheckpoint, Session, SessionConflict, SessionStore
@@ -415,6 +417,56 @@ class DesktopWebSocketSession:
                     {"type": "error", "error": "之前的工作目录已不可用，请在对话顶部重新选择。", **self.interrupted_state(run)},
                 )
                 return
+
+            if user_text is not None and current.checkpoint is None:
+                need_compact, before_status = should_auto_compact(
+                    current,
+                    run.agent,
+                    incoming_text=user_text,
+                    incoming_attachments=attachments,
+                )
+                if need_compact:
+                    clean_messages = trim_dangling_tool_calls(current.messages)
+                    pct = int(round(AUTO_COMPACT_THRESHOLD * 100))
+                    await self.send_run(
+                        run,
+                        {"type": "run_status", "message": f"上下文已达 {pct}% 上限，正在自动压缩早期对话…"},
+                    )
+                    try:
+                        compact_provider = self.ctx.provider_factory(
+                            provider_name=current.provider,
+                            model=current.model,
+                            base_url=current.base_url or None,
+                            api_key=api_key_for(current),
+                        )
+                        new_messages, summary = await compact_session_messages(
+                            clean_messages,
+                            provider=compact_provider,
+                        )
+                    except Exception:
+                        new_messages, summary = None, ""
+                    if new_messages is not None:
+                        updated_draft = current.model_copy(update={"messages": new_messages, "checkpoint": None})
+                        after_status = estimate_session_context(updated_draft, run.agent, running=False)
+                        notice = {
+                            "type": "context_compacted",
+                            "auto": True,
+                            "before_tokens": before_status["used_tokens"],
+                            "after_tokens": after_status["used_tokens"],
+                            "before_messages": len(clean_messages),
+                            "after_messages": len(new_messages),
+                            "summary": summary,
+                        }
+                        transcript.append(notice)
+                        current = current.model_copy(update={
+                            "messages": new_messages,
+                            "transcript": [dict(ev) for ev in transcript],
+                            "checkpoint": None,
+                        })
+                        run.session = run.store.save(current) if current.revision else current
+                        current = run.session
+                        await self.send_run(run, {**notice, "context_status": after_status})
+
             unity = UnityMcp()
             pending_images: list[dict[str, Any]] = []
             run_ttft_samples: list[int] = []

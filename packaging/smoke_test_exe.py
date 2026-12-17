@@ -37,7 +37,11 @@ def test_unity_relay(exe: Path) -> int:
         r2 = json.loads(lines[1])
         assert r1["id"] == 1 and "protocolVersion" in r1["result"], r1
         tools = [t["name"] for t in r2["result"]["tools"]]
-        for expected in ("unity_selection", "unity_refresh", "unity_audit_missing", "unity_capture_view", "unity_playmode"):
+        for expected in (
+            "unity_selection", "unity_select_object", "unity_project_info", "unity_find_assets",
+            "unity_scene", "unity_refresh", "unity_audit_missing", "unity_capture_view",
+            "unity_playmode", "unity_run_tests", "unity_menu_item",
+        ):
             assert expected in tools, f"Missing tool {expected} in {tools}"
         return len(tools)
     finally:
@@ -65,6 +69,7 @@ def test_server_and_assets(exe: Path) -> None:
         "harness/desktop/static/app.js",
         "harness/desktop/builtin_skills/unity-development/SKILL.md",
         "harness/desktop/unity_plugin/Editor/HarnessEditorAudit.cs",
+        "harness/desktop/unity_plugin/Editor/HarnessEditorExtras.cs",
     ):
         assert (internal / rel).is_file(), f"Missing bundled asset: {rel}"
 

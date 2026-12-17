@@ -22,6 +22,7 @@ SHIPPED_SCRIPT_HASHES = {
         "81364ca1d24a1871e46abecc9bab64033a9d7af85c27e4a9ae51c0d41bf8465b",
         "03612a852ad3416680506320ca5abcefc5c6a9c14423de4ef6913a9c6964ace1",
         "a974394c47c4143ebd3f4f303e0835c52711d1cbbbb97824429dc13beee44db7",
+        "69c3b74da6a42bf008e30f70f68dd2be7018bdf0a9c0887f2a7f1bad41bbdafe",
     },
     "HarnessEditorAudit.cs": {
         "c164eccf55c22a2a1630a62eac49387e03754db8a16cf041932882c8e930311d",
@@ -32,12 +33,19 @@ SHIPPED_SCRIPT_HASHES = {
     "HarnessEditorOperations.cs": {
         "52cbaa25b26a5f3a7a57b3b9aceea100ca02dd1fad785b52af837187740d67e3",
         "78c0d9d98a7a328d0f1d236c9a0f52f52b9a2b9fcc0eaef53d8abfd0273b2858",
+        "10792bcb97b117a37af9f59c44c544a9167c5ee64effcaa4573e493e115f447f",
     },
     "HarnessSceneEdit.cs": {
         "ef7fc7a6f4d19d07d24544f46c60287cd12f1653a10bda810788ff47e8b3c8da",
+        "62bb823d03362f376b3cbf5e0e4be55d771d2b2cebb4756c8f831d8acbe7badd",
     },
 }
-ADDED_SCRIPTS = {"HarnessEditorOperations.cs", "HarnessEditorConsole.cs", "HarnessEditorAudit.cs"}
+ADDED_SCRIPTS = {
+    "HarnessEditorOperations.cs",
+    "HarnessEditorConsole.cs",
+    "HarnessEditorAudit.cs",
+    "HarnessEditorExtras.cs",
+}
 
 
 def _script_install_order(name: str) -> tuple[int, str]:

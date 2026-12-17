@@ -2902,6 +2902,170 @@ async def test_ttft_and_output_tps_recorded_in_trace_and_analytics(tmp_path: Pat
     assert analytics["calls"][0]["output_tps"] == summary["latest_tps"]
 
 
+@pytest.mark.asyncio
+async def test_save_attachment_writes_binary_image_and_enforces_safety(tmp_path):
+    import base64
+    from harness.core.types import Attachment, Message
+    from harness.desktop.agents import Agent, AgentPermissions
+    from harness.desktop.runtime import (
+        build_session_loop,
+        resolve_session_attachment,
+        write_attachment_to_workspace,
+    )
+    from harness.desktop.sessions import Session
+    from harness.safety.policy import SafetyPolicy
+
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\nIDATx\x9cc\x00\x01"
+        b"\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    img_att = Attachment(name="image.png", media_type="image/png", data=base64.b64encode(png_bytes).decode("ascii"))
+    txt_att = Attachment(name="notes.txt", media_type="text/plain", data="hello world")
+
+    workspace = tmp_path / "proj"
+    workspace.mkdir()
+    policy = SafetyPolicy(workspace)
+    recorded: list[tuple] = []
+
+    # Single attachment resolves automatically without attachment_name
+    picked = resolve_session_attachment([Message(role="user", content="save it", attachments=[img_att])])
+    assert picked.name == "image.png"
+
+    meta = write_attachment_to_workspace(
+        policy, picked, "Assets/AllAssets/g/screen.png",
+        record_write=lambda b, a: recorded.append((b, a)),
+    )
+    saved = workspace / "Assets" / "AllAssets" / "g" / "screen.png"
+    assert saved.read_bytes() == png_bytes
+    assert meta["saved"] is True and meta["size_bytes"] == len(png_bytes)
+    assert len(recorded) == 1
+
+    # Refuses overwrite by default, allows when overwrite=True
+    with pytest.raises(ValueError, match="已存在"):
+        write_attachment_to_workspace(policy, picked, "Assets/AllAssets/g/screen.png")
+    write_attachment_to_workspace(policy, txt_att, "Assets/AllAssets/g/screen.png", overwrite=True)
+    assert saved.read_text(encoding="utf-8") == "hello world"
+
+    # Blocks escaping workspace
+    with pytest.raises(Exception):
+        write_attachment_to_workspace(policy, picked, "../escape.png")
+
+    # Multiple attachments require name or index
+    multi_msgs = [Message(role="user", content="two", attachments=[img_att, txt_att])]
+    with pytest.raises(ValueError, match="多个附件"):
+        resolve_session_attachment(multi_msgs)
+    assert resolve_session_attachment(multi_msgs, attachment_index=2).name == "notes.txt"
+    assert resolve_session_attachment(multi_msgs, attachment_name="image.png").name == "image.png"
+
+    # Registered in build_session_loop only when write_files != deny
+    session = Session(provider="openai", model="gpt-test", workspace=workspace, messages=[
+        Message(role="user", content="use it", attachments=[img_att]),
+    ])
+    fake_provider = MockProvider([ModelResponse(content="done")])
+    loop = build_session_loop(
+        session, True, lambda _tc, _r: asyncio.sleep(0, result=True),
+        data_dir=tmp_path / ".harnesswk", agent=None, private_roots=(),
+        provider_factory=lambda **_kw: fake_provider,
+    )
+    assert loop.registry.get("save_attachment") is not None
+    res = await loop.registry.execute(ToolCall(id="sa1", name="save_attachment", arguments={"path": "Assets/out.png"}))
+    assert not res.is_error
+    assert (workspace / "Assets" / "out.png").read_bytes() == png_bytes
+
+    denied_agent = Agent(
+        id="ro-agent", name="RO", folder=tmp_path / "agent_ro",
+        permissions=AgentPermissions(read_files=True, write_files="deny", shell="deny"),
+    )
+    (tmp_path / "agent_ro").mkdir()
+    loop_denied = build_session_loop(
+        session, False, lambda _tc, _r: asyncio.sleep(0, result=False),
+        data_dir=tmp_path / ".harnesswk", agent=denied_agent, private_roots=(),
+        provider_factory=lambda **_kw: fake_provider,
+    )
+    assert loop_denied.registry.get("save_attachment") is None
+
+
+def test_auto_compaction_triggers_at_95_percent_threshold(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.core.types import Message
+    from harness.desktop import server
+    from harness.desktop.runtime import AUTO_COMPACT_THRESHOLD, should_auto_compact
+    from harness.desktop.sessions import Session, SessionStore
+
+    assert AUTO_COMPACT_THRESHOLD == 0.95
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    # Build a session whose estimated tokens cross 95% of a 4096-token budget
+    big_chunk = "Unity Scene Architecture details and C# script notes. " * 220
+    seeded_messages = [
+        Message(role="user", content="第一轮：" + big_chunk),
+        Message(role="assistant", content="第一轮回复：" + big_chunk),
+        Message(role="user", content="第二轮：" + big_chunk),
+        Message(role="assistant", content="第二轮回复：" + big_chunk),
+    ]
+    sess_low = Session(provider="openai", model="gpt-4o", context_budget=100_000, messages=seeded_messages)
+    need_low, _ = should_auto_compact(sess_low, None, incoming_text="继续")
+    assert need_low is False
+
+    sess_high = Session(provider="openai", model="gpt-4o", context_budget=4096, messages=seeded_messages)
+    need_high, status_high = should_auto_compact(sess_high, None, incoming_text="继续推进")
+    assert need_high is True
+    assert status_high["budget"] == 4096
+
+    # End-to-end WebSocket turn verifies automatic compaction runs before answering
+    store_dir = tmp_path / ".harnesswk"
+    store_dir.mkdir(parents=True)
+    provider_calls = 0
+
+    class CompactingFakeProvider(ModelProvider):
+        def __init__(self, provider_name="openai", model="gpt-4o", **_kw):
+            super().__init__(model=model)
+            self.name = provider_name
+
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None, thinking_callback=None):
+            nonlocal provider_calls
+            provider_calls += 1
+            if tools is None:
+                return ModelResponse(content="## 交接摘要\n已完成前期调研。", usage=Usage(input_tokens=500, output_tokens=40))
+            if stream_callback:
+                await stream_callback("收到，基于压缩摘要继续。")
+            return ModelResponse(content="收到，基于压缩摘要继续。", usage=Usage(input_tokens=200, output_tokens=20))
+
+    monkeypatch.setattr(server, "create_provider", CompactingFakeProvider)
+    app = server.create_app(default_workspace=tmp_path)
+    store = SessionStore(store_dir / "sessions.sqlite3")
+    saved = store.save(Session(
+        title="AutoCompactTest",
+        provider="openai",
+        model="gpt-4o",
+        context_budget=4096,
+        messages=seeded_messages,
+        transcript=[{"type": "user_message", "text": "第一轮"}],
+    ))
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "open_session", "id": saved.id})
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "继续下一步"})
+            events = []
+            while True:
+                ev = ws.receive_json()
+                events.append(ev)
+                if ev["type"] in {"run_complete", "error"}:
+                    break
+
+    compacted_events = [e for e in events if e["type"] == "context_compacted"]
+    assert len(compacted_events) == 1
+    assert compacted_events[0]["auto"] is True
+    assert "context_status" in compacted_events[0]
+    assert compacted_events[0]["after_tokens"] < compacted_events[0]["before_tokens"]
+    assert events[-1]["type"] == "run_complete"
+    assert provider_calls >= 2
+
+
+
 
 
 

@@ -34,6 +34,7 @@ OFFSET = {"type": "integer", "minimum": 0}
 SCOPE = {"type": "string", "enum": ["scene", "prefab_asset"]}
 TARGET = {"scope": SCOPE, "path": STRING, "object_id": STRING}
 POSITION = object_schema(dict.fromkeys(("x", "y", "z"), {"type": "number"}))
+VEC2 = object_schema(dict.fromkeys(("x", "y"), {"type": "number"}))
 OBJECT_REF = {
     "type": "object",
     "additionalProperties": False,
@@ -49,6 +50,8 @@ PREVIEW_TOOLS = {
     "unity_preview_set_field",
     "unity_preview_move_object",
     "unity_preview_transform",
+    "unity_preview_rect_transform",
+    "unity_preview_object_meta",
     "unity_preview_create_object",
     "unity_preview_set_active",
     "unity_preview_reparent",
@@ -61,6 +64,56 @@ TOOLS = {
         "读取当前会话项目的 Unity 选中对象，返回层级路径和预览所需的 selection 标识。"
         "层级路径中的 [数字] 是从 0 开始的同级序号。回复用户时报告对象和场景即可。",
         object_schema({}),
+    ),
+    "unity_select_object": (
+        "在 Unity 编辑器中选中指定场景对象或 Project 资产，自动刷新 Inspector 面板，可选在 Hierarchy/Project 高亮（ping，默认 true）并在 Scene View 聚焦（focus_scene_view，相当于按 F）。"
+        "支持按 object_id、name_contains（场景对象名称/路径关键词）、asset_path（Assets/... 资源路径）选中，或传 clear=true 清空选中。"
+        "选中后紧接着调用 unity_capture_view(view=\"window\", window=\"Inspector\") 即可直接截取该对象的 Inspector 画面。",
+        object_schema(
+            {
+                "scope": SCOPE,
+                "path": STRING,
+                "object_id": STRING,
+                "name_contains": STRING,
+                "asset_path": STRING,
+                "clear": {"type": "boolean"},
+                "focus_scene_view": {"type": "boolean"},
+                "ping": {"type": "boolean"},
+            },
+            optional=("scope", "path", "object_id", "name_contains", "asset_path", "clear", "focus_scene_view", "ping"),
+        ),
+    ),
+    "unity_project_info": (
+        "只读获取当前 Unity 项目环境与配置：Unity 版本、Build Target、渲染管线（Built-in / URP / HDRP）、"
+        "已加载场景与脏状态、当前 Prefab Mode、Build Settings 场景列表以及全部可用 Tags 与 Layers。",
+        object_schema({}),
+    ),
+    "unity_find_assets": (
+        "通过 Unity AssetDatabase 搜索项目资源（支持原生语法如 t:Prefab、t:Material、t:Scene、t:AudioClip、t:Texture2D、t:ScriptableObject 或名称关键词）。"
+        "可指定 Assets 子目录 folder，支持 offset / max_results 分页。",
+        object_schema(
+            {
+                "filter": STRING,
+                "folder": STRING,
+                "offset": OFFSET,
+                "max_results": {"type": "integer", "minimum": 1, "maximum": 100},
+            },
+            optional=("filter", "folder", "offset", "max_results"),
+        ),
+    ),
+    "unity_scene": (
+        "管理 Unity 场景与 Prefab Mode（action 可选 list / open / save / open_prefab / close_prefab）。"
+        "open 支持 mode=single（默认）或 additive；存在未保存改动时默认拒绝切换以防丢失，传 save_current=true 可先自动保存。"
+        "open_prefab 可直接在 Unity 打开指定 Assets/...prefab 进入 Prefab Mode，修改后再用 save 保存或 close_prefab 退出。",
+        object_schema(
+            {
+                "action": {"type": "string", "enum": ["list", "open", "save", "open_prefab", "close_prefab"]},
+                "path": STRING,
+                "mode": {"type": "string", "enum": ["single", "additive"]},
+                "save_current": {"type": "boolean"},
+            },
+            optional=("path", "mode", "save_current"),
+        ),
     ),
     "unity_console": (
         "读取插件运行期间记录的 Unity Console 和编译状态。首次读取可省略 offset，"
@@ -134,9 +187,9 @@ TOOLS = {
         ),
     ),
     "unity_inspector": (
-        "从层级返回的对象 ID 查询组件、完整局部与世界 Transform（位置/旋转/缩放）、激活状态、父级信息、"
-        "渲染包围盒（has_bounds/bounds_center/bounds_size）及来源 Prefab。传 component_index 查看该组件的"
-        "可见序列化字段，传 next_offset 翻页。",
+        "从层级返回的对象 ID 查询组件、完整局部与世界 Transform（位置/旋转/缩放）、UI RectTransform（如存在）、"
+        "激活状态、Tag、Layer、Static 标记、父级信息、渲染包围盒（has_bounds/bounds_center/bounds_size）及来源 Prefab。"
+        "传 component_index 查看该组件的可见序列化字段，传 next_offset 翻页。",
         object_schema({**TARGET, "component_index": OFFSET, "offset": OFFSET},
                       optional=("component_index", "offset")),
     ),
@@ -156,10 +209,47 @@ TOOLS = {
     ),
     "unity_preview_transform": (
         "预览同时或分别修改对象的局部位置（position）、局部欧拉角旋转（euler）和局部缩放（scale），至少传其中一项。"
-        "RectTransform 请在 Unity 手动操作。预览后调用 unity_apply_edit 请求审批。",
+        "UI 的 RectTransform 请改用 unity_preview_rect_transform。预览后调用 unity_apply_edit 请求审批。",
         object_schema(
             {**TARGET, "position": POSITION, "euler": POSITION, "scale": POSITION},
             optional=("position", "euler", "scale"),
+        ),
+    ),
+    "unity_preview_rect_transform": (
+        "预览修改 UI 对象 RectTransform 的 anchored_position、size_delta、anchor_min、anchor_max、pivot、offset_min、offset_max、euler 或 scale（至少传一项）。"
+        "预览后调用 unity_apply_edit 请求审批，支持一次 Undo 撤销。",
+        object_schema(
+            {
+                **TARGET,
+                "anchored_position": VEC2,
+                "size_delta": VEC2,
+                "anchor_min": VEC2,
+                "anchor_max": VEC2,
+                "pivot": VEC2,
+                "offset_min": VEC2,
+                "offset_max": VEC2,
+                "euler": POSITION,
+                "scale": POSITION,
+            },
+            optional=(
+                "anchored_position", "size_delta", "anchor_min", "anchor_max",
+                "pivot", "offset_min", "offset_max", "euler", "scale",
+            ),
+        ),
+    ),
+    "unity_preview_object_meta": (
+        "预览修改 GameObject 的名称（name）、Tag（tag）、Layer（layer，可传层名或 0-31 索引）或 Static 标记（is_static），至少传一项。"
+        "include_children=true 可将 layer / is_static 一并应用到子物体。预览后调用 unity_apply_edit 请求审批。",
+        object_schema(
+            {
+                **TARGET,
+                "name": STRING,
+                "tag": STRING,
+                "layer": STRING,
+                "is_static": {"type": "boolean"},
+                "include_children": {"type": "boolean"},
+            },
+            optional=("name", "tag", "layer", "is_static", "include_children"),
         ),
     ),
     "unity_preview_create_object": (
@@ -199,11 +289,11 @@ TOOLS = {
         object_schema({**TARGET}),
     ),
     "unity_preview_add_component": (
-        "预览给场景对象（普通物体或场景中的 Prefab 实例）添加已编译的 MonoBehaviour。"
-        "支持两种定位方式：1) 给当前选中物体挂载时，先调用 unity_selection 并传入 selection；"
-        "2) 无需用户手动选中时，直接传入从 unity_hierarchy 获得的 scope、path 和 object_id。"
-        "同时传入 Assets 下的脚本路径和引用绑定（没有绑定传空数组）。"
-        "预览成功后调用 unity_apply_edit，用户将在审批卡片上确认。",
+        "预览给场景对象（普通物体、场景 Prefab 实例或 Prefab Mode 对象）添加组件：既支持自定义 MonoBehaviour 脚本（传 script 为 Assets/...cs），"
+        "也支持 Unity 内置或程序集组件（传 component_type，如 BoxCollider、CanvasGroup、AudioSource、UnityEngine.UI.Image、TMPro.TextMeshProUGUI）。"
+        "支持两种定位方式：1) 给当前选中物体挂载时，先调用 unity_selection/unity_select_object 并传入 selection；"
+        "2) 无需手动选中时，直接传入从 unity_hierarchy 获得的 scope、path 和 object_id。"
+        "可选传 bindings 绑定序列化引用字段。预览成功后调用 unity_apply_edit，用户将在审批卡片上确认。",
         object_schema(
             {
                 "selection": STRING,
@@ -211,6 +301,7 @@ TOOLS = {
                 "path": STRING,
                 "object_id": STRING,
                 "script": STRING,
+                "component_type": STRING,
                 "bindings": {
                     "type": "array", "maxItems": 16,
                     "items": {
@@ -220,8 +311,26 @@ TOOLS = {
                     },
                 },
             },
-            optional=("selection", "scope", "path", "object_id"),
+            optional=("selection", "scope", "path", "object_id", "script", "component_type", "bindings"),
         ),
+    ),
+    "unity_run_tests": (
+        "运行或查询 Unity Test Runner 单元测试（需要项目已安装 com.unity.test-framework）。"
+        "action=run（默认）启动测试，mode 可选 edit（默认）或 play，filter 可按类名/命名空间/测试名关键词过滤；"
+        "启动后稍等片刻调用 action=status 读取通过数、失败数及失败堆栈。",
+        object_schema(
+            {
+                "action": {"type": "string", "enum": ["run", "status"]},
+                "mode": {"type": "string", "enum": ["edit", "play"]},
+                "filter": STRING,
+            },
+            optional=("action", "mode", "filter"),
+        ),
+    ),
+    "unity_menu_item": (
+        "经用户审批后执行 Unity 编辑器菜单命令（EditorApplication.ExecuteMenuItem），例如项目自定义 [MenuItem(\"Tools/...\")] 或编辑器菜单。"
+        "退出编辑器与删除资产等高危菜单项默认拦截。",
+        object_schema({"menu_path": STRING}),
     ),
     "unity_apply_edit": (
         "申请执行刚刚生成的 Unity 场景或 Prefab 改动。参数必须是工具返回的 preview_id。"
@@ -410,6 +519,14 @@ def _validate_vec3(raw: object, label: str = "局部坐标") -> None:
         raise ValueError(f"请分别提供有限的 x、y、z {label}。")
 
 
+def _validate_vec2(raw: object, label: str = "二维向量") -> None:
+    if not isinstance(raw, dict) or raw.keys() != {"x", "y"} or any(
+        type(value) not in (int, float) or abs(value) > 3.402823466e38 or not math.isfinite(value)
+        for value in raw.values()
+    ):
+        raise ValueError(f"请分别提供有限的 x、y {label}。")
+
+
 def respond(method: str, params: dict, project: Path | None) -> dict:
     if method == "initialize":
         return {
@@ -462,7 +579,27 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                         and "direct_children" not in arguments
                     ):
                         arguments["direct_children"] = True
+                elif name == "unity_select_object":
+                    arguments = dict(arguments)
+                    has_selector = bool(
+                        arguments.get("clear") is True
+                        or (isinstance(arguments.get("asset_path"), str) and arguments["asset_path"].strip())
+                        or (isinstance(arguments.get("object_id"), str) and arguments["object_id"].strip())
+                        or (isinstance(arguments.get("name_contains"), str) and arguments["name_contains"].strip())
+                    )
+                    if not has_selector:
+                        raise ValueError("请提供 object_id、name_contains、asset_path 或 clear=true。")
+                    if "ping" not in arguments:
+                        arguments["ping"] = True
+                elif name == "unity_scene":
+                    arguments = dict(arguments)
+                    action = arguments.get("action")
+                    if action not in {"list", "open", "save", "open_prefab", "close_prefab"}:
+                        raise ValueError("action 必须是 list、open、save、open_prefab 或 close_prefab。")
+                    if action in {"open", "open_prefab"} and not (isinstance(arguments.get("path"), str) and arguments["path"].strip()):
+                        raise ValueError(f"执行 {action} 时必须提供 Assets/ 资源路径 path。")
                 elif name == "unity_preview_add_component":
+                    arguments = dict(arguments)
                     has_selection = isinstance(arguments.get("selection"), str) and bool(arguments["selection"].strip())
                     has_target = all(
                         isinstance(arguments.get(k), str) and bool(arguments[k].strip())
@@ -470,6 +607,62 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                     )
                     if not has_selection and not has_target:
                         raise ValueError("请提供 selection（来自 unity_selection），或同时提供 scope、path 和 object_id（来自 unity_hierarchy）。")
+                    has_script = isinstance(arguments.get("script"), str) and bool(arguments["script"].strip())
+                    has_type = isinstance(arguments.get("component_type"), str) and bool(arguments["component_type"].strip())
+                    if not has_script and not has_type:
+                        raise ValueError("请提供 script（Assets/...cs）或 component_type（如 BoxCollider、CanvasGroup）。")
+                    if "bindings" not in arguments or arguments["bindings"] is None:
+                        arguments["bindings"] = []
+                elif name == "unity_preview_rect_transform":
+                    arguments = dict(arguments)
+                    any_part = False
+                    for key, label in (
+                        ("anchored_position", "anchoredPosition"),
+                        ("size_delta", "sizeDelta"),
+                        ("anchor_min", "anchorMin"),
+                        ("anchor_max", "anchorMax"),
+                        ("pivot", "pivot"),
+                        ("offset_min", "offsetMin"),
+                        ("offset_max", "offsetMax"),
+                    ):
+                        if key in arguments and arguments[key] is not None:
+                            _validate_vec2(arguments[key], label)
+                            arguments[f"has_{key}"] = True
+                            any_part = True
+                    for key, label in (("euler", "局部旋转"), ("scale", "局部缩放")):
+                        if key in arguments and arguments[key] is not None:
+                            _validate_vec3(arguments[key], label)
+                            arguments[f"has_{key}"] = True
+                            any_part = True
+                    if not any_part:
+                        raise ValueError("请至少提供一项要修改的 RectTransform 属性。")
+                elif name == "unity_preview_object_meta":
+                    arguments = dict(arguments)
+                    any_meta = False
+                    for key in ("name", "tag", "layer"):
+                        if key in arguments and arguments[key] is not None:
+                            if not isinstance(arguments[key], str):
+                                raise ValueError(f"{key} 必须是字符串。")
+                            arguments[f"has_{key}"] = True
+                            any_meta = True
+                    if "is_static" in arguments and arguments["is_static"] is not None:
+                        if type(arguments["is_static"]) is not bool:
+                            raise ValueError("is_static 必须是布尔值。")
+                        arguments["has_is_static"] = True
+                        any_meta = True
+                    if not any_meta:
+                        raise ValueError("请至少提供 name、tag、layer 或 is_static 之一。")
+                elif name == "unity_run_tests":
+                    arguments = dict(arguments)
+                    action = arguments.get("action") or "run"
+                    if action not in {"run", "status"}:
+                        raise ValueError("action 必须是 run 或 status。")
+                    arguments["action"] = action
+                    if "mode" in arguments and arguments["mode"] not in {"edit", "play"}:
+                        raise ValueError("mode 必须是 edit 或 play。")
+                elif name == "unity_menu_item":
+                    if not (isinstance(arguments.get("menu_path"), str) and arguments["menu_path"].strip()):
+                        raise ValueError("请提供非空的 menu_path。")
                 elif name in {"unity_preview_move_object", "unity_preview_create_object"}:
                     _validate_vec3(arguments.get("position"), "局部坐标")
                 elif name == "unity_preview_set_field":

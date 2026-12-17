@@ -49,7 +49,7 @@ namespace HarnessWK.UnityEditor
             return HarnessEditorConsole.LiveStatus(SceneManager.GetActiveScene().name);
         }
 
-        private static GameObject[] Roots(Request request, bool write = false)
+        internal static GameObject[] Roots(Request request, bool write = false)
         {
             switch (request.scope)
             {
@@ -102,7 +102,7 @@ namespace HarnessWK.UnityEditor
             return target;
         }
 
-        private static IEnumerable<GameObject> Walk(GameObject[] roots)
+        internal static IEnumerable<GameObject> Walk(GameObject[] roots)
         {
             foreach (var root in roots)
             {
@@ -207,9 +207,24 @@ namespace HarnessWK.UnityEditor
                 lossy_scale = transform.lossyScale,
                 active_self = obj.activeSelf,
                 active_in_hierarchy = obj.activeInHierarchy,
+                tag = obj.tag,
+                layer = obj.layer,
+                layer_name = LayerMask.LayerToName(obj.layer),
+                is_static = obj.isStatic,
                 parent_id = parent == null ? "" : Id(parent.gameObject),
                 parent_name = parent == null ? "" : Clip(parent.name),
             };
+            if (transform is RectTransform rt)
+            {
+                page.has_rect_transform = true;
+                page.anchored_position = rt.anchoredPosition;
+                page.size_delta = rt.sizeDelta;
+                page.anchor_min = rt.anchorMin;
+                page.anchor_max = rt.anchorMax;
+                page.pivot = rt.pivot;
+                page.offset_min = rt.offsetMin;
+                page.offset_max = rt.offsetMax;
+            }
             var renderers = obj.GetComponentsInChildren<Renderer>(false);
             if (renderers != null && renderers.Length > 0)
             {
@@ -757,13 +772,13 @@ namespace HarnessWK.UnityEditor
             });
         }
 
-        private static void ValidateEditMode()
+        internal static void ValidateEditMode()
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling || EditorApplication.isUpdating)
                 throw new InvalidOperationException("Wait until Unity is ready in Edit Mode.");
         }
 
-        private static string DescribeScope(Request request, GameObject obj)
+        internal static string DescribeScope(Request request, GameObject obj)
         {
             if (request.scope == PrefabScope)
                 return "范围 Prefab 资源（保存后影响引用该资源的实例）\n保存遵循 Unity 的 Auto Save 设置\n资源 " + request.path;
@@ -773,7 +788,7 @@ namespace HarnessWK.UnityEditor
                 : "范围 场景中的 Prefab 实例（仅覆盖当前实例）\n场景 " + request.path + "\n来源 " + source;
         }
 
-        private static void ValidateCurrent(Request request, GameObject obj, string location, string scope)
+        internal static void ValidateCurrent(Request request, GameObject obj, string location, string scope)
         {
             ValidateEditMode();
             if (Target(request, true) != obj || HarnessSceneEdit.HierarchyPath(obj) != location ||
@@ -781,12 +796,12 @@ namespace HarnessWK.UnityEditor
                 throw Stale();
         }
 
-        private static InvalidOperationException Stale()
+        internal static InvalidOperationException Stale()
         {
             return new InvalidOperationException("The target or its inspected value changed. Generate a fresh preview.");
         }
 
-        private static void Edit(Action action)
+        internal static void Edit(Action action)
         {
             Undo.IncrementCurrentGroup();
             var group = Undo.GetCurrentGroup();
@@ -809,26 +824,31 @@ namespace HarnessWK.UnityEditor
             }
         }
 
-        private static void RecordOverride(Object obj)
+        internal static void RecordOverride(Object obj)
         {
             if (PrefabUtility.IsPartOfPrefabInstance(obj))
                 PrefabUtility.RecordPrefabInstancePropertyModifications(obj);
         }
 
-        private static string Id(GameObject obj) => obj.GetInstanceID().ToString(CultureInfo.InvariantCulture);
-        private static string Clip(string value) => value?.Length > 350 ? value.Substring(0, 350) + "…" : value;
+        internal static string Id(GameObject obj) => obj.GetInstanceID().ToString(CultureInfo.InvariantCulture);
+        internal static string Clip(string value) => value?.Length > 350 ? value.Substring(0, 350) + "…" : value;
         private static string FormatValue(string value)
         {
             var escaped = value.Replace("\\", "\\\\").Replace("\r", "\\r").Replace("\n", "\\n").Replace("\t", "\\t");
             return value.Length <= 512 ? escaped : escaped.Substring(0, 512) + "…";
         }
-        private static string FormatPosition(Vector3 value) => FormattableString.Invariant($"({value.x:R}, {value.y:R}, {value.z:R})");
+        internal static string FormatPosition(Vector3 value) => FormattableString.Invariant($"({value.x:R}, {value.y:R}, {value.z:R})");
 
         [Serializable]
         private sealed class Page
         {
             public string scope, path, object_id, hierarchy_path, prefab_source, parent_id, parent_name;
+            public string tag, layer_name;
+            public int layer;
+            public bool is_static;
             public Vector3 local_position, local_euler, local_scale, world_position, world_euler, lossy_scale;
+            public bool has_rect_transform;
+            public Vector2 anchored_position, size_delta, anchor_min, anchor_max, pivot, offset_min, offset_max;
             public bool active_self, active_in_hierarchy, has_bounds;
             public Vector3 bounds_center, bounds_size;
             public string[] scenes;

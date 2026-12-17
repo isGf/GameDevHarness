@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
@@ -25,6 +26,14 @@ namespace HarnessWK.UnityEditor
                 switch (request.operation)
                 {
                     case "unity_selection": return JsonUtility.ToJson(Inspect(root));
+                    case "unity_select_object": return HarnessEditorExtras.SelectObject(root, request);
+                    case "unity_project_info": return HarnessEditorExtras.ProjectInfo();
+                    case "unity_find_assets": return HarnessEditorExtras.FindAssets(request);
+                    case "unity_scene": return HarnessEditorExtras.SceneAction(request);
+                    case "unity_preview_rect_transform": return JsonUtility.ToJson(HarnessEditorExtras.PreviewRectTransform(request, StorePreview));
+                    case "unity_preview_object_meta": return JsonUtility.ToJson(HarnessEditorExtras.PreviewObjectMeta(request, StorePreview));
+                    case "unity_run_tests": return HarnessEditorExtras.RunTests(request);
+                    case "unity_menu_item": return HarnessEditorExtras.ExecuteMenuItem(request);
                     case "unity_preview_add_component": return JsonUtility.ToJson(Prepare(root, request));
                     case "unity_apply_edit": return JsonUtility.ToJson(Apply(request.preview_id));
                     case "unity_audit_missing": return HarnessEditorAudit.AuditMissing(request);
@@ -39,6 +48,15 @@ namespace HarnessWK.UnityEditor
             }
         }
 
+        internal static string RegisterSelection(GameObject target)
+        {
+            if (Selections.Count >= MaxPending)
+                Selections.Clear();
+            var selection = Guid.NewGuid().ToString("N");
+            Selections.Add(selection, target);
+            return selection;
+        }
+
         private static Response Inspect(string root)
         {
             if (Selection.gameObjects.Length != 1)
@@ -46,13 +64,13 @@ namespace HarnessWK.UnityEditor
             var target = Selection.activeGameObject;
             if (target == null)
                 throw new InvalidOperationException("Select one GameObject in Unity.");
-            if (Selections.Count >= MaxPending)
-                Selections.Clear();
-            var selection = Guid.NewGuid().ToString("N");
-            Selections.Add(selection, target);
+            var selection = RegisterSelection(target);
+            var stage = PrefabStageUtility.GetPrefabStage(target);
             return new Response
             {
-                project = root, scene = target.scene.path, target = HarnessSceneEdit.HierarchyPath(target),
+                project = root,
+                scene = stage != null ? stage.assetPath : target.scene.path,
+                target = HarnessSceneEdit.HierarchyPath(target),
                 selection = selection,
             };
         }
@@ -76,7 +94,22 @@ namespace HarnessWK.UnityEditor
                 throw new ArgumentException("Provide selection (from unity_selection) or scope, path, and object_id (from unity_hierarchy).");
             }
             HarnessSceneEdit.ValidateTarget(target);
-            var script = AssetDatabase.LoadAssetAtPath<MonoScript>(AssetPath(request.script));
+            MonoScript script = null;
+            Type explicitType = null;
+            if (!string.IsNullOrWhiteSpace(request.script))
+            {
+                script = AssetDatabase.LoadAssetAtPath<MonoScript>(AssetPath(request.script));
+                if (script == null)
+                    throw new ArgumentException("MonoBehaviour script not found: " + request.script);
+            }
+            else if (!string.IsNullOrWhiteSpace(request.component_type))
+            {
+                explicitType = HarnessEditorExtras.ResolveComponentType(request.component_type);
+            }
+            else
+            {
+                throw new ArgumentException("Provide either script (Assets/...cs) or component_type (e.g. BoxCollider, CanvasGroup).");
+            }
             var bindings = request.bindings ?? Array.Empty<Binding>();
             if (bindings.Length > 16)
                 throw new ArgumentException("Provide up to 16 field bindings.");
@@ -90,7 +123,7 @@ namespace HarnessWK.UnityEditor
                 fields[i] = binding.field;
                 references[i] = ResolveReference(target.scene, binding);
             }
-            var edit = new HarnessSceneEdit(root, target, script, fields, references);
+            var edit = new HarnessSceneEdit(root, target, script, explicitType, fields, references);
             return StorePreview(edit.Preview, () => edit.Apply());
         }
 
@@ -186,6 +219,7 @@ namespace HarnessWK.UnityEditor
             public string operation = null;
             public string selection = null;
             public string script = null;
+            public string component_type = null;
             public Binding[] bindings = null;
             public string preview_id = null;
             public string scope = null;
@@ -195,6 +229,14 @@ namespace HarnessWK.UnityEditor
             public string name_contains = null;
             public bool direct_children = false;
             public string name = null;
+            public bool has_name = false;
+            public string tag = null;
+            public bool has_tag = false;
+            public string layer = null;
+            public bool has_layer = false;
+            public bool is_static = false;
+            public bool has_is_static = false;
+            public bool include_children = false;
             public int component_index = -1;
             public string field = null;
             public string value = null;
@@ -206,17 +248,46 @@ namespace HarnessWK.UnityEditor
             public bool has_euler = false;
             public Position scale = null;
             public bool has_scale = false;
+            public Vec2 anchored_position = null;
+            public bool has_anchored_position = false;
+            public Vec2 size_delta = null;
+            public bool has_size_delta = false;
+            public Vec2 anchor_min = null;
+            public bool has_anchor_min = false;
+            public Vec2 anchor_max = null;
+            public bool has_anchor_max = false;
+            public Vec2 pivot = null;
+            public bool has_pivot = false;
+            public Vec2 offset_min = null;
+            public bool has_offset_min = false;
+            public Vec2 offset_max = null;
+            public bool has_offset_max = false;
             public bool active = false;
             public bool world_position_stays = true;
             public string asset_path = null;
             public string folder = null;
+            public string filter = null;
             public int max_results = 0;
             public string view = null;
             public string window = null;
             public int width = 0;
             public int height = 0;
             public string action = null;
+            public string mode = null;
+            public bool save_current = false;
+            public bool clear = false;
+            public bool focus_scene_view = false;
+            public bool ping = true;
+            public string menu_path = null;
             public int offset = -1;
+        }
+
+        [Serializable]
+        internal sealed class Vec2
+        {
+            public float x;
+            public float y;
+            internal Vector2 Vector => new Vector2(x, y);
         }
 
         [Serializable]

@@ -134,7 +134,7 @@
                   </button>
                   <div id="chatSkillMenu" class="skill-menu" popover="auto" role="group" aria-label="选择要添加的技能"></div>
                   <input type="file" id="attachmentInput" accept="image/png,image/jpeg,image/webp,text/plain,.txt,.log,.md,.json,.csv,.yaml,.yml,.xml,.toml,.ini,.cs,.shader,.cginc,.hlsl,.asmdef,.asmref,.uxml,.uss,.py,.js,.ts,.tsx,.jsx,.css,.html,.sql,.sh,.ps1,.bat" multiple hidden>
-                  <button class="button" id="attachBtn" type="button" title="添加图片或 UTF-8 文本，也可拖入文件或粘贴截图" disabled><svg class="inline-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>附件</button>
+                  <button class="button composer-icon-btn" id="attachBtn" type="button" aria-label="添加附件" title="添加图片或 UTF-8 文本，也可拖入文件或粘贴截图" disabled><svg class="inline-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button>
                 </div>
                 <div class="model-picker" id="modelPicker" hidden>
                   <button class="button" id="currentModel" type="button" popovertarget="modelMenu" aria-expanded="false" disabled>
@@ -194,7 +194,7 @@
               <span class="context-bar-fill" id="contextBarFill"></span>
             </div>
             <div class="context-actions-row">
-              <button class="button sm" id="compactContextBtn" type="button" disabled title="使用当前模型将早期对话提炼为精炼摘要，释放上下文窗口">压缩对话</button>
+              <button class="button sm" id="compactContextBtn" type="button" disabled title="使用当前模型将早期对话提炼为精炼摘要，释放上下文窗口（达到 95% 上限时也会自动触发）">压缩对话</button>
               <span class="settings-status" id="compactContextStatus" role="status"></span>
             </div>
           </div>

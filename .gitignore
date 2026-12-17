@@ -19,3 +19,4 @@ traces/
 # Local backups & editor/agent helpers
 *.zip
 .agents/
+video_release/
