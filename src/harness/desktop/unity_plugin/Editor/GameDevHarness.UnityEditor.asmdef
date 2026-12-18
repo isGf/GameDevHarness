@@ -1,6 +1,6 @@
 {
-  "name": "HarnessWK.UnityEditor",
-  "rootNamespace": "HarnessWK.UnityEditor",
+  "name": "GameDevHarness.UnityEditor",
+  "rootNamespace": "GameDevHarness.UnityEditor",
   "references": [],
   "includePlatforms": [
     "Editor"

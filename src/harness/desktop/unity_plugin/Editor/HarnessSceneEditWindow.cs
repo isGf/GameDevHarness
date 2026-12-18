@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     internal sealed class HarnessSceneEditWindow : EditorWindow
     {
@@ -14,8 +14,8 @@ namespace HarnessWK.UnityEditor
         private string message;
         private MessageType messageType;
 
-        [MenuItem("Tools/HarnessWK/Scene Edit Prototype")]
-        private static void Open() => GetWindow<HarnessSceneEditWindow>("HarnessWK Scene Edit");
+        [MenuItem("Tools/GameDevHarness/Scene Edit Prototype")]
+        private static void Open() => GetWindow<HarnessSceneEditWindow>("GameDevHarness Scene Edit");
 
         private void OnGUI()
         {

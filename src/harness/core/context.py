@@ -115,7 +115,7 @@ class ContextManager:
                         break
                     if not message.tool_result or len(message.content) <= 600:
                         continue
-                    is_skill = message.tool_result.name in {"read_agent_skill", "read_harnesswk_support"}
+                    is_skill = message.tool_result.name in {"read_agent_skill", "read_gamedevharness_support", "read_harnesswk_support"}
                     if is_skill != pass_skills:
                         continue
                     old_cost = message_cost(message)

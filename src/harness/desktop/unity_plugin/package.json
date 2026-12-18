@@ -1,5 +1,5 @@
 {
-  "name": "com.harnesswk.unity",
+  "name": "com.gamedevharness.unity",
   "version": "0.2.0",
   "displayName": "GameDevHarness Unity MCP",
   "description": "Local Windows Named Pipe editor bridge for GameDevHarness with preview-and-approve Unity scene, prefab, material, UI, and test tools.",

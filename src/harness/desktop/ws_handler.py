@@ -82,7 +82,7 @@ from harness.desktop.sessions import ModelProfile, RunCheckpoint, Session, Sessi
 from harness.desktop.trace_review import cache_analytics, trace_review
 from harness.desktop.unity_mcp import UNITY_APPLY_TOOL, UNITY_MCP_ID, UnityMcp, unity_connection
 from harness.desktop.unity_project import install_unity_plugin, unity_editor_version, unity_plugin_status, unity_project_context
-from harness.desktop.unity_worklog import WORKLOG_FILENAME, read_unity_worklog_preview, record_unity_worklog
+from harness.desktop.unity_worklog import LEGACY_WORKLOG_FILENAME, WORKLOG_FILENAME, read_unity_worklog_preview, record_unity_worklog
 from harness.mcp import unity_relay
 from harness.mcp.client import McpError
 from harness.mcp.config import load_mcp_config
@@ -1344,7 +1344,11 @@ class DesktopWebSocketSession:
         folder = self.ctx.working_directory(self.session.workspace.resolve())
         log_path = folder / WORKLOG_FILENAME
         if not log_path.is_file():
-            raise ValueError(f"当前项目尚未生成 {WORKLOG_FILENAME}。完成一次代码或场景改动后会自动记录。")
+            legacy_log = folder / LEGACY_WORKLOG_FILENAME
+            if legacy_log.is_file():
+                log_path = legacy_log
+            else:
+                raise ValueError(f"当前项目尚未生成 {WORKLOG_FILENAME}。完成一次代码或场景改动后会自动记录。")
         self.ctx.reveal_file_fn(log_path)
         await self.ws.send_json({"type": "unity_worklog_opened", "path": str(log_path)})
 

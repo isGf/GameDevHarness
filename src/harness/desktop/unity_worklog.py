@@ -6,7 +6,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-WORKLOG_FILENAME = "HarnessWK_WorkLog.md"
+WORKLOG_FILENAME = "GameDevHarness_WorkLog.md"
+LEGACY_WORKLOG_FILENAME = "HarnessWK_WorkLog.md"
 _WORKLOG_HEADER = (
     "# GameDevHarness Unity 开发工作日志\n\n"
     "> 本文件由 GameDevHarness 在完成 Unity 代码或场景改动后自动维护（最新记录在最上方），"
@@ -141,7 +142,7 @@ def record_unity_worklog(
     session_title: str,
     run_events: list[dict[str, Any]],
 ) -> Path | None:
-    """Append a structured developer-friendly entry to HarnessWK_WorkLog.md if Unity work occurred."""
+    """Append a structured developer-friendly entry to GameDevHarness_WorkLog.md if Unity work occurred."""
     file_changes, unity_edits, console_status = _extract_run_actions(workspace, run_events)
     if not file_changes and not unity_edits:
         return None
@@ -197,9 +198,10 @@ def record_unity_worklog(
     block = "\n".join(entry_lines)
 
     log_path = workspace / WORKLOG_FILENAME
+    source_path = log_path if log_path.is_file() else (workspace / LEGACY_WORKLOG_FILENAME)
     existing_body = ""
-    if log_path.is_file():
-        raw = log_path.read_text(encoding="utf-8", errors="replace")
+    if source_path.is_file():
+        raw = source_path.read_text(encoding="utf-8", errors="replace")
         marker = "\n## ["
         idx = raw.find(marker)
         if idx != -1:
@@ -213,10 +215,14 @@ def record_unity_worklog(
 
 
 def read_unity_worklog_preview(workspace: Path, *, max_entries: int = 5) -> dict[str, Any]:
-    """Read the newest entries from HarnessWK_WorkLog.md for in-app preview."""
+    """Read the newest entries from GameDevHarness_WorkLog.md (or legacy HarnessWK_WorkLog.md) for in-app preview."""
     log_path = workspace / WORKLOG_FILENAME
     if not log_path.is_file():
-        return {"exists": False, "path": str(log_path), "total_entries": 0, "entries": []}
+        legacy_path = workspace / LEGACY_WORKLOG_FILENAME
+        if legacy_path.is_file():
+            log_path = legacy_path
+        else:
+            return {"exists": False, "path": str(log_path), "total_entries": 0, "entries": []}
     try:
         raw = log_path.read_text(encoding="utf-8", errors="replace")[:128_000]
     except OSError:

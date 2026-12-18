@@ -1,4 +1,4 @@
-#if HARNESSWK_TEST_RUNNER
+#if GAMEDEVHARNESS_TEST_RUNNER
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
@@ -6,12 +6,12 @@ using UnityEditor;
 using UnityEditor.TestTools.TestRunner.Api;
 using UnityEngine;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     [InitializeOnLoad]
     internal static class HarnessTestRunnerBridge
     {
-        private const string StateKey = "HarnessWK.UnityEditor.TestRunState";
+        private const string StateKey = "GameDevHarness.UnityEditor.TestRunState";
 
         static HarnessTestRunnerBridge()
         {

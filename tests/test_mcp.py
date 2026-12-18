@@ -163,9 +163,9 @@ def test_unity_plugin_status_and_inplace_upgrade(tmp_path):
     assert install_unity_plugin(policy) is False
 
     # Simulate removing an added script -> update_available -> upgrades cleanly
-    ops = tmp_path / "Packages" / "com.harnesswk.unity" / "Editor" / "HarnessEditorOperations.cs"
-    assert (tmp_path / "Packages" / "com.harnesswk.unity" / "package.json").is_file()
-    assert (tmp_path / "Packages" / "com.harnesswk.unity" / "Editor" / "HarnessWK.UnityEditor.asmdef").is_file()
+    ops = tmp_path / "Packages" / "com.gamedevharness.unity" / "Editor" / "HarnessEditorOperations.cs"
+    assert (tmp_path / "Packages" / "com.gamedevharness.unity" / "package.json").is_file()
+    assert (tmp_path / "Packages" / "com.gamedevharness.unity" / "Editor" / "GameDevHarness.UnityEditor.asmdef").is_file()
     ops.unlink()
     assert unity_plugin_status(policy) == "update_available"
     assert install_unity_plugin(policy) is True
@@ -347,7 +347,7 @@ async def test_unity_capture_view_queues_image_for_vision_context(tmp_path):
     from harness.desktop.unity_mcp import UnityMcp
     from harness.mcp.tools import McpArguments
 
-    captures = tmp_path / "Temp" / "HarnessWK_Captures"
+    captures = tmp_path / "Temp" / "GameDevHarness_Captures"
     captures.mkdir(parents=True)
     jpg = captures / "scene_test.jpg"
     jpg.write_bytes(b"\xff\xd8\xff\xe0test-jpeg-bytes\xff\xd9")
@@ -355,7 +355,7 @@ async def test_unity_capture_view_queues_image_for_vision_context(tmp_path):
     class FakeClient:
         async def call_tool(self, name, args):
             return json.dumps({
-                "view": "scene", "path": "Temp/HarnessWK_Captures/scene_test.jpg",
+                "view": "scene", "path": "Temp/GameDevHarness_Captures/scene_test.jpg",
                 "width": 960, "height": 540, "camera": "SceneCamera",
             })
 
@@ -746,8 +746,8 @@ def test_unity_plugin_install_handles_empty_dir_and_windows_replace_lock(tmp_pat
     (tmp_path / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.62f3c1\n", encoding="utf-8")
     policy = SafetyPolicy(tmp_path)
 
-    # Empty Packages/com.harnesswk.unity should be treated as not_installed and install without directory rename
-    pkg_dir = tmp_path / "Packages" / "com.harnesswk.unity"
+    # Empty Packages/com.gamedevharness.unity should be treated as not_installed and install without directory rename
+    pkg_dir = tmp_path / "Packages" / "com.gamedevharness.unity"
     pkg_dir.mkdir(parents=True)
     assert unity_project.unity_plugin_status(policy) == "not_installed"
     assert unity_project.install_unity_plugin(policy) is True
@@ -909,11 +909,21 @@ def test_unity_plugin_upgrade_adds_extras_and_migrates_legacy_assets(tmp_path):
     assert unity_project.unity_plugin_status(policy) == "up_to_date"
     assert not legacy_editor.exists()
     assert not (tmp_path / "Assets" / "HarnessWK").exists()
-    pkg_root = tmp_path / "Packages" / "com.harnesswk.unity"
+    pkg_root = tmp_path / "Packages" / "com.gamedevharness.unity"
     assert (pkg_root / "package.json").is_file()
-    assert (pkg_root / "Editor" / "HarnessWK.UnityEditor.asmdef").is_file()
+    assert (pkg_root / "Editor" / "GameDevHarness.UnityEditor.asmdef").is_file()
     assert (pkg_root / "Editor" / "HarnessEditorDomain.cs").is_file()
     assert (pkg_root / "Editor" / "TestRunner" / "HarnessTestRunnerBridge.cs").is_file()
+
+    # Simulate a legacy v0.1.5 UPM install in Packages/com.harnesswk.unity/ -> migrates & cleans up automatically
+    legacy_upm_editor = tmp_path / "Packages" / "com.harnesswk.unity" / "Editor"
+    legacy_upm_editor.mkdir(parents=True)
+    (legacy_upm_editor / "HarnessEditorPipe.cs").write_bytes(bundled_pipe)
+    (legacy_upm_editor / "HarnessEditorPipe.cs.meta").write_text("guid: 5678\n", encoding="utf-8")
+    assert unity_project.unity_plugin_status(policy) == "update_available"
+    assert unity_project.install_unity_plugin(policy) is True
+    assert unity_project.unity_plugin_status(policy) == "up_to_date"
+    assert not (tmp_path / "Packages" / "com.harnesswk.unity").exists()
 
     # Removing an added script triggers update_available and restores cleanly
     domain_cs = pkg_root / "Editor" / "HarnessEditorDomain.cs"
@@ -1049,11 +1059,11 @@ def test_unity_selection_multi_select_and_reload_resilience(tmp_path, monkeypatc
 
     # 2. Domain reload marker ("RELOADING:<ts>") retries until new pipe appears
     project = tmp_path / "ReloadProj"
-    for folder in ("Assets", "Packages/com.harnesswk.unity/Editor", "ProjectSettings", "Library"):
+    for folder in ("Assets", "Packages/com.gamedevharness.unity/Editor", "ProjectSettings", "Library"):
         (project / folder).mkdir(parents=True)
     (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2023.2.20f1c1\n", encoding="utf-8")
-    (project / "Packages/com.harnesswk.unity/Editor/HarnessEditorPipe.cs").write_text("// stub", encoding="utf-8")
-    descriptor = project / "Library" / "HarnessWK.UnityEditor.pipe"
+    (project / "Packages/com.gamedevharness.unity/Editor/HarnessEditorPipe.cs").write_text("// stub", encoding="utf-8")
+    descriptor = project / "Library" / "GameDevHarness.UnityEditor.pipe"
     descriptor.write_text(f"RELOADING:{int(time.time())}", encoding="utf-8")
 
     # Without retry budget, reloading returns a clear domain-reload message instead of "install plugin"
@@ -1062,7 +1072,7 @@ def test_unity_selection_multi_select_and_reload_resilience(tmp_path, monkeypatc
 
     # With retry budget, once descriptor updates to a live pipe name, _connect_pipe connects cleanly
     sleep_calls = 0
-    expected_pipe = "HarnessWK-Unity-" + ("a" * 32)
+    expected_pipe = "GameDevHarness-Unity-" + ("a" * 32)
 
     def fake_sleep(_sec):
         nonlocal sleep_calls

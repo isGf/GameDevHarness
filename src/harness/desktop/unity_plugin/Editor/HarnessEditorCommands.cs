@@ -8,7 +8,7 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 using Object = UnityEngine.Object;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     internal static class HarnessEditorCommands
     {

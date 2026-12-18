@@ -6,7 +6,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     internal sealed class HarnessSceneEdit
     {
@@ -136,7 +136,7 @@ namespace HarnessWK.UnityEditor
                     throw new InvalidOperationException("A reference target changed after preview.");
             }
 
-            const string label = "HarnessWK: Add component and bind references";
+            const string label = "GameDevHarness: Add component and bind references";
             Undo.IncrementCurrentGroup();
             var group = Undo.GetCurrentGroup();
             Undo.SetCurrentGroupName(label);

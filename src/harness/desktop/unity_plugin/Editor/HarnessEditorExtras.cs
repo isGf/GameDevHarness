@@ -10,11 +10,11 @@ using UnityEditorInternal;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
-using Request = HarnessWK.UnityEditor.HarnessEditorCommands.Request;
-using Response = HarnessWK.UnityEditor.HarnessEditorCommands.Response;
+using Request = GameDevHarness.UnityEditor.HarnessEditorCommands.Request;
+using Response = GameDevHarness.UnityEditor.HarnessEditorCommands.Response;
 using Object = UnityEngine.Object;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     internal static class HarnessEditorExtras
     {
@@ -545,7 +545,7 @@ namespace HarnessWK.UnityEditor
 
                 HarnessEditorOperations.Edit(() =>
                 {
-                    Undo.RecordObject(rt, "HarnessWK Edit RectTransform");
+                    Undo.RecordObject(rt, "GameDevHarness Edit RectTransform");
                     if (request.has_anchor_min) rt.anchorMin = request.anchor_min.Vector;
                     if (request.has_anchor_max) rt.anchorMax = request.anchor_max.Vector;
                     if (request.has_pivot) rt.pivot = request.pivot.Vector;
@@ -635,7 +635,7 @@ namespace HarnessWK.UnityEditor
 
                 HarnessEditorOperations.Edit(() =>
                 {
-                    Undo.RecordObject(target, "HarnessWK Edit Object Metadata");
+                    Undo.RecordObject(target, "GameDevHarness Edit Object Metadata");
                     if (request.has_name) target.name = newName;
                     if (request.has_tag) target.tag = newTag;
                     if (request.has_layer) target.layer = newLayer;
@@ -648,7 +648,7 @@ namespace HarnessWK.UnityEditor
                         foreach (var child in target.GetComponentsInChildren<Transform>(true))
                         {
                             if (child.gameObject == target) continue;
-                            Undo.RecordObject(child.gameObject, "HarnessWK Edit Child Metadata");
+                            Undo.RecordObject(child.gameObject, "GameDevHarness Edit Child Metadata");
                             if (request.has_layer) child.gameObject.layer = newLayer;
                             if (request.has_is_static) child.gameObject.isStatic = request.is_static;
                             HarnessEditorOperations.RecordOverride(child.gameObject);

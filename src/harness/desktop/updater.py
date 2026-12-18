@@ -103,7 +103,7 @@ def can_self_update() -> tuple[bool, str]:
 
 
 def _check_install_dir_writable(install_dir: Path) -> None:
-    probe = install_dir / f".harnesswk-update-probe-{uuid4().hex[:8]}"
+    probe = install_dir / f".gamedevharness-update-probe-{uuid4().hex[:8]}"
     try:
         probe.write_text("ok", encoding="utf-8")
         probe.unlink(missing_ok=True)
@@ -149,7 +149,7 @@ $logFile = [string]$plan.log_file
 $skipLaunch = [bool]$plan.skip_launch
 $newExeName = if ($plan.PSObject.Properties['new_exe_name'] -and $plan.new_exe_name) { [string]$plan.new_exe_name } else { 'GameDevHarness.exe' }
 $oldExeName = if ($plan.PSObject.Properties['old_exe_name'] -and $plan.old_exe_name) { [string]$plan.old_exe_name } else { 'GameDevHarness.exe' }
-$backupDir = Join-Path (Split-Path -Parent $installDir) ('.harnesswk-update-backup-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$backupDir = Join-Path (Split-Path -Parent $installDir) ('.gamedevharness-update-backup-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 
 function Write-Log([string]$msg) {
     try {
@@ -210,13 +210,13 @@ $copiedNew = New-Object System.Collections.Generic.List[string]
 try {
     New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
     foreach ($entry in (Get-ChildItem -LiteralPath $installDir -Force)) {
-        if ($entry.Name -ieq '.harnesswk') { continue }
+        if ($entry.Name -ieq '.gamedevharness' -or $entry.Name -ieq '.harnesswk') { continue }
         $dst = Join-Path $backupDir $entry.Name
         Move-WithRetry $entry.FullName $dst
         $movedOld.Add($entry.Name) | Out-Null
     }
     foreach ($entry in (Get-ChildItem -LiteralPath $payloadDir -Force)) {
-        if ($entry.Name -ieq '.harnesswk') { continue }
+        if ($entry.Name -ieq '.gamedevharness' -or $entry.Name -ieq '.harnesswk') { continue }
         $dst = Join-Path $installDir $entry.Name
         Copy-Item -LiteralPath $entry.FullName -Destination $dst -Recurse -Force
         $copiedNew.Add($entry.Name) | Out-Null
@@ -444,7 +444,7 @@ class DesktopUpdater:
         return self.status()
 
     async def _download_and_stage(self, download_url: str, version: str, expected_total: int) -> None:
-        temp_root = Path(tempfile.mkdtemp(prefix=f"harnesswk-update-{version}-"))
+        temp_root = Path(tempfile.mkdtemp(prefix=f"gamedevharness-update-{version}-"))
         zip_path = temp_root / "release.zip"
         try:
             def on_progress(downloaded: int, total: int) -> None:

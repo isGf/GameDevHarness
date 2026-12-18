@@ -19,7 +19,7 @@ A concrete example:
 
 Inspired by QwenPaw's **Agent-first** model, GameDevHarness separates the worker from the workspace:
 - **An Agent is a role**: Each custom Agent represents a distinct role (for example, *Unity Developer*, *Blender Artist*, or *Technical Writer*) with its own system instructions, local copy of Skills, MCP tool grants, and long-term memory.
-- **A folder is a job site**: The project directory holds source code, assets, and project work logs (such as `HarnessWK_WorkLog.md`).
+- **A folder is a job site**: The project directory holds source code, assets, and project work logs (such as `GameDevHarness_WorkLog.md`).
 
 Working with GameDevHarness means assigning a specific Agent to a specific directory—when you point your Unity Agent at a codebase, it only brings development tools and skills with it.
 
@@ -43,11 +43,11 @@ The same isolation principle applies to Unity integration. GameDevHarness's buil
 
 ### Unity Editor Integration (Windows, 31 Built-in MCP Tools)
 When the session workspace is set to a Unity project root, a **Unity** tab appears in the top-right tab bar:
-- **Embedded UPM package with isolated `.asmdef`**: Installs into `Packages/com.harnesswk.unity/` without cluttering `Assets/`. Because the plugin compiles in its own assembly separate from `Assembly-CSharp`, it stays connected and can still inspect Console errors even when project scripts fail to compile. Legacy `Assets/HarnessWK/Editor/` installs are migrated and cleaned up automatically when clicking **Update Unity MCP** (`更新 Unity MCP`).
+- **Embedded UPM package with isolated `.asmdef`**: Installs into `Packages/com.gamedevharness.unity/` without cluttering `Assets/`. Because the plugin compiles in its own assembly separate from `Assembly-CSharp`, it stays connected and can still inspect Console errors even when project scripts fail to compile. Legacy `Packages/com.harnesswk.unity/` and `Assets/HarnessWK/Editor/` installs are migrated and cleaned up automatically when clicking **Update Unity MCP** (`更新 Unity MCP`).
 - **Live status & asset refresh**: Displays Unity version, active scene, compilation/play state, and one-click `AssetDatabase.Refresh()`. Survives Domain Reloads with automatic pipe retry.
 - **Zero-token local diagnostics**: Scan scenes and prefabs for Missing Scripts and broken `ObjectReference` links, or reverse-lookup `.meta` GUID references across the entire project directly from the UI without spending model tokens.
 - **Preview-then-approve editor workflow**: Inspect project settings (Tags/Layers/Render Pipeline/Build Settings), search assets via `AssetDatabase`, read/clear Console, browse hierarchy and Inspector (including `RectTransform` and render bounds), programmatically select objects and focus Scene View, switch/save scenes and enter/exit Prefab Mode, attach custom scripts or built-in components, manage materials/shaders/prefabs, compose uGUI/TMP layouts with persistent event bindings, run EditMode/PlayMode tests, execute `[MenuItem]` commands, and capture Scene / Game / Editor / sub-window / 3D multi-angle views. Every scene-mutating tool generates a preview first, requires explicit approval, and supports single-step Unity `Ctrl+Z` undo.
-- **Automatic work log**: Appends concise change summaries to `HarnessWK_WorkLog.md` in the project root after code or scene updates.
+- **Automatic work log**: Appends concise change summaries to `GameDevHarness_WorkLog.md` in the project root after code or scene updates.
 
 #### Built-in 31 Unity MCP Tools
 
@@ -109,7 +109,7 @@ When the session workspace is set to a Unity project root, a **Unity** tab appea
    - Click **Fetch Models** (`获取模型列表`) to select models (or manually enter a model ID and click **Add**);
    - Click **Test Connection** (`测试连通性`), and if you plan to send images or inspect Unity viewport captures, also click **Test Vision** (`测试识图`);
    - Adjust context budget as needed, then click **Save & Apply** (`保存并应用`). Reasoning effort can be switched anytime per model inside the composer model card.
-4. Future releases can be downloaded and applied in one click from **Settings → About** (`设置 → 关于`). Fresh installs store user data under `%LOCALAPPDATA%\GameDevHarness\.harnesswk`; existing HarnessWK installs (`%LOCALAPPDATA%\HarnessWK\.harnesswk`) are automatically reused without manual migration (for portable mode, create an empty `.harnesswk` folder next to `GameDevHarness.exe`).
+4. Future releases can be downloaded and applied in one click from **Settings → About** (`设置 → 关于`). Fresh installs store user data under `%LOCALAPPDATA%\GameDevHarness\.gamedevharness`; existing HarnessWK installs (`%LOCALAPPDATA%\HarnessWK\.harnesswk`) are automatically migrated on startup without losing sessions, Agents, or keys (for portable mode, create an empty `.gamedevharness` folder next to `GameDevHarness.exe`).
 
 ### Option 2: Run from Source (Python 3.11+)
 ```bash
@@ -148,16 +148,16 @@ harness
    Click **Select Working Directory** (`选择工作目录`) at the top of the conversation and pick the Unity project root folder (containing `Assets`, `Packages`, and `ProjectSettings`). Once recognized, the **Unity** tab appears in the top-right bar.
 
 5. **Install the Unity Editor plugin**
-   Open the **Unity** tab and click **Install Unity MCP** (`安装 Unity MCP`). This installs the embedded UPM package into `Packages/com.harnesswk.unity/` without touching `Assets/`.
+   Open the **Unity** tab and click **Install Unity MCP** (`安装 Unity MCP`). This installs the embedded UPM package into `Packages/com.gamedevharness.unity/` without touching `Assets/`.
 
 6. **Compile in Unity and verify the connection**
    Open the same project in the Unity Editor and wait for script compilation to finish. Return to GameDevHarness and click **Test Connection** (`检测连接`) in the **Unity** tab—the header badge will switch to **Unity Connected** (`Unity 已连接`).
 
 7. **Plugin updates & `.gitignore`**
-   After upgrading GameDevHarness, if a newer editor plugin is bundled, click **Update Unity MCP** (`更新 Unity MCP`) in the **Unity** tab (legacy `Assets/HarnessWK/Editor/` installs are migrated and cleaned automatically). For team repositories, add the embedded plugin and local work log to `.gitignore`:
+   After upgrading GameDevHarness, if a newer editor plugin is bundled, click **Update Unity MCP** (`更新 Unity MCP`) in the **Unity** tab (legacy `Packages/com.harnesswk.unity/` and `Assets/HarnessWK/Editor/` installs are migrated and cleaned automatically). For team repositories, add the embedded plugin and local work log to `.gitignore`:
    ```gitignore
-   Packages/com.harnesswk.unity/
-   HarnessWK_WorkLog.md
+   Packages/com.gamedevharness.unity/
+   GameDevHarness_WorkLog.md
    ```
 
 ---

@@ -6,7 +6,7 @@ import tomllib
 import zipfile
 from pathlib import Path
 
-FORBIDDEN_NAMES = {".harnesswk", ".env", "sessions.sqlite3", "desktop.log", "mcp.json"}
+FORBIDDEN_NAMES = {".gamedevharness", ".harnesswk", ".env", "sessions.sqlite3", "desktop.log", "mcp.json"}
 
 
 def main() -> None:

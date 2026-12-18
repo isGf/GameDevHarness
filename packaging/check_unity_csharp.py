@@ -1,4 +1,4 @@
-"""Offline C# compiler verification for HarnessWK's bundled Unity Editor plugin.
+"""Offline C# compiler verification for GameDevHarness's bundled Unity Editor plugin.
 
 Locates an installed Unity Editor's managed assemblies (UnityEngine / UnityEditor DLLs)
 and compiles the plugin scripts with `dotnet build` into a temporary directory, catching
@@ -90,7 +90,7 @@ def compile_against_unity(
         refs.extend(extra_refs)
 
     define_str = ";".join(["UNITY_EDITOR", "UNITY_EDITOR_WIN", *(defines or ())])
-    with tempfile.TemporaryDirectory(prefix="harnesswk-unity-cs-") as td:
+    with tempfile.TemporaryDirectory(prefix="gamedevharness-unity-cs-") as td:
         tmp = Path(td)
         compile_items = "\n".join(
             f'    <Compile Include="{escape(str(p.resolve()))}" Link="{escape(p.name)}" />'
@@ -119,7 +119,7 @@ def compile_against_unity(
   </ItemGroup>
 </Project>
 """
-        csproj_path = tmp / "HarnessWKCheck.csproj"
+        csproj_path = tmp / "GameDevHarnessCheck.csproj"
         csproj_path.write_text(csproj, encoding="utf-8")
         res = subprocess.run(
             [dotnet, "build", str(csproj_path), "--nologo", "-v", "minimal"],
@@ -134,7 +134,7 @@ def compile_against_unity(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Compile-check HarnessWK Unity Editor C# scripts offline.")
+    parser = argparse.ArgumentParser(description="Compile-check GameDevHarness Unity Editor C# scripts offline.")
     parser.add_argument("--unity-dir", default="", help="Optional path to a Unity Editor version directory.")
     parser.add_argument("--all-installed", action="store_true", help="Check against both newest 2022.x and newest 6000.x if present.")
     args = parser.parse_args()

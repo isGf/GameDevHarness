@@ -172,7 +172,7 @@ TOOLS = {
         ),
     ),
     "unity_capture_view": (
-        "截取 Unity 编辑器画面（JPEG，保存到项目 Temp/HarnessWK_Captures/ 并自动在对话流里展示给用户）。"
+        "截取 Unity 编辑器画面（JPEG，保存到项目 Temp/GameDevHarness_Captures/ 并自动在对话流里展示给用户）。"
         "view 可选：scene（Scene View 含 Gizmos）、game（Game View 含 Screen Space Overlay UI 叠加层）、"
         "editor（整个 Unity 编辑器主窗口）、window（按 window 参数截取指定已打开窗口，如 Inspector / Hierarchy / Console / Project / Animator，传空或 list 返回所有已打开窗口名）、"
         "camera（强制离屏 3D 相机渲染，窗口最小化时也可用）、"
@@ -472,7 +472,8 @@ def read_exact(pipe: BinaryIO, size: int) -> bytes:
 
 def _plugin_installed_in_project(project: Path) -> bool:
     return (
-        (project / "Packages" / "com.harnesswk.unity" / "Editor" / "HarnessEditorPipe.cs").is_file()
+        (project / "Packages" / "com.gamedevharness.unity" / "Editor" / "HarnessEditorPipe.cs").is_file()
+        or (project / "Packages" / "com.harnesswk.unity" / "Editor" / "HarnessEditorPipe.cs").is_file()
         or (project / "Assets" / "HarnessWK" / "Editor" / "HarnessEditorPipe.cs").is_file()
     )
 
@@ -501,12 +502,14 @@ def open_pipe(name: str) -> BinaryIO:
 
 
 def _connect_pipe(project: Path, *, retry_seconds: float = 0.0) -> BinaryIO:
-    descriptor = project / "Library" / "HarnessWK.UnityEditor.pipe"
+    primary_descriptor = project / "Library" / "GameDevHarness.UnityEditor.pipe"
+    legacy_descriptor = project / "Library" / "HarnessWK.UnityEditor.pipe"
     deadline = time.monotonic() + max(0.0, retry_seconds)
     saw_reloading = False
     plugin_present = _plugin_installed_in_project(project)
 
     while True:
+        descriptor = primary_descriptor if primary_descriptor.is_file() or not legacy_descriptor.is_file() else legacy_descriptor
         try:
             with descriptor.open(encoding="utf-8") as stream:
                 raw_text = stream.read(128).strip()
@@ -532,7 +535,7 @@ def _connect_pipe(project: Path, *, retry_seconds: float = 0.0) -> BinaryIO:
         if raw_text.startswith("RELOADING:"):
             raise ValueError("当前未检测到活跃的 Unity 编辑器连接（上次域重载可能未完成或编辑器已关闭），请确认 Unity 已打开且无编译错误。")
 
-        if not re.fullmatch(r"HarnessWK-Unity-[0-9a-f]{32}", raw_text):
+        if not re.fullmatch(r"(?:GameDevHarness|HarnessWK)-Unity-[0-9a-f]{32}", raw_text):
             raise ValueError("Unity 编辑器连接信息无效，请重新打开这个 Unity 项目。")
 
         try:

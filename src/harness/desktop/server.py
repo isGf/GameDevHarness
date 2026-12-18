@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import secrets
+import shutil
 from pathlib import Path
 from typing import Callable
 
@@ -43,7 +44,7 @@ from harness.desktop.unity_mcp import (
     refresh_unity_assets,
 )
 from harness.desktop.ws_handler import DesktopWebSocketSession
-from harness.storage import LEGACY_DATA_DIRECTORY_NAME, data_directory
+from harness.storage import LEGACY_DATA_DIRECTORY_NAME, LEGACY_DATA_DIRECTORY_NAMES, data_directory
 from harness.tools.fs import FileVersion
 
 __all__ = [
@@ -115,18 +116,35 @@ def create_app(
             except ValueError:
                 if not destination.exists() and not destination.is_symlink():
                     raise
+    # Remove unmodified legacy built-in support skill folder so the skill pool doesn't show duplicates
+    legacy_support = skill_pool / "harnesswk-support"
+    if legacy_support.is_dir() and not legacy_support.is_symlink() and (skill_pool / BUILTIN_SUPPORT_SKILL.name).is_dir():
+        try:
+            legacy_md = (legacy_support / "SKILL.md").read_text(encoding="utf-8", errors="ignore")
+            if "name: harnesswk-support" in legacy_md and "产品客服" in legacy_md:
+                shutil.rmtree(legacy_support, ignore_errors=True)
+        except OSError:
+            pass
     legacy_root = workspace / LEGACY_DATA_DIRECTORY_NAME
+    legacy_roots = tuple(workspace / name for name in LEGACY_DATA_DIRECTORY_NAMES)
     store = SessionStore(storage_root / "sessions.sqlite3")
     store.initialize()
     agent_parent = store.path.parent / "agents"
     agent_parent.mkdir(exist_ok=True)
     library = AgentLibrary(store.path)
-    library.relocate(legacy_root)
+    relocation_candidates = [
+        *legacy_roots,
+        workspace.parent / "HarnessWK" / ".harnesswk",
+        workspace.parent / "HarnessWK" / ".gamedevharness",
+    ]
+    for previous_root in relocation_candidates:
+        library.relocate(previous_root)
 
     ctx = DesktopContext(
         workspace=workspace,
         storage_root=storage_root,
         legacy_root=legacy_root,
+        legacy_roots=legacy_roots,
         skill_pool=skill_pool,
         store=store,
         agent_parent=agent_parent,

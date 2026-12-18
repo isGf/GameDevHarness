@@ -51,14 +51,14 @@ def test_unity_relay(exe: Path) -> int:
 
 def test_shell_gate(exe: Path) -> None:
     gate = subprocess.run(
-        [str(exe), "--shell-gate", "echo HARNESSWK_GATE_OK"],
+        [str(exe), "--shell-gate", "echo GAMEDEVHARNESS_GATE_OK"],
         input=b"1",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         creationflags=subprocess.CREATE_NO_WINDOW,
         timeout=10,
     )
-    assert gate.returncode == 0 and b"HARNESSWK_GATE_OK" in gate.stdout, (
+    assert gate.returncode == 0 and b"GAMEDEVHARNESS_GATE_OK" in gate.stdout, (
         gate.returncode, gate.stdout, gate.stderr,
     )
 
@@ -70,17 +70,17 @@ def test_server_and_assets(exe: Path) -> None:
         "harness/desktop/static/app.js",
         "harness/desktop/builtin_skills/unity-development/SKILL.md",
         "harness/desktop/unity_plugin/package.json",
-        "harness/desktop/unity_plugin/Editor/HarnessWK.UnityEditor.asmdef",
+        "harness/desktop/unity_plugin/Editor/GameDevHarness.UnityEditor.asmdef",
         "harness/desktop/unity_plugin/Editor/HarnessEditorAudit.cs",
         "harness/desktop/unity_plugin/Editor/HarnessEditorExtras.cs",
         "harness/desktop/unity_plugin/Editor/HarnessEditorDomain.cs",
-        "harness/desktop/unity_plugin/Editor/TestRunner/HarnessWK.UnityEditor.TestRunner.asmdef",
+        "harness/desktop/unity_plugin/Editor/TestRunner/GameDevHarness.UnityEditor.TestRunner.asmdef",
         "harness/desktop/unity_plugin/Editor/TestRunner/HarnessTestRunnerBridge.cs",
     ):
         assert (internal / rel).is_file(), f"Missing bundled asset: {rel}"
 
     port = _free_port()
-    with tempfile.TemporaryDirectory(prefix="harnesswk-smoke-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="gamedevharness-smoke-") as tmp:
         proc = subprocess.Popen(
             [str(exe), "--workspace", tmp, "--no-window", "--port", str(port)],
             stdout=subprocess.PIPE,
@@ -92,7 +92,7 @@ def test_server_and_assets(exe: Path) -> None:
             health = None
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
-                    log_path = Path(tmp) / ".harnesswk" / "desktop.log"
+                    log_path = Path(tmp) / ".gamedevharness" / "desktop.log"
                     log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
                     raise AssertionError(f"GameDevHarness.exe exited early ({proc.returncode}). Log:\n{log_text}")
                 try:
@@ -111,8 +111,9 @@ def test_server_and_assets(exe: Path) -> None:
                 assert len(resp.read()) > 10_000
 
             # Verify SQLite DB and builtin skill-pool initialized cleanly inside frozen exe
-            assert (Path(tmp) / ".harnesswk" / "sessions.sqlite3").is_file()
-            assert (Path(tmp) / ".harnesswk" / "skill-pool" / "unity-development" / "SKILL.md").is_file()
+            assert (Path(tmp) / ".gamedevharness" / "sessions.sqlite3").is_file()
+            assert (Path(tmp) / ".gamedevharness" / "skill-pool" / "gamedevharness-support" / "SKILL.md").is_file()
+            assert (Path(tmp) / ".gamedevharness" / "skill-pool" / "unity-development" / "SKILL.md").is_file()
         finally:
             proc.terminate()
             try:

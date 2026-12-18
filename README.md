@@ -19,7 +19,7 @@ GameDevHarness（原名 HarnessWK）是一个本地运行的 AI Agent 桌面工�
 
 GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 - **Agent 是人**：每个自建 Agent 代表一个具体角色（如“Unity 开发”“Blender 资产”“写作助手”），独立管理自己的系统提示词、Skill 副本、MCP 工具授权和长期记忆，互不干扰。
-- **文件夹是工地**：项目目录本身只承载代码、资产状态和工作记录（如 `HarnessWK_WorkLog.md`）。
+- **文件夹是工地**：项目目录本身只承载代码、资产状态和工作记录（如 `GameDevHarness_WorkLog.md`）。
 
 使用过程就是**指派某个人去某个工地干活**——切到开发 Agent 进代码仓库，它只会带着开发的工具和技能工作，不会把写作或其他角色的 Skill 混进来。
 
@@ -43,11 +43,11 @@ GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路�
 
 ### Unity 编辑器联动（Windows，内置 31 个 MCP 工具）
 当会话工作目录设为 Unity 项目根目录时，右上角选项卡栏会自动出现 **「Unity」**（点开即「Unity 工具」面板）：
-- **独立嵌入式包（不污染 `Assets/`）**：插件以独立 `.asmdef` 程序集安装在 `Packages/com.harnesswk.unity/`，与业务代码 `Assembly-CSharp` 编译隔离——即使业务脚本报错，插件仍能保持连接并读取 Console 报错（旧版 `Assets/HarnessWK/Editor/` 点击「更新 Unity MCP」会自动迁移清理）。
+- **独立嵌入式包（不污染 `Assets/`）**：插件以独立 `.asmdef` 程序集安装在 `Packages/com.gamedevharness.unity/`，与业务代码 `Assembly-CSharp` 编译隔离——即使业务脚本报错，插件仍能保持连接并读取 Console 报错（旧版 `Packages/com.harnesswk.unity/` 或 `Assets/HarnessWK/Editor/` 点击「更新 Unity MCP」会自动迁移清理）。
 - **状态与刷新**：查看 Unity 版本、当前场景、编译/播放状态，支持一键触发 `AssetDatabase.Refresh()`。
 - **本地体检（不消耗模型 Token）**：扫描场景或 Prefab 中的 Missing Script 与断链引用；按 `.meta` GUID 反查任意资产在项目里的引用位置。
 - **先预览后审批的编辑器操作**：读取项目环境信息（Tags/Layers/渲染管线/Build Settings）、AssetDatabase 检索资产、Console（支持清空）、层级树、Inspector（含 `RectTransform` 与 Tag/Layer）；支持程序化选中对象并聚焦 Scene View / 刷新 Inspector、切换/保存场景与进出 Prefab Mode；挂载自定义脚本或内置组件、材质与 Shader 查改分配、Prefab 保存/应用/还原/解包、uGUI/TMP 组合搭建与按钮事件绑定、改字段/Transform/RectTransform/名称 Tag Layer、进出 Play Mode、运行 EditMode/PlayMode 单元测试、执行 `[MenuItem]` 菜单命令，以及截取 Scene / Game / 编辑器 / 子窗口 / 3D 四视角拼图画面。所有场景编辑类操作都会先生成预览，审批通过后再执行，并支持 Unity `Ctrl+Z` 一步撤销。
-- **自动开发日志**：代码或场景改动完成后，自动将变更摘要写入项目根目录的 `HarnessWK_WorkLog.md`。
+- **自动开发日志**：代码或场景改动完成后，自动将变更摘要写入项目根目录的 `GameDevHarness_WorkLog.md`。
 
 #### 内置 31 个 Unity MCP 工具清单
 
@@ -107,7 +107,7 @@ GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路�
    - 点 **「获取模型列表」** 勾选添加（如果渠道不支持拉取列表，直接手动输入模型 ID 点「添加」）；
    - 选中模型点 **「测试连通性」**，如需传图或让模型看 Unity 视口截图，再点一次 **「测试识图」**；
    - 按需设置上下文预算，点 **「保存并应用」**（思考强度可在对话底部模型卡片内随时按模型切换）。
-4. 后续可在 **「设置 → 关于」** 一键检查并从 GitHub Releases 自动下载更新（也支持手动覆盖程序文件夹）。新安装默认把数据存放在 `%LOCALAPPDATA%\GameDevHarness\.harnesswk`；如果本机已有旧版 HarnessWK 数据（`%LOCALAPPDATA%\HarnessWK\.harnesswk`），启动后会自动沿用，无需迁移（如需便携模式，在 `GameDevHarness.exe` 同级新建一个空的 `.harnesswk` 文件夹即可）。
+4. 后续可在 **「设置 → 关于」** 一键检查并从 GitHub Releases 自动下载更新（也支持手动覆盖程序文件夹）。新安装默认把数据存放在 `%LOCALAPPDATA%\GameDevHarness\.gamedevharness`；如果本机已有旧版 HarnessWK 数据（`%LOCALAPPDATA%\HarnessWK\.harnesswk`），启动后会自动迁移，历史记录与配置完整保留（如需便携模式，在 `GameDevHarness.exe` 同级新建一个空的 `.gamedevharness` 文件夹即可）。
 
 ### 方式二：从源码运行（Python 3.11+）
 ```bash
@@ -148,16 +148,16 @@ harness
    在对话顶部点 **「选择工作目录」**，选择 Unity 项目根目录（即同时包含 `Assets`、`Packages`、`ProjectSettings` 的文件夹）并应用。识别成功后，右上角选项卡栏会出现 **「Unity」**。
 
 5. **安装 Unity 编辑器插件到项目**
-   点击右上角 **「Unity」** 选项卡 → 点 **「安装 Unity MCP」**，将独立的嵌入式编辑器包安装到 Unity 项目的 `Packages/com.harnesswk.unity/` 目录（不污染 `Assets/`；如果你前面创建的是「空白 Agent」，这一步也会顺带替你注册本机 Unity MCP 连接并授权全部 31 个工具）。
+   点击右上角 **「Unity」** 选项卡 → 点 **「安装 Unity MCP」**，将独立的嵌入式编辑器包安装到 Unity 项目的 `Packages/com.gamedevharness.unity/` 目录（不污染 `Assets/`；如果你前面创建的是「空白 Agent」，这一步也会顺带替你注册本机 Unity MCP 连接并授权全部 31 个工具）。
 
 6. **切回 Unity 编译并检测连接**
    用 Unity Editor 打开同一个项目，切到 Unity 窗口等待它导入并编译插件包（独立 `.asmdef` 程序集与业务脚本隔离）。再回到 GameDevHarness，在 **「Unity」** 选项卡点 **「检测连接」**，顶部状态变为 **「Unity 已连接」** 即可开始协作。
 
 7. **插件更新与团队 `.gitignore`**
-   后续升级 GameDevHarness 后，如果插件有新版，右上角 **「Unity」** 选项卡会显示更新提示，点 **「更新 Unity MCP」** 即可自动同步更新（旧版位于 `Assets/HarnessWK/Editor/` 的工程也会自动迁移到 `Packages/com.harnesswk.unity/` 并清理旧目录）。团队协作建议把插件包和个人开发日志加入 `.gitignore`：
+   后续升级 GameDevHarness 后，如果插件有新版，右上角 **「Unity」** 选项卡会显示更新提示，点 **「更新 Unity MCP」** 即可自动同步更新（旧版位于 `Packages/com.harnesswk.unity/` 或 `Assets/HarnessWK/Editor/` 的工程也会自动迁移到 `Packages/com.gamedevharness.unity/` 并清理旧目录）。团队协作建议把插件包和个人开发日志加入 `.gitignore`：
    ```gitignore
-   Packages/com.harnesswk.unity/
-   HarnessWK_WorkLog.md
+   Packages/com.gamedevharness.unity/
+   GameDevHarness_WorkLog.md
    ```
 
 ---

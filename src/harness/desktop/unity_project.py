@@ -12,17 +12,30 @@ from harness.safety.policy import SafetyPolicy
 
 UNITY_PLUGIN_ROOT = Path(__file__).with_name("unity_plugin")
 UNITY_PLUGIN = UNITY_PLUGIN_ROOT / "Editor"
-PACKAGE_NAME = "com.harnesswk.unity"
+PACKAGE_NAME = "com.gamedevharness.unity"
+LEGACY_PACKAGE_NAME = "com.harnesswk.unity"
 PIPE_SCRIPT = "Editor/HarnessEditorPipe.cs"
 _DISPATCHER_FILES = {"Editor/HarnessEditorCommands.cs", PIPE_SCRIPT}
 _WIN_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.35, 0.6)
 
 # LF-normalized SHA-256 hashes of previously shipped plugin files (keyed by basename for
-# backward compatibility with legacy Assets/HarnessWK/Editor/ installs as well as UPM files).
+# backward compatibility with legacy Assets/HarnessWK/Editor/ and Packages/com.harnesswk.unity/ installs).
 SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
+    "package.json": {
+        "0df44bec45349d007dfb84a1290b5b7be5009ce41f153c13335437790f2f1110",
+        "5f12f291d5d4f2678d3e03912ec2c10c8f5f19cd9f7c4436a6b918da08a45b20",
+        "0b4dedfbfa4a89ee93edd0c3fae12981a4856fd77125cb3c7984a549473b8e47",
+    },
+    "HarnessWK.UnityEditor.asmdef": {
+        "a586efedd71e3aade6eccdde9bafda423821257e0894d8934cec490a83b41e9f",
+    },
+    "HarnessWK.UnityEditor.TestRunner.asmdef": {
+        "bb7b5d2179de14baa969fef2c8084ac00173272c6ae73b17737b9e43318fe5c2",
+    },
     "HarnessEditorPipe.cs": {
         "2740f763a1d891d445666fbfd52ea5f52612a9d01c2740b8a29cb5cc389235c1",
         "d103cde39f5f1380b2e9613034f5a354b82afa97c9fceae58c05977631ea35fb",
+        "e63aae0575b4e327135641e4672d7c78c17d1938499ddd62ba206ece055665f0",
     },
     "HarnessEditorCommands.cs": {
         "873261de955744ab71ea4a20eec22d181fa20f6f06b4b60868d6333b9472499a",
@@ -34,14 +47,17 @@ SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
         "cf83ec452f28ee7d84d8a8f66dc4c802da6e57a8ed88265e060cedbad49ffeca",
         "a4505027e1592921d6dac7c544f3600114ea29a51464e4bf544ea32168bd183e",
         "d9ad1845fdab92907c9e6b67a5ea1a0f20bf1f82655a24485bdf404cf3533c12",
+        "69e1b1b5e427e34a16c54d6a28efac22c654877fce5cb03168a585657afa8cab",
     },
     "HarnessEditorAudit.cs": {
         "c164eccf55c22a2a1630a62eac49387e03754db8a16cf041932882c8e930311d",
         "c90cb1039046d7b8222b4bc7d20c3101dcdaafc4e19e8604afa865d39fc0475e",
+        "c56f692df20760e21d2e7e971588639e7aa5f5455655d3893d72089d6816f610",
     },
     "HarnessEditorConsole.cs": {
         "f7b41cab2360cb960cefa4810b3b07066a6bc277a9f246151ad90be51f4aa21e",
         "ca97fcd5d74112f588125791e7b4de2d90b59c2f9515f5688191183a97b7a06e",
+        "d922bfe53770d7a510f69585f7f0caa932af4192f758984962fb083621764acf",
     },
     "HarnessEditorOperations.cs": {
         "52cbaa25b26a5f3a7a57b3b9aceea100ca02dd1fad785b52af837187740d67e3",
@@ -49,9 +65,17 @@ SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
         "10792bcb97b117a37af9f59c44c544a9167c5ee64effcaa4573e493e115f447f",
         "00c0d8014e67c62d955d1446df792ee8769790cfa867907d2afe851f739ed60e",
         "7e5c444d30610382fcf703a0ad099f5639c6b10e55006883048b513f25c74936",
+        "d94881fc293a41c956c444660628fdeb70b35ec2fdd376d056e5b61df58aa857",
     },
     "HarnessEditorExtras.cs": {
         "f98091f23af5bdba949aaf5236f5e41cc9562421cdc82e833e910a59641bd829",
+        "e4357546d4ffda35ae75a5f3def930623ec07dc4296105b7869e4b85f1a9a40c",
+    },
+    "HarnessEditorDomain.cs": {
+        "186cd89db5b6cb05027b608362bb8aa25ba159d5f7292fb4eb3aa1e3cb2b34c9",
+    },
+    "HarnessTestRunnerBridge.cs": {
+        "d8329b8106e0196241aa5bb424e51626660a896e8f3e8706762db738e9aa49f6",
     },
     "HarnessSceneEdit.cs": {
         "ef7fc7a6f4d19d07d24544f46c60287cd12f1653a10bda810788ff47e8b3c8da",
@@ -65,8 +89,8 @@ SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
 
 ADDED_SCRIPTS = {
     "package.json",
-    "HarnessWK.UnityEditor.asmdef",
-    "HarnessWK.UnityEditor.TestRunner.asmdef",
+    "GameDevHarness.UnityEditor.asmdef",
+    "GameDevHarness.UnityEditor.TestRunner.asmdef",
     "HarnessEditorOperations.cs",
     "HarnessEditorConsole.cs",
     "HarnessEditorAudit.cs",
@@ -232,8 +256,81 @@ def _cleanup_legacy_assets_dir(policy: SafetyPolicy, cs_files: list[Path]) -> No
                         pass
 
 
+def _inspect_legacy_upm_dir(
+    policy: SafetyPolicy,
+    current_by_name: dict[str, bytes],
+) -> tuple[str, list[Path]]:
+    """Inspect legacy Packages/com.harnesswk.unity installation for seamless migration."""
+    root = policy.workspace_root
+    legacy_root = root / "Packages" / LEGACY_PACKAGE_NAME
+    if not legacy_root.exists() and not legacy_root.is_symlink():
+        return "absent", []
+    try:
+        if legacy_root.is_symlink() or not legacy_root.is_dir():
+            return "conflict", []
+        if policy.resolve_path(str(legacy_root)) != legacy_root:
+            return "conflict", []
+    except (OSError, PermissionError, ValueError):
+        return "conflict", []
+
+    shipped_files: list[Path] = []
+    for entry in sorted(legacy_root.rglob("*")):
+        if entry.is_symlink():
+            return "conflict", []
+        if entry.is_dir():
+            continue
+        if entry.suffix.lower() == ".meta":
+            continue
+        if entry.suffix.lower() not in {".cs", ".json", ".asmdef"}:
+            return "conflict", []
+        try:
+            raw = entry.read_bytes()
+        except OSError:
+            return "conflict", []
+        if not _is_known_shipped(entry.name, raw, current_by_name):
+            return "conflict", []
+        shipped_files.append(entry)
+
+    if not shipped_files:
+        return "absent", []
+    return "migratable", shipped_files
+
+
+def _cleanup_legacy_upm_dir(policy: SafetyPolicy, shipped_files: list[Path]) -> None:
+    """Remove migrated shipped files and empty legacy Packages/com.harnesswk.unity directories."""
+    root = policy.workspace_root
+    legacy_root = root / "Packages" / LEGACY_PACKAGE_NAME
+    for file_path in shipped_files:
+        for candidate in (file_path, file_path.with_name(file_path.name + ".meta")):
+            if candidate.is_file() and not candidate.is_symlink():
+                _retry_permission(lambda p=candidate: p.unlink(missing_ok=True))
+    if not legacy_root.is_dir() or legacy_root.is_symlink():
+        return
+    dirs = sorted((p for p in legacy_root.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True)
+    dirs.append(legacy_root)
+    for folder in dirs:
+        if folder.is_dir() and not folder.is_symlink():
+            leftovers = [p for p in folder.iterdir() if p.suffix.lower() != ".meta"]
+            if not leftovers:
+                for meta in list(folder.glob("*.meta")):
+                    try:
+                        meta.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
+                folder_meta = folder.with_name(folder.name + ".meta")
+                if folder_meta.is_file() and not folder_meta.is_symlink():
+                    try:
+                        folder_meta.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+
 def install_unity_plugin(policy: SafetyPolicy) -> bool:
-    """Install or upgrade GameDevHarness's Unity Editor plugin as an embedded UPM package under Packages/com.harnesswk.unity/."""
+    """Install or upgrade GameDevHarness's Unity Editor plugin as an embedded UPM package under Packages/com.gamedevharness.unity/."""
     if not unity_project_context(policy):
         raise ValueError("请选择 Unity 项目根目录，也就是包含 Assets、Packages 和 ProjectSettings 的文件夹。")
     root = policy.workspace_root
@@ -248,7 +345,7 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
     current_by_name = {Path(rel).name: raw for rel, raw in files.items()}
 
     conflict = (
-        f"Packages/{PACKAGE_NAME} 或旧版 Assets/HarnessWK/Editor 中存在与内置版本不同的文件。请先检查这些目录。"
+        f"Packages/{PACKAGE_NAME} 或旧版插件目录（Packages/{LEGACY_PACKAGE_NAME} / Assets/HarnessWK/Editor）中存在与内置版本不同的文件。请先检查这些目录。"
     )
     permission_hint = (
         f"无法写入 Unity 插件目录（权限被拒绝或文件正被 Unity/杀毒软件占用）：{destination}。"
@@ -256,8 +353,16 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
     )
 
     legacy_state, legacy_files = _inspect_legacy_assets_dir(policy, current_by_name)
-    if legacy_state == "conflict":
+    legacy_upm_state, legacy_upm_files = _inspect_legacy_upm_dir(policy, current_by_name)
+    if legacy_state == "conflict" or legacy_upm_state == "conflict":
         raise ValueError(conflict)
+    has_legacy_migration = legacy_state == "migratable" or legacy_upm_state == "migratable"
+
+    def cleanup_legacy() -> None:
+        if legacy_state == "migratable":
+            _cleanup_legacy_assets_dir(policy, legacy_files)
+        if legacy_upm_state == "migratable":
+            _cleanup_legacy_upm_dir(policy, legacy_upm_files)
 
     def update_existing() -> bool:
         if destination.is_symlink() or not destination.is_dir():
@@ -280,7 +385,7 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
             if not _is_known_shipped(name, previous, current_by_name):
                 raise ValueError(conflict)
             replacements[path] = (rel, previous)
-        if not replacements and legacy_state != "migratable":
+        if not replacements and not has_legacy_migration:
             return False
 
         ordered = sorted(
@@ -294,8 +399,7 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
                     _write_new_file(path, source)
                 else:
                     _replace_file(path, previous, source, conflict)
-            if legacy_state == "migratable":
-                _cleanup_legacy_assets_dir(policy, legacy_files)
+            cleanup_legacy()
         except PermissionError as exc:
             raise ValueError(permission_hint) from exc
         return True
@@ -321,8 +425,7 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
             target = destination / Path(rel)
             _write_new_file(target, files[rel])
             created.append(target)
-        if legacy_state == "migratable":
-            _cleanup_legacy_assets_dir(policy, legacy_files)
+        cleanup_legacy()
     except PermissionError as exc:
         for path in reversed(created):
             try:
@@ -359,17 +462,19 @@ def unity_plugin_status(policy: SafetyPolicy) -> str:
     current_by_name = {Path(rel).name: raw for rel, raw in files.items()}
 
     legacy_state, _ = _inspect_legacy_assets_dir(policy, current_by_name)
-    if legacy_state == "conflict":
+    legacy_upm_state, _ = _inspect_legacy_upm_dir(policy, current_by_name)
+    if legacy_state == "conflict" or legacy_upm_state == "conflict":
         return "conflict"
+    has_legacy_migration = legacy_state == "migratable" or legacy_upm_state == "migratable"
 
     if not destination.exists() and not destination.is_symlink():
-        return "update_available" if legacy_state == "migratable" else "not_installed"
+        return "update_available" if has_legacy_migration else "not_installed"
     if destination.is_symlink() or not destination.is_dir():
         return "conflict"
     if not any(destination.iterdir()):
-        return "update_available" if legacy_state == "migratable" else "not_installed"
+        return "update_available" if has_legacy_migration else "not_installed"
 
-    needs_update = legacy_state == "migratable"
+    needs_update = has_legacy_migration
     for rel, source in files.items():
         path = destination / Path(rel)
         try:

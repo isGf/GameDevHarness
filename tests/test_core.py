@@ -242,7 +242,7 @@ def test_desktop_restores_session_and_continues_in_saved_workspace(
 
     assert (workspace / "note.txt").read_text(encoding="utf-8") == "hello"
     assert not (tmp_path / "note.txt").exists()
-    assert (tmp_path / ".harnesswk" / "sessions.sqlite3").is_file()
+    assert (tmp_path / ".gamedevharness" / "sessions.sqlite3").is_file()
 
     with TestClient(server.create_app(default_workspace=tmp_path, default_model="other")) as client:
         with client.websocket_connect("/ws") as ws:
@@ -277,7 +277,7 @@ def test_desktop_config_feedback_and_defaults_survive_restart(tmp_path: Path) ->
     with TestClient(create_app(default_workspace=tmp_path)) as client:
         with client.websocket_connect("/ws") as ws:
             initial = ws.receive_json()
-            assert Path(initial["data_path"]) == tmp_path / ".harnesswk" / "sessions.sqlite3"
+            assert Path(initial["data_path"]) == tmp_path / ".gamedevharness" / "sessions.sqlite3"
             ws.send_json({"type": "update_config", "provider": "gemini", "model": " "})
             assert ws.receive_json()["type"] == "session_error"
             ws.send_json({
@@ -991,7 +991,7 @@ def test_desktop_model_profiles_switch_endpoint_and_keep_context(
     assert factory_calls[1][0]["api_key"] == "not-required"
     assert factory_calls[1][0]["base_url"] == "http://localhost:11434/v1"
     assert [message.content for message in factory_calls[1][1].calls[0]] == ["第一轮", "收到。", "第二轮"]
-    assert b"test-profile-secret" not in (tmp_path / ".harnesswk" / "sessions.sqlite3").read_bytes()
+    assert b"test-profile-secret" not in (tmp_path / ".gamedevharness" / "sessions.sqlite3").read_bytes()
 
     with TestClient(server.create_app(default_workspace=tmp_path)) as client:
         with client.websocket_connect("/ws") as ws:
@@ -1028,7 +1028,7 @@ def test_desktop_model_profiles_migrate_existing_database(tmp_path: Path) -> Non
             assert info["provider"] == "anthropic"
             assert info["model"] == "legacy-model"
             assert info["profiles"] == []
-            assert Path(info["data_path"]) == tmp_path / ".harnesswk" / "sessions.sqlite3"
+            assert Path(info["data_path"]) == tmp_path / ".gamedevharness" / "sessions.sqlite3"
     assert not data_dir.exists()
 
 
@@ -1076,7 +1076,7 @@ def test_model_catalog_and_saved_key(tmp_path: Path, monkeypatch: pytest.MonkeyP
             assert "encrypted_key" not in saved["profiles"][0]
             profile_id = saved["profile_id"]
 
-    assert b"test-catalog-key" not in (tmp_path / ".harnesswk" / "sessions.sqlite3").read_bytes()
+    assert b"test-catalog-key" not in (tmp_path / ".gamedevharness" / "sessions.sqlite3").read_bytes()
     with TestClient(server.create_app(default_workspace=tmp_path)) as client:
         response = client.post("/api/models", json={**connection, "profile_id": profile_id})
         assert response.json() == {"models": ["a-model", "z-model"]}
@@ -1336,15 +1336,15 @@ def test_desktop_agents_isolate_runtime_and_restore_local_sessions(tmp_path, mon
             initial = ws.receive_json()
             assert initial["agent_id"] == ""
             assert initial["workspace"] == ""
-            assert initial["skill_pool"] == ["harnesswk-support", "unity-development"]
-            support_description = initial["skill_pool_descriptions"]["harnesswk-support"]
+            assert initial["skill_pool"] == ["gamedevharness-support", "unity-development"]
+            support_description = initial["skill_pool_descriptions"]["gamedevharness-support"]
             assert "GameDevHarness" in support_description
             unity_description = initial["skill_pool_descriptions"]["unity-development"]
             assert "Unity" in unity_description
-            pool_names = ["agent-only", "harnesswk-support", "unity-development"]
+            pool_names = ["agent-only", "gamedevharness-support", "unity-development"]
             pool_descriptions = {
                 "agent-only": "A private skill for this Agent.",
-                "harnesswk-support": support_description,
+                "gamedevharness-support": support_description,
                 "unity-development": unity_description,
             }
             ws.send_json({"type": "open_skill_directory", "target": "pool"})
@@ -1487,14 +1487,14 @@ def test_desktop_builtin_support_skill_installs_and_loads_its_guide(tmp_path, mo
     class SupportProvider(ModelProvider):
         async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
             tool_names = {tool.name for tool in tools}
-            if "read_harnesswk_support" in tool_names:
-                assert tool_names == {"read_harnesswk_support"}
+            if "read_gamedevharness_support" in tool_names:
+                assert tool_names == {"read_gamedevharness_support"}
                 assert "For questions about using or troubleshooting the GameDevHarness desktop app" in system_prompt
                 if messages[-1].content == "你好":
                     return ModelResponse(content="你好")
                 if messages[-1].role == "user":
                     return ModelResponse(tool_calls=[ToolCall(
-                        id="builtin-guide", name="read_harnesswk_support", arguments={},
+                        id="builtin-guide", name="read_gamedevharness_support", arguments={},
                     )])
                 assert "# GameDevHarness 产品客服" in messages[-1].content
                 assert "添加所选模型" in messages[-1].content
@@ -1505,7 +1505,7 @@ def test_desktop_builtin_support_skill_installs_and_loads_its_guide(tmp_path, mo
             if messages[-1].role == "user":
                 return ModelResponse(tool_calls=[ToolCall(
                     id="guide", name="read_agent_skill",
-                    arguments={"name": "harnesswk-support", "file": "references/desktop-guide.md"},
+                    arguments={"name": "gamedevharness-support", "file": "references/desktop-guide.md"},
                 )])
             return ModelResponse(content="一个配置档案可以保存多个模型。")
 
@@ -1526,13 +1526,13 @@ def test_desktop_builtin_support_skill_installs_and_loads_its_guide(tmp_path, mo
             assert "**自建 Agent** 可从侧栏的「配置 → 运行权限」" in guide
             assert "多个模型" in ws.receive_json()["text"]
             assert ws.receive_json()["type"] == "run_complete"
-            pooled = Path(initial["data_path"]).parent / "skill-pool" / "harnesswk-support"
+            pooled = Path(initial["data_path"]).parent / "skill-pool" / "gamedevharness-support"
             ws.send_json({"type": "create_agent", "name": "客服", "parent": str(tmp_path)})
             agent = ws.receive_json()["agent"]
             assert agent["skills"] == []
-            ws.send_json({"type": "import_agent_skill", "name": "harnesswk-support"})
-            assert ws.receive_json()["agent"]["skills"] == ["harnesswk-support"]
-            ws.send_json({"type": "user_message", "text": "怎么配置多个模型？", "skills": ["harnesswk-support"]})
+            ws.send_json({"type": "import_agent_skill", "name": "gamedevharness-support"})
+            assert ws.receive_json()["agent"]["skills"] == ["gamedevharness-support"]
+            ws.send_json({"type": "user_message", "text": "怎么配置多个模型？", "skills": ["gamedevharness-support"]})
             assert ws.receive_json()["type"] == "tool_call"
             assert "添加所选模型" in ws.receive_json()["content"]
             assert "多个模型" in ws.receive_json()["text"]
@@ -1542,7 +1542,7 @@ def test_desktop_builtin_support_skill_installs_and_loads_its_guide(tmp_path, mo
     manifest.write_text("用户自己的客服技能", encoding="utf-8")
     server.create_app(default_workspace=tmp_path)
     assert manifest.read_text(encoding="utf-8") == "用户自己的客服技能"
-    agent_manifest = Path(agent["folder"]) / "skills" / "harnesswk-support" / "SKILL.md"
+    agent_manifest = Path(agent["folder"]) / "skills" / "gamedevharness-support" / "SKILL.md"
     assert "# GameDevHarness 产品客服" in agent_manifest.read_text(encoding="utf-8")
 
 
@@ -1600,7 +1600,7 @@ def test_desktop_storage_rename_restores_nested_and_external_agents(tmp_path):
     library.activate(nested.id)
     saved = nested.session_store.save(Session(provider="openai", model="legacy", title="saved"))
     nested.write_text("memory/notes.md", "keep this memory")
-    renamed = tmp_path / ".harnesswk"
+    renamed = tmp_path / ".gamedevharness"
 
     for _ in range(2):
         with TestClient(create_app(default_workspace=tmp_path)) as client:
@@ -1995,14 +1995,14 @@ def test_desktop_skill_version_detection_and_sync(tmp_path: Path, monkeypatch: p
             assert pool_unity_md.read_text(encoding="utf-8") == original_text
 
             # Pool-only builtin update via update_pool_skill
-            pool_support_md = pool_dir / "harnesswk-support" / "SKILL.md"
+            pool_support_md = pool_dir / "gamedevharness-support" / "SKILL.md"
             pool_support_md.write_text("# Old Support\n", encoding="utf-8")
             ws.send_json({"type": "inspect_agent"})
-            assert ws.receive_json()["skill_pool_updates"] == {"harnesswk-support": "builtin"}
-            ws.send_json({"type": "update_pool_skill", "name": "harnesswk-support"})
+            assert ws.receive_json()["skill_pool_updates"] == {"gamedevharness-support": "builtin"}
+            ws.send_json({"type": "update_pool_skill", "name": "gamedevharness-support"})
             after_pool_sync = ws.receive_json()
             assert after_pool_sync["skill_pool_updates"] == {}
-            assert skill_digest(pool_dir / "harnesswk-support") == skill_digest(server.BUILTIN_SUPPORT_SKILL)
+            assert skill_digest(pool_dir / "gamedevharness-support") == skill_digest(server.BUILTIN_SUPPORT_SKILL)
 
             # Custom pool skill updated in pool -> Agent sees "pool" update and syncs from pool
             custom_src = tmp_path / "custom-skill"
@@ -2055,14 +2055,16 @@ def test_desktop_launcher_frozen_defaults_and_relay_args(tmp_path: Path, monkeyp
     assert desktop_app.resolve_default_workspace(None) == (fake_local / "GameDevHarness").resolve()
     assert (fake_local / "GameDevHarness").is_dir()
 
-    # Upgrading user with existing %LOCALAPPDATA%\HarnessWK\.harnesswk reuses legacy data directory automatically
+    # Upgrading user with existing %LOCALAPPDATA%\HarnessWK\.harnesswk migrates automatically to GameDevHarness
     legacy_local = tmp_path / "localappdata_legacy"
     (legacy_local / "HarnessWK" / ".harnesswk").mkdir(parents=True)
     monkeypatch.setenv("LOCALAPPDATA", str(legacy_local))
-    assert desktop_app.resolve_default_workspace(None) == (legacy_local / "HarnessWK").resolve()
+    assert desktop_app.resolve_default_workspace(None) == (legacy_local / "GameDevHarness").resolve()
+    assert (legacy_local / "GameDevHarness" / ".harnesswk").is_dir()
+    assert not (legacy_local / "HarnessWK").exists()
 
-    # Portable mode if .harnesswk exists beside exe
-    (fake_exe_dir / ".harnesswk").mkdir()
+    # Portable mode if .gamedevharness (or legacy .harnesswk) exists beside exe
+    (fake_exe_dir / ".gamedevharness").mkdir()
     assert desktop_app.resolve_default_workspace(None) == fake_exe_dir.resolve()
 
     # Explicit env overrides (legacy HARNESSWK_DATA_DIR and new GAMEDEVHARNESS_DATA_DIR) win over portable/default
@@ -2090,13 +2092,13 @@ def test_desktop_about_info_and_open_storage_directory(tmp_path: Path, monkeypat
             assert app_info["name"] == "GameDevHarness"
             assert app_info["version"] == __version__
             assert app_info["runtime"] == "源码模式"
-            assert app_info["storage_root"] == str((tmp_path / ".harnesswk").resolve())
+            assert app_info["storage_root"] == str((tmp_path / ".gamedevharness").resolve())
             assert app_info["unity_tool_count"] == len(unity_relay.TOOLS)
 
             ws.send_json({"type": "open_skill_directory", "target": "storage"})
             reply = ws.receive_json()
             assert reply == {"type": "skill_directory_opened"}
-            assert opened == [(tmp_path / ".harnesswk").resolve()]
+            assert opened == [(tmp_path / ".gamedevharness").resolve()]
 
 
 def test_desktop_cache_review_websocket_and_analytics(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2516,7 +2518,7 @@ def test_create_agent_unity_preset_installs_skill_and_mcp(tmp_path: Path) -> Non
                 from harness.mcp.config import load_mcp_config
 
                 assert sorted(agent["mcp_tools"].get(UNITY_MCP_ID, [])) == sorted(unity_relay.TOOLS.keys())
-                configs = load_mcp_config(tmp_path / ".harnesswk" / "mcp.json")
+                configs = load_mcp_config(tmp_path / ".gamedevharness" / "mcp.json")
                 assert UNITY_MCP_ID in configs
 
 
@@ -2648,13 +2650,15 @@ def test_updater_windows_powershell_swap_preserves_portable_data(tmp_path: Path)
 
     from harness.desktop.updater import _apply_script_source
 
-    # Simulate upgrading cleanly from legacy HarnessWK.exe to GameDevHarness.exe while keeping portable .harnesswk
+    # Simulate upgrading cleanly from legacy HarnessWK.exe to GameDevHarness.exe while keeping portable .gamedevharness / .harnesswk
     install_dir = tmp_path / "GameDevHarness"
     (install_dir / "_internal").mkdir(parents=True)
     (install_dir / "HarnessWK.exe").write_bytes(b"OLD_EXE_V015")
     (install_dir / "_internal" / "old.dll").write_bytes(b"OLD_DLL")
+    (install_dir / ".gamedevharness").mkdir()
+    (install_dir / ".gamedevharness" / "sessions.sqlite3").write_bytes(b"KEEP_ME")
     (install_dir / ".harnesswk").mkdir()
-    (install_dir / ".harnesswk" / "sessions.sqlite3").write_bytes(b"KEEP_ME")
+    (install_dir / ".harnesswk" / "legacy.txt").write_bytes(b"KEEP_LEGACY")
 
     temp_root = tmp_path / "staging"
     payload_dir = temp_root / "extracted" / "GameDevHarness"
@@ -2691,7 +2695,8 @@ def test_updater_windows_powershell_swap_preserves_portable_data(tmp_path: Path)
     assert not (install_dir / "HarnessWK.exe").exists()
     assert (install_dir / "_internal" / "new.dll").read_bytes() == b"NEW_DLL"
     assert not (install_dir / "_internal" / "old.dll").exists()
-    assert (install_dir / ".harnesswk" / "sessions.sqlite3").read_bytes() == b"KEEP_ME"
+    assert (install_dir / ".gamedevharness" / "sessions.sqlite3").read_bytes() == b"KEEP_ME"
+    assert (install_dir / ".harnesswk" / "legacy.txt").read_bytes() == b"KEEP_LEGACY"
     assert "Update applied successfully." in log_file.read_text(encoding="utf-8")
     # Give cleanup a moment if needed
     for _ in range(10):
@@ -2780,7 +2785,7 @@ async def test_unity_capture_displays_to_user_even_without_vision(tmp_path: Path
     from harness.desktop.unity_mcp import UnityMcp
     from harness.mcp.tools import McpArguments
 
-    captures = tmp_path / "Temp" / "HarnessWK_Captures"
+    captures = tmp_path / "Temp" / "GameDevHarness_Captures"
     captures.mkdir(parents=True)
     jpg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xff\xd9"
     (captures / "editor_test.jpg").write_bytes(jpg_bytes)
@@ -2792,7 +2797,7 @@ async def test_unity_capture_displays_to_user_even_without_vision(tmp_path: Path
                 "view": arguments.get("view", "editor"),
                 "window": "Unity Editor",
                 "capture_mode": "window_capture",
-                "path": "Temp/HarnessWK_Captures/editor_test.jpg",
+                "path": "Temp/GameDevHarness_Captures/editor_test.jpg",
                 "width": 1280,
                 "height": 720,
             })
@@ -2996,7 +3001,7 @@ async def test_save_attachment_writes_binary_image_and_enforces_safety(tmp_path)
     fake_provider = MockProvider([ModelResponse(content="done")])
     loop = build_session_loop(
         session, True, lambda _tc, _r: asyncio.sleep(0, result=True),
-        data_dir=tmp_path / ".harnesswk", agent=None, private_roots=(),
+        data_dir=tmp_path / ".gamedevharness", agent=None, private_roots=(),
         provider_factory=lambda **_kw: fake_provider,
     )
     assert loop.registry.get("save_attachment") is not None
@@ -3011,7 +3016,7 @@ async def test_save_attachment_writes_binary_image_and_enforces_safety(tmp_path)
     (tmp_path / "agent_ro").mkdir()
     loop_denied = build_session_loop(
         session, False, lambda _tc, _r: asyncio.sleep(0, result=False),
-        data_dir=tmp_path / ".harnesswk", agent=denied_agent, private_roots=(),
+        data_dir=tmp_path / ".gamedevharness", agent=denied_agent, private_roots=(),
         provider_factory=lambda **_kw: fake_provider,
     )
     assert loop_denied.registry.get("save_attachment") is None
@@ -3045,7 +3050,7 @@ def test_auto_compaction_triggers_at_95_percent_threshold(tmp_path, monkeypatch)
     assert status_high["budget"] == 4096
 
     # End-to-end WebSocket turn verifies automatic compaction runs before answering
-    store_dir = tmp_path / ".harnesswk"
+    store_dir = tmp_path / ".gamedevharness"
     store_dir.mkdir(parents=True)
     provider_calls = 0
 

@@ -1,5 +1,5 @@
 ---
-name: harnesswk-support
+name: gamedevharness-support
 description: 解答 GameDevHarness 桌面端的产品与使用问题，提供上手步骤、功能说明和故障排查。涵盖模型渠道、Agent、会话分支、技能池、长期记忆、工作目录、MCP 与 Unity 联动、权限、上下文压缩、缓存看板、任务恢复、Windows 独立包和本地数据。
 ---
 
@@ -8,7 +8,7 @@ description: 解答 GameDevHarness 桌面端的产品与使用问题，提供上
 用用户的语言回答。先给最直接的结论，再按实际操作顺序一步一步给出指引。用户只问下一步时，从当前状态给出下一步。产品原理只解释到足够帮助用户选择或操作的程度。
 
 - **界面位置和按钮名称必须与桌面端一字不差**：指引点击时必须写明「位置 + 按钮原文」，不要简写或改名。常见入口原文：左侧顶部「+ 新建」、Agent 下拉框右侧的齿轮图标（打开「Agent 配置」）、左下角「设置」、对话顶部「选择工作目录」（已选时显示路径）、右上角选项卡「文件改动 / 运行记录 / 对话详情 / Unity」（点开「Unity」选项卡后右侧面板标题为「Unity 工具」）。
-- 用本技能的 `references/desktop-guide.md` 查找对应模块或报错。若手册已随本技能载入，直接参考它。否则用 `read_agent_skill` 读取，传入 `name: harnesswk-support` 和 `file: references/desktop-guide.md`。
+- 用本技能的 `references/desktop-guide.md` 查找对应模块或报错。若手册已随本技能载入，直接参考它。否则用 `read_agent_skill` 读取，传入 `name: gamedevharness-support` 和 `file: references/desktop-guide.md`。
 - 以参考手册描述的桌面端为基准。区分可用功能、依赖模型服务商的能力和待实现功能。用户看到的界面有出入时，询问界面文案或应用版本。对无法确认的功能、路径和故障原因说明不确定性。
 - 解答权限问题时，先根据用户指明的对象或当前会话区分 默认 Agent 与自建 Agent。默认 Agent 的入口是「设置 → 权限」，日常文件任务先选工作目录并按提示审批。只有自建 Agent 有侧栏「配置 → 运行权限」。Agent 类型不明确时，简述两种入口各适用什么情况。
 - 排障时优先利用用户已给出的界面状态和错误文字，缺信息时只问影响下一步的一两个问题。可以请用户提供脱敏的报错、服务商类型、模型 ID 或截图。请用户保留 API 密钥、令牌和凭据。

@@ -61,7 +61,7 @@ from harness.tools.shell import register_shell_tools
 
 
 STATIC_DIR = Path(__file__).parent / "static"
-BUILTIN_SUPPORT_SKILL = Path(__file__).resolve().parent / "builtin_skills" / "harnesswk-support"
+BUILTIN_SUPPORT_SKILL = Path(__file__).resolve().parent / "builtin_skills" / "gamedevharness-support"
 BUILTIN_UNITY_SKILL = BUILTIN_SUPPORT_SKILL.with_name("unity-development")
 BUILTIN_SKILLS: tuple[Path, ...] = (BUILTIN_SUPPORT_SKILL, BUILTIN_UNITY_SKILL)
 
@@ -985,11 +985,11 @@ def build_session_loop(
             )
     else:
         @registry.register(
-            "read_harnesswk_support",
+            "read_gamedevharness_support",
             "Load the built-in GameDevHarness desktop product support skill and usage guide.",
             ProductSupportRequest,
         )
-        def read_harnesswk_support(_args: ProductSupportRequest) -> str:
+        def read_gamedevharness_support(_args: ProductSupportRequest) -> str:
             manifest = (BUILTIN_SUPPORT_SKILL / "SKILL.md").read_text(encoding="utf-8")
             guide = (BUILTIN_SUPPORT_SKILL / "references" / "desktop-guide.md").read_text(encoding="utf-8")
             return manifest + "\n\n" + guide
@@ -999,7 +999,7 @@ def build_session_loop(
             "under Settings > Permissions. The sidebar Agent configuration and its Runtime Permissions tab "
             "are available only for user-created Agents. "
             "For questions about using or troubleshooting the GameDevHarness desktop app, call "
-            "read_harnesswk_support before answering. It returns both the built-in skill and its usage guide. "
+            "read_gamedevharness_support before answering. It returns both the built-in skill and its usage guide. "
             "Use the guide directly without making a second skill call. For ordinary tasks such as creating "
             "a local file, do not load the guide unless the user also asks a question about the app itself."
         )
@@ -1047,6 +1047,7 @@ class DesktopContext:
     active_sessions: set[str]
     vision_proof_key: bytes
     mcp_path: Path
+    legacy_roots: tuple[Path, ...] = ()
     default_provider: str | None = None
     default_model: str | None = None
     provider_factory: Callable[..., Any] = create_provider
@@ -1100,7 +1101,8 @@ class DesktopContext:
         return folder
 
     def private_roots(self) -> tuple[Path, ...]:
-        return (self.storage_root, self.legacy_root, *self.library.locations().values())
+        extra = self.legacy_roots or (self.legacy_root,)
+        return (self.storage_root, *extra, *self.library.locations().values())
 
     def working_directory(self, folder: Path) -> Path:
         if any(folder.is_relative_to(root) for root in self.private_roots()):

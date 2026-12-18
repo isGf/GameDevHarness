@@ -12,7 +12,7 @@ using Microsoft.Win32.SafeHandles;
 using UnityEditor;
 using UnityEngine;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     [InitializeOnLoad]
     internal static class HarnessEditorPipe
@@ -21,8 +21,8 @@ namespace HarnessWK.UnityEditor
         private const int RequestTimeoutMs = 5000;
         private static readonly ConcurrentQueue<PendingRequest> Queue = new ConcurrentQueue<PendingRequest>();
         private static readonly string Root = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
-        private static readonly string Descriptor = Path.Combine(Root, "Library", "HarnessWK.UnityEditor.pipe");
-        private static readonly string PipeName = "HarnessWK-Unity-" + Guid.NewGuid().ToString("N");
+        private static readonly string Descriptor = Path.Combine(Root, "Library", "GameDevHarness.UnityEditor.pipe");
+        private static readonly string PipeName = "GameDevHarness-Unity-" + Guid.NewGuid().ToString("N");
         private static NamedPipeServerStream listener;
 
         static HarnessEditorPipe()
@@ -44,7 +44,7 @@ namespace HarnessWK.UnityEditor
             catch (Exception error)
             {
                 StopOnQuit();
-                UnityEngine.Debug.LogWarning("HarnessWK Unity MCP could not start: " + error);
+                UnityEngine.Debug.LogWarning("GameDevHarness Unity MCP could not start: " + error);
             }
         }
 

@@ -5,18 +5,18 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
-using Request = HarnessWK.UnityEditor.HarnessEditorCommands.Request;
-using Response = HarnessWK.UnityEditor.HarnessEditorCommands.Response;
+using Request = GameDevHarness.UnityEditor.HarnessEditorCommands.Request;
+using Response = GameDevHarness.UnityEditor.HarnessEditorCommands.Response;
 using Object = UnityEngine.Object;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     internal static class HarnessEditorOperations
     {
         private const string SceneScope = "scene";
         private const string PrefabScope = "prefab_asset";
         private const int PageSize = 12;
-        private const string UndoLabel = "HarnessWK Unity Edit";
+        private const string UndoLabel = "GameDevHarness Unity Edit";
 
         internal static string Execute(Request request, Func<string, Action, Response> store)
         {

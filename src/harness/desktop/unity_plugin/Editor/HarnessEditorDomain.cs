@@ -11,12 +11,12 @@ using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.Rendering;
 using UnityEngine.SceneManagement;
-using Request = HarnessWK.UnityEditor.HarnessEditorCommands.Request;
-using Response = HarnessWK.UnityEditor.HarnessEditorCommands.Response;
-using MaterialProp = HarnessWK.UnityEditor.HarnessEditorCommands.MaterialProp;
+using Request = GameDevHarness.UnityEditor.HarnessEditorCommands.Request;
+using Response = GameDevHarness.UnityEditor.HarnessEditorCommands.Response;
+using MaterialProp = GameDevHarness.UnityEditor.HarnessEditorCommands.MaterialProp;
 using Object = UnityEngine.Object;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     internal static class HarnessEditorDomain
     {
@@ -197,7 +197,7 @@ namespace HarnessWK.UnityEditor
                     throw new InvalidOperationException("Material no longer exists: " + matPath);
                 HarnessEditorOperations.Edit(() =>
                 {
-                    Undo.RecordObject(current, "HarnessWK Edit Material");
+                    Undo.RecordObject(current, "GameDevHarness Edit Material");
                     if (newShader != null)
                         current.shader = newShader;
                     ApplyMaterialProps(current, props);
@@ -266,7 +266,7 @@ namespace HarnessWK.UnityEditor
                 {
                     if (renderer != null)
                     {
-                        Undo.RecordObject(renderer, "HarnessWK Assign Material");
+                        Undo.RecordObject(renderer, "GameDevHarness Assign Material");
                         var mats = renderer.sharedMaterials;
                         if (slot >= mats.Length)
                             throw new InvalidOperationException("Material slot out of range.");
@@ -277,7 +277,7 @@ namespace HarnessWK.UnityEditor
                     }
                     else
                     {
-                        Undo.RecordObject(uiGraphic, "HarnessWK Assign UI Material");
+                        Undo.RecordObject(uiGraphic, "GameDevHarness Assign UI Material");
                         var matProp = uiGraphic.GetType().GetProperty("material");
                         matProp?.SetValue(uiGraphic, currentMat);
                         HarnessEditorOperations.RecordOverride(uiGraphic);
@@ -614,7 +614,7 @@ namespace HarnessWK.UnityEditor
                 HarnessEditorOperations.Edit(() =>
                 {
                     var go = new GameObject(canvasName);
-                    Undo.RegisterCreatedObjectUndo(go, "HarnessWK Setup Canvas");
+                    Undo.RegisterCreatedObjectUndo(go, "GameDevHarness Setup Canvas");
                     PlaceInScope(request, go, null, scene);
                     var uiLayer = LayerMask.NameToLayer("UI");
                     if (uiLayer >= 0) go.layer = uiLayer;
@@ -636,7 +636,7 @@ namespace HarnessWK.UnityEditor
                     if (request.scope == "scene" && eventSystemType != null && Object.FindObjectOfType(eventSystemType) == null)
                     {
                         var es = new GameObject("EventSystem");
-                        Undo.RegisterCreatedObjectUndo(es, "HarnessWK Setup EventSystem");
+                        Undo.RegisterCreatedObjectUndo(es, "GameDevHarness Setup EventSystem");
                         PlaceInScope(request, es, null, scene);
                         es.AddComponent(eventSystemType);
                         if (inputModuleType != null)
@@ -714,7 +714,7 @@ namespace HarnessWK.UnityEditor
                 HarnessEditorOperations.Edit(() =>
                 {
                     var go = new GameObject(objName, typeof(RectTransform));
-                    Undo.RegisterCreatedObjectUndo(go, "HarnessWK Create UI " + action);
+                    Undo.RegisterCreatedObjectUndo(go, "GameDevHarness Create UI " + action);
                     PlaceInScope(request, go, parent, scene);
                     var uiLayer = LayerMask.NameToLayer("UI");
                     if (uiLayer >= 0) go.layer = uiLayer;
@@ -757,7 +757,7 @@ namespace HarnessWK.UnityEditor
                         SetProperty(btn, "targetGraphic", img);
 
                         var labelObj = new GameObject("Label", typeof(RectTransform));
-                        Undo.RegisterCreatedObjectUndo(labelObj, "HarnessWK Create Button Label");
+                        Undo.RegisterCreatedObjectUndo(labelObj, "GameDevHarness Create Button Label");
                         labelObj.transform.SetParent(go.transform, false);
                         if (uiLayer >= 0) labelObj.layer = uiLayer;
                         var lrt = labelObj.GetComponent<RectTransform>();
@@ -857,7 +857,7 @@ namespace HarnessWK.UnityEditor
                     throw HarnessEditorOperations.Stale();
                 HarnessEditorOperations.Edit(() =>
                 {
-                    Undo.RecordObject(sourceComp, "HarnessWK Bind UI Event");
+                    Undo.RecordObject(sourceComp, "GameDevHarness Bind UI Event");
                     var actionDelegate = (UnityAction)Delegate.CreateDelegate(typeof(UnityAction), targetComp, method);
                     UnityEventTools.AddVoidPersistentListener(unityEvent, actionDelegate);
                     HarnessEditorOperations.RecordOverride(sourceComp);
@@ -876,7 +876,7 @@ namespace HarnessWK.UnityEditor
             if (scene.IsValid() && obj.scene != scene && !EditorSceneManager.IsPreviewScene(scene))
                 SceneManager.MoveGameObjectToScene(obj, scene);
             if (parent != null)
-                Undo.SetTransformParent(obj.transform, parent.transform, "HarnessWK UI Parent");
+                Undo.SetTransformParent(obj.transform, parent.transform, "GameDevHarness UI Parent");
         }
 
         private static void ApplyRectDefaults(RectTransform rt, Request request, Vector2 defaultSize)

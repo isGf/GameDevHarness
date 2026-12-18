@@ -61,6 +61,7 @@ _STATIC_READ_TOOLS = {
     "search_files",
     "read_file",
     "read_agent_skill",
+    "read_gamedevharness_support",
     "read_harnesswk_support",
 }
 

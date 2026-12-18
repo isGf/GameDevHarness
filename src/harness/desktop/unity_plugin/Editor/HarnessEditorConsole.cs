@@ -4,12 +4,12 @@ using UnityEditor;
 using UnityEditor.Compilation;
 using UnityEngine;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     [InitializeOnLoad]
     internal static class HarnessEditorConsole
     {
-        private const string StateKey = "HarnessWK.EditorConsole";
+        private const string StateKey = "GameDevHarness.EditorConsole";
         private const int Capacity = 100;
         private const int PageSize = 8;
         private static readonly Journal State;

@@ -46,21 +46,21 @@
    - 如果想只开放部分工具，可点当前 Agent 右侧齿轮图标 → **「MCP」** 手动取消不需要的工具并点「保存工具权限」。
    - 内置「默认 Agent」无法调用 Unity MCP 工具。
 2. **选择 Unity 项目根目录**：在对话顶部点 **「选择工作目录」**，选择 Unity 项目根目录（即同时包含 `Assets`、`Packages`、`ProjectSettings` 的文件夹）并应用。识别成功后，右上角选项卡栏会出现 **「Unity」**（依次为 `文件改动 / 运行记录 / 对话详情 / Unity`）。
-3. **安装 Unity MCP 插件到项目**：点击右上角 **「Unity」** 选项卡打开「Unity 工具」面板，点 **「安装 Unity MCP」**，将独立的嵌入式编辑器包装到项目的 `Packages/com.harnesswk.unity/` 目录（不污染 `Assets/`，独立 `.asmdef` 程序集与业务脚本编译隔离；旧版位于 `Assets/HarnessWK/Editor/` 的项目点「更新 Unity MCP」会自动迁移清理）。
+3. **安装 Unity MCP 插件到项目**：点击右上角 **「Unity」** 选项卡打开「Unity 工具」面板，点 **「安装 Unity MCP」**，将独立的嵌入式编辑器包装到项目的 `Packages/com.gamedevharness.unity/` 目录（不污染 `Assets/`，独立 `.asmdef` 程序集与业务脚本编译隔离；旧版位于 `Packages/com.harnesswk.unity/` 或 `Assets/HarnessWK/Editor/` 的项目点「更新 Unity MCP」会自动迁移清理）。
    - 如果前面创建的是「空白 Agent」，点「安装 Unity MCP」同样会自动替你注册本机 Unity Editor 连接并授权全部 31 个工具，无需再去左下角「设置 → MCP 连接」手动添加（若想手动逐个挑选，也可先到左下角「设置 → MCP 连接」点「添加 Unity MCP」，再到 Agent 齿轮图标 →「MCP」勾选）。
 4. **切回 Unity 编译并检测连接**：用 Unity Editor 打开同一个项目，等脚本编译完成且 Console 无编译报错；回到 GameDevHarness，在右上角 **「Unity」** 选项卡中点 **「检测连接」**，看到顶部状态变为 **「Unity 已连接」** 即可开始使用。
 
 **右上角「Unity」选项卡（Unity 工具面板）内置能力**：
 - 顶部状态条实时显示连接、编译/播放状态和错误数；面板内支持一键「检测连接」「刷新资产（`AssetDatabase.Refresh()`）」「安装/更新 Unity MCP」。
 - **0 Token 本地体检**：一键扫描当前场景或 Prefab 中的 Missing Script 与断链引用；按 `.meta` GUID 反查任意资产在项目里的引用位置。
-- **开发日志**：代码和场景改动后自动摘要写入项目根目录 `HarnessWK_WorkLog.md`，面板内可预览和一键「定位文件」。
+- **开发日志**：代码和场景改动后自动摘要写入项目根目录 `GameDevHarness_WorkLog.md`，面板内可预览和一键「定位文件」。
 - **编辑器操作与审批**：可读取 Console、场景/Prefab 层级、Inspector 组件字段、Transform 与包围盒；写入类操作（挂脚本、改字段、调 Transform、创建/删除物体、实例化 Prefab、切换显隐与父级、进出 Play Mode）均先预览再审批，成功后支持 Unity `Ctrl+Z` 一步撤销。场景需手动保存，Prefab 遵循 Auto Save。
 - **编辑器画面截图与内联发图**：`unity_capture_view` 支持截取 Scene View（含 Gizmos）、Game View（含 Overlay UI）、整个 Unity 编辑器主窗口、任意已打开子窗口（Inspector / Hierarchy / Console / Project / Animator 等）以及离屏 3D 相机渲染；截图会自动显示在对话流中（点击可放大查看原图），模型通过「测试识图」时也会自动附带给模型核对。此外模型可通过内置 `show_image` 工具把当前工作区里的图片文件直接发到对话流里展示给用户。
-- **团队项目建议**：在 `.gitignore` 中忽略 `Packages/com.harnesswk.unity/` 和 `HarnessWK_WorkLog.md`。
+- **团队项目建议**：在 `.gitignore` 中忽略 `Packages/com.gamedevharness.unity/` 和 `GameDevHarness_WorkLog.md`。
 
 ## 技能池与长期记忆
 
-- 「设置 → 技能池」可查看内置及导入技能、打开存放目录，或选择根目录含 `SKILL.md` 的文件夹点「安装到技能池」。内置包含 `harnesswk-support` 与 `unity-development`。
+- 「设置 → 技能池」可查看内置及导入技能、打开存放目录，或选择根目录含 `SKILL.md` 的文件夹点「安装到技能池」。内置包含 `gamedevharness-support` 与 `unity-development`。
 - 切换到自建 Agent 后，进入「Agent 配置 → 技能」安装所需技能；每个 Agent 持有独立副本。当内置技能或技能池有新版本时，界面会显示更新提示并支持一键同步。
 - 在输入框下方点「技能」，可将当前 Agent 已装技能显式附带到本条消息中；已装技能也可由 Agent 按需自行读取。
 - 「Agent 配置 → 长期记忆」可手动编辑保存；如需让 Agent 在对话中主动记录偏好，安装 `agent-memory` 技能即可。
@@ -81,10 +81,10 @@
 ## 本地数据、升级、外观与排障
 
 - **数据目录与独立包**：
-  - Windows 独立版（`GameDevHarness.exe`）默认将数据保存在 `%LOCALAPPDATA%\GameDevHarness\.harnesswk`（若本机已存在旧版 `%LOCALAPPDATA%\HarnessWK\.harnesswk` 数据，会自动沿用，无需迁移）；升级时关闭程序直接用新版文件夹覆盖旧版即可，聊天记录、Agent 与密钥不会丢失。
-  - 在 `GameDevHarness.exe` 同级目录手动新建一个空的 `.harnesswk` 文件夹即可切换为便携模式。
-  - 从源码启动时数据目录通常位于启动工作区下的 `.harnesswk`。
-- **设置 → 关于**：显示当前版本、运行模式和数据目录，支持从 GitHub Releases 检查更新（Windows 独立包支持一键下载、校验并重启替换，自动保留本地数据与便携模式 `.harnesswk`）、一键打开数据目录和复制排障信息；独立包运行日志位于数据目录下的 `desktop.log`，更新日志为 `update.log`。
+  - Windows 独立版（`GameDevHarness.exe`）默认将数据保存在 `%LOCALAPPDATA%\GameDevHarness\.gamedevharness`（若本机已存在旧版 `%LOCALAPPDATA%\HarnessWK\.harnesswk` 数据，启动时会自动迁移，聊天记录、Agent 与密钥不会丢失）；升级时直接在线更新或覆盖程序目录即可。
+  - 在 `GameDevHarness.exe` 同级目录手动新建一个空的 `.gamedevharness` 文件夹即可切换为便携模式。
+  - 从源码启动时数据目录通常位于启动工作区下的 `.gamedevharness`。
+- **设置 → 关于**：显示当前版本、运行模式和数据目录，支持从 GitHub Releases 检查更新（Windows 独立包支持一键下载、校验并重启替换，自动保留本地数据与便携模式 `.gamedevharness`）、一键打开数据目录和复制排障信息；独立包运行日志位于数据目录下的 `desktop.log`，更新日志为 `update.log`。
 - **设置 → 外观**：支持切换配色主题（`Graphite` / `Linen` / `Slate`）、界面字体和基础字号；左右分栏支持拖拽调节宽度。
 - **常见排障**：
   - 401/403：核对 API 密钥是否有效、渠道地址是否匹配以及账号是否有对应模型权限；429 检查渠道额度或速率限制。

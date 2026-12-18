@@ -1494,7 +1494,7 @@ function renderChatDetails() {
 const TOOL_LABELS = {
   write_file: "写入文件", edit_file: "修改文件", read_file: "读取文件",
   list_dir: "列出目录", search_files: "搜索文件", run_command: "执行命令",
-  read_agent_skill: "读取技能", read_harnesswk_support: "查阅产品手册",
+  read_agent_skill: "读取技能", read_gamedevharness_support: "查阅产品手册", read_harnesswk_support: "查阅产品手册",
   remember_agent_note: "保存长期记忆",
   unity_selection: "读取 Unity 选中对象",
   unity_select_object: "选中 Unity 对象",
@@ -1564,7 +1564,7 @@ function rawArguments(args) {
 }
 
 const READ_ONLY_TOOLS = new Set([
-  "list_dir", "search_files", "read_file", "read_agent_skill", "read_harnesswk_support",
+  "list_dir", "search_files", "read_file", "read_agent_skill", "read_gamedevharness_support", "read_harnesswk_support",
   "unity_selection", "unity_select_object", "unity_project_info", "unity_find_assets",
   "unity_console", "unity_hierarchy", "unity_inspector",
   "unity_audit_missing", "unity_find_references",
@@ -1572,7 +1572,7 @@ const READ_ONLY_TOOLS = new Set([
 const EDIT_TOOLS = new Set(["edit_file", "write_file"]);
 const READ_TOOL_CATEGORY = {
   list_dir: "目录", search_files: "搜索", read_file: "读取",
-  read_agent_skill: "技能", read_harnesswk_support: "手册",
+  read_agent_skill: "技能", read_gamedevharness_support: "手册", read_harnesswk_support: "手册",
   unity_selection: "选中", unity_select_object: "定位", unity_project_info: "项目",
   unity_find_assets: "资产", unity_console: "Console", unity_hierarchy: "层级",
   unity_inspector: "属性", unity_audit_missing: "体检", unity_find_references: "引用",
@@ -3812,7 +3812,7 @@ toggleRailBtn.onclick = () => {
   toggleRailBtn.setAttribute("aria-label", collapsed ? "展开侧栏" : "收起侧栏");
   railAnimTimer = setTimeout(() => document.body.classList.remove("rail-animating"), 190);
 };
-function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, deltaSign = 1 }) {
+function setupPaneResizer({ handle, cssVar, storageKey, legacyStorageKey = "", min, maxFn, getWidth, deltaSign = 1 }) {
   if (!handle) return;
   const apply = value => {
     const clamped = Math.round(Math.min(maxFn(), Math.max(min, value)));
@@ -3823,13 +3823,17 @@ function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, de
     const anchor = captureChatScrollAnchor();
     resizingPane = true;
     document.documentElement.style.removeProperty(cssVar);
-    try { localStorage.removeItem(storageKey); } catch {}
+    try {
+      localStorage.removeItem(storageKey);
+      if (legacyStorageKey) localStorage.removeItem(legacyStorageKey);
+    } catch {}
     restoreChatScrollAnchor(anchor);
     resizingPane = false;
   };
   try {
-    const saved = Number(localStorage.getItem(storageKey));
-    if (Number.isFinite(saved) && saved >= min) apply(saved);
+    const rawSaved = localStorage.getItem(storageKey) ?? (legacyStorageKey ? localStorage.getItem(legacyStorageKey) : null);
+    const saved = Number(rawSaved);
+    if (rawSaved !== null && Number.isFinite(saved) && saved >= min) apply(saved);
   } catch {}
 
   let startX = 0;
@@ -3904,7 +3908,8 @@ function setupPaneResizer({ handle, cssVar, storageKey, min, maxFn, getWidth, de
 setupPaneResizer({
   handle: byId("railResizer"),
   cssVar: "--rail-width",
-  storageKey: "harnesswk.railWidth",
+  storageKey: "gamedevharness.railWidth",
+  legacyStorageKey: "harnesswk.railWidth",
   min: 176,
   maxFn: () => {
     const inspectorWidth = inspector.hidden ? 0 : inspector.getBoundingClientRect().width;
@@ -3916,7 +3921,8 @@ setupPaneResizer({
 setupPaneResizer({
   handle: byId("inspectorResizer"),
   cssVar: "--inspector-width",
-  storageKey: "harnesswk.inspectorWidth",
+  storageKey: "gamedevharness.inspectorWidth",
+  legacyStorageKey: "harnesswk.inspectorWidth",
   min: 280,
   maxFn: () => Math.min(760, Math.max(280, Math.floor(workspaceBody.getBoundingClientRect().width - 380))),
   getWidth: () => inspector.getBoundingClientRect().width,

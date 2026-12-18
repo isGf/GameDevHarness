@@ -11,6 +11,9 @@ import webbrowser
 from pathlib import Path
 
 
+from harness.storage import DATA_DIRECTORY_NAME, LEGACY_DATA_DIRECTORY_NAMES
+
+
 def _is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
@@ -60,12 +63,22 @@ def resolve_default_workspace(explicit: str | None) -> Path:
         root.mkdir(parents=True, exist_ok=True)
         return root
     exe_dir = Path(sys.executable).resolve().parent
-    if (exe_dir / ".harnesswk").is_dir():
+    if any((exe_dir / name).is_dir() for name in (DATA_DIRECTORY_NAME, *LEGACY_DATA_DIRECTORY_NAMES)):
         return exe_dir
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
     preferred = (base / "GameDevHarness").resolve()
     legacy = (base / "HarnessWK").resolve()
-    if not (preferred / ".harnesswk").is_dir() and (legacy / ".harnesswk").is_dir():
+    has_preferred_data = any((preferred / name).is_dir() for name in (DATA_DIRECTORY_NAME, *LEGACY_DATA_DIRECTORY_NAMES))
+    has_legacy_data = any((legacy / name).is_dir() for name in (DATA_DIRECTORY_NAME, *LEGACY_DATA_DIRECTORY_NAMES))
+    if not has_preferred_data and has_legacy_data:
+        try:
+            if preferred.is_dir() and not any(preferred.iterdir()):
+                preferred.rmdir()
+            if not preferred.exists():
+                legacy.rename(preferred)
+                return preferred
+        except OSError:
+            return legacy
         return legacy
     preferred.mkdir(parents=True, exist_ok=True)
     return preferred
@@ -76,7 +89,7 @@ def _configure_windowed_streams(workspace_root: Path) -> None:
     if sys.stdout is not None and sys.stderr is not None:
         return
     try:
-        log_dir = workspace_root / ".harnesswk"
+        log_dir = workspace_root / DATA_DIRECTORY_NAME
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / "desktop.log"
         if log_file.is_file() and log_file.stat().st_size > 2 * 1024 * 1024:

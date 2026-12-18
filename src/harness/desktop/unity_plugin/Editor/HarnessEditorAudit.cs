@@ -8,9 +8,9 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
-using Request = HarnessWK.UnityEditor.HarnessEditorCommands.Request;
+using Request = GameDevHarness.UnityEditor.HarnessEditorCommands.Request;
 
-namespace HarnessWK.UnityEditor
+namespace GameDevHarness.UnityEditor
 {
     internal static class HarnessEditorAudit
     {
@@ -184,7 +184,7 @@ namespace HarnessWK.UnityEditor
             var maxWidth = request.width > 0 ? Mathf.Clamp(request.width, 320, 1920) : (isUiHeavy ? 1440 : 1280);
             var maxHeight = request.height > 0 ? Mathf.Clamp(request.height, 240, 1200) : (isUiHeavy ? 960 : 720);
 
-            var capturesDir = Path.Combine(projectRoot, "Temp", "HarnessWK_Captures");
+            var capturesDir = Path.Combine(projectRoot, "Temp", "GameDevHarness_Captures");
             Directory.CreateDirectory(capturesDir);
             PruneOldCaptures(capturesDir);
 
@@ -192,7 +192,7 @@ namespace HarnessWK.UnityEditor
             var fileName = filePrefix + "_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + "_" +
                 Guid.NewGuid().ToString("N").Substring(0, 6) + ".jpg";
             var fullPath = Path.Combine(capturesDir, fileName);
-            var relativePath = "Temp/HarnessWK_Captures/" + fileName;
+            var relativePath = "Temp/GameDevHarness_Captures/" + fileName;
 
             if (view == "editor" || view == "window")
             {
@@ -357,7 +357,7 @@ namespace HarnessWK.UnityEditor
                 new Vector2Int(cellW, 0),
             };
 
-            var camGo = new GameObject("__HarnessWK_MultiAngleCam") { hideFlags = HideFlags.HideAndDontSave };
+            var camGo = new GameObject("__GameDevHarness_MultiAngleCam") { hideFlags = HideFlags.HideAndDontSave };
             var rt = new RenderTexture(cellW, cellH, 24, RenderTextureFormat.ARGB32);
             var cellTex = new Texture2D(cellW, cellH, TextureFormat.RGB24, false);
             var composite = new Texture2D(w, h, TextureFormat.RGB24, false);

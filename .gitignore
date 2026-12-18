@@ -14,6 +14,7 @@ venv/
 # Runtime traces & scratch
 .harness/
 .harnesswk/
+.gamedevharness/
 traces/
 
 # Local backups & editor/agent helpers

@@ -214,13 +214,13 @@ class UnityMcp:
             attached = False
             shown_to_user = False
             rel = data.get("path")
-            if (
-                workspace is not None
-                and isinstance(rel, str)
-                and rel.startswith("Temp/HarnessWK_Captures/")
-            ):
+            capture_prefix = next(
+                (p for p in ("Temp/GameDevHarness_Captures/", "Temp/HarnessWK_Captures/") if isinstance(rel, str) and rel.startswith(p)),
+                "",
+            )
+            if workspace is not None and capture_prefix:
                 root = workspace.resolve()
-                captures_root = (root / "Temp" / "HarnessWK_Captures").resolve()
+                captures_root = (root / capture_prefix.rstrip("/")).resolve()
                 file_path = (root / rel).resolve()
                 if file_path.is_relative_to(captures_root) and file_path.is_file():
                     view_kind = str(data.get("view") or "scene")
