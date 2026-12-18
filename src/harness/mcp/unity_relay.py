@@ -52,6 +52,16 @@ MATERIAL_PROP = object_schema(
         "value": STRING,
     },
 )
+FIELD_CHANGE = object_schema(
+    {
+        "object_id": STRING,
+        "component_index": OFFSET,
+        "field": STRING,
+        "value": STRING,
+        "object_ref": OBJECT_REF,
+    },
+    optional=("object_id", "component_index", "value", "object_ref"),
+)
 PREVIEW_TOOLS = {
     "unity_preview_add_component",
     "unity_preview_set_field",
@@ -211,12 +221,22 @@ TOOLS = {
                       optional=("component_index", "offset")),
     ),
     "unity_preview_set_field": (
-        "预览修改组件的可编辑标量、枚举或对象引用（ObjectReference）字段。用 Inspector 返回的字段 path 和组件索引。"
-        "标量与布尔传字符串 value，枚举传名称；对象引用传 object_ref（asset_path、scene_object+可选 component，或 clear=true 清空引用）。"
+        "预览修改组件的可编辑标量、枚举或对象引用（ObjectReference）字段。支持单处修改（传 object_id + component_index + field + value/object_ref），"
+        "也支持批量修改同一场景或 Prefab 内多个对象/组件的多个字段（传 changes 列表，最多 32 项，每项含 object_id、component_index、field 与 value 或 object_ref；省略 object_id 或 component_index 时继承顶层参数）。"
+        "多处字段修改请优先合并到一次 changes 批量调用中，生成单张预览卡片供用户一次审批并支持一步 Ctrl+Z 撤销。"
         "场景实例只产生覆盖；编辑 Prefab 资源时必须先在 Unity 打开该 Prefab 的 Prefab Mode 并重新读取目标。预览后调用 unity_apply_edit 请求审批。",
         object_schema(
-            {**TARGET, "component_index": OFFSET, "field": STRING, "value": STRING, "object_ref": OBJECT_REF},
-            optional=("value", "object_ref"),
+            {
+                "scope": SCOPE,
+                "path": STRING,
+                "object_id": STRING,
+                "component_index": OFFSET,
+                "field": STRING,
+                "value": STRING,
+                "object_ref": OBJECT_REF,
+                "changes": {"type": "array", "minItems": 1, "maxItems": 32, "items": FIELD_CHANGE},
+            },
+            optional=("object_id", "component_index", "field", "value", "object_ref", "changes"),
         ),
     ),
     "unity_preview_move_object": (
@@ -883,14 +903,52 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                     _validate_vec3(arguments.get("position"), "局部坐标")
                 elif name == "unity_preview_set_field":
                     arguments = dict(arguments)
-                    has_value = "value" in arguments and arguments["value"] is not None
-                    has_ref = "object_ref" in arguments and arguments["object_ref"] is not None
-                    if not has_value and not has_ref:
-                        raise ValueError("请提供 value（标量/枚举）或 object_ref（对象/资产引用）。")
-                    if has_ref:
-                        if not isinstance(arguments["object_ref"], dict):
-                            raise ValueError("object_ref 必须是对象。")
-                        arguments["has_object_ref"] = True
+                    raw_changes = arguments.get("changes")
+                    if raw_changes is not None:
+                        if not isinstance(raw_changes, list) or not (1 <= len(raw_changes) <= 32):
+                            raise ValueError("changes 必须是包含 1～32 项修改的非空数组。")
+                        default_obj = arguments.get("object_id")
+                        default_comp = arguments.get("component_index")
+                        normalized_changes = []
+                        for idx, raw_item in enumerate(raw_changes, start=1):
+                            if not isinstance(raw_item, dict):
+                                raise ValueError(f"changes[{idx}] 必须是对象。")
+                            item = dict(raw_item)
+                            obj_id = item.get("object_id") if item.get("object_id") not in (None, "") else default_obj
+                            if not isinstance(obj_id, str) or not obj_id.strip():
+                                raise ValueError(f"changes[{idx}] 缺少 object_id。")
+                            item["object_id"] = obj_id
+                            comp_idx = item.get("component_index") if item.get("component_index") is not None else default_comp
+                            if type(comp_idx) is not int or comp_idx < 0:
+                                raise ValueError(f"changes[{idx}] 缺少有效的 component_index。")
+                            item["component_index"] = comp_idx
+                            if not isinstance(item.get("field"), str) or not item["field"].strip():
+                                raise ValueError(f"changes[{idx}] 缺少字段名 field。")
+                            has_value = "value" in item and item["value"] is not None
+                            has_ref = "object_ref" in item and item["object_ref"] is not None
+                            if not has_value and not has_ref:
+                                raise ValueError(f"changes[{idx}] 请提供 value 或 object_ref。")
+                            if has_ref:
+                                if not isinstance(item["object_ref"], dict):
+                                    raise ValueError(f"changes[{idx}] 的 object_ref 必须是对象。")
+                                item["has_object_ref"] = True
+                            normalized_changes.append(item)
+                        arguments["changes"] = normalized_changes
+                    else:
+                        if not isinstance(arguments.get("object_id"), str) or not arguments["object_id"].strip():
+                            raise ValueError("请提供 object_id 或批量 changes。")
+                        if type(arguments.get("component_index")) is not int or arguments["component_index"] < 0:
+                            raise ValueError("请提供有效的 component_index。")
+                        if not isinstance(arguments.get("field"), str) or not arguments["field"].strip():
+                            raise ValueError("请提供字段名 field。")
+                        has_value = "value" in arguments and arguments["value"] is not None
+                        has_ref = "object_ref" in arguments and arguments["object_ref"] is not None
+                        if not has_value and not has_ref:
+                            raise ValueError("请提供 value（标量/枚举）或 object_ref（对象/资产引用）。")
+                        if has_ref:
+                            if not isinstance(arguments["object_ref"], dict):
+                                raise ValueError("object_ref 必须是对象。")
+                            arguments["has_object_ref"] = True
                 elif name == "unity_preview_transform":
                     arguments = dict(arguments)
                     any_part = False

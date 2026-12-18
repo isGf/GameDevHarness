@@ -78,12 +78,18 @@ const profileName = byId("profileName");
 const providerSelect = byId("providerSelect");
 const modelInput = byId("modelInput");
 const profileModels = byId("profileModels");
-const reasoningEffort = byId("reasoningEffort");
-const reasoningByModel = new Map();
 const contextBudgetInput = byId("contextBudgetInput");
 const contextBudgetByModel = new Map();
-const reasoningProviders = new Set(["openai", "openai-compatible", "newapi", "deepseek", "qwen"]);
-const reasoningLabels = {low: "低", medium: "中", high: "高"};
+const reasoningLabels = { none: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高" };
+const reasoningDescriptions = {
+  "": "不覆盖参数，按模型默认策略",
+  none: "关闭深度思考，响应最快",
+  minimal: "极简思考，低延迟",
+  low: "轻量思考，适合简单问答",
+  medium: "平衡速度与推理深度",
+  high: "深度推理，适合复杂编码与排错",
+  xhigh: "最高推理投入，耗时会更长",
+};
 const addModelBtn = byId("addModelBtn");
 const removeModelBtn = byId("removeModelBtn");
 const addCatalogModels = byId("addCatalogModels");
@@ -104,8 +110,10 @@ const permissionStatus = byId("permissionStatus");
 const workspaceBadge = byId("workspaceBadge");
 const currentModel = byId("currentModel");
 const modelMenu = byId("modelMenu");
-const modelChannels = byId("modelChannels");
-const channelModels = byId("channelModels");
+const modelMenuList = byId("modelMenuList");
+const modelMenuEffort = byId("modelMenuEffort");
+const modelMenuEffortModel = byId("modelMenuEffortModel");
+const modelMenuEffortPills = byId("modelMenuEffortPills");
 const detailsBtn = byId("detailsBtn");
 const fileReviewBtn = byId("fileReviewBtn");
 const fileReviewPanel = byId("fileReview");
@@ -165,7 +173,6 @@ let reopenId = null;
 let canResume = false;
 let sessions = [];
 let modelState;
-let activeModelChannel;
 let conversationUsage;
 let modelFetch;
 let modelCheck;
@@ -625,16 +632,52 @@ function restoreChatScrollAnchor(anchor) {
   updateScrollButton();
 }
 
+let jumpFrame = 0;
+function cancelJumpToBottom() {
+  if (jumpFrame) {
+    cancelAnimationFrame(jumpFrame);
+    jumpFrame = 0;
+  }
+}
+function jumpToBottomNow() {
+  cancelJumpToBottom();
+  following = true;
+  scrollBottomBtn.hidden = true;
+  let stableCount = 0;
+  let prevHeight = -1;
+  let remaining = 12;
+  const step = () => {
+    jumpFrame = 0;
+    if (!following) return;
+    const last = stream.lastElementChild;
+    if (last && typeof last.scrollIntoView === "function") {
+      last.scrollIntoView({ block: "end", behavior: "instant" });
+    }
+    chat.scrollTop = chat.scrollHeight;
+    const dist = chat.scrollHeight - chat.scrollTop - chat.clientHeight;
+    if (dist <= 4 && chat.scrollHeight === prevHeight) {
+      stableCount += 1;
+    } else {
+      stableCount = 0;
+    }
+    prevHeight = chat.scrollHeight;
+    remaining -= 1;
+    if (stableCount < 2 && remaining > 0) {
+      jumpFrame = requestAnimationFrame(step);
+    } else {
+      updateScrollButton();
+    }
+  };
+  step();
+}
+chat.addEventListener("wheel", cancelJumpToBottom, { passive: true });
+chat.addEventListener("pointerdown", cancelJumpToBottom, { passive: true });
 chat.addEventListener("scroll", () => {
-  if (resizingPane) return;
+  if (resizingPane || jumpFrame) return;
   following = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 60;
   updateScrollButton();
 }, { passive: true });
-scrollBottomBtn.onclick = () => {
-  following = true;
-  chat.scrollTo({ top: chat.scrollHeight, behavior: "smooth" });
-  updateScrollButton();
-};
+scrollBottomBtn.onclick = () => jumpToBottomNow();
 
 async function copyText(text, button) {
   if (!text) return;
@@ -767,26 +810,52 @@ function userMessage(text, skills = [], attachments = []) {
     }
   }
   if (attachments.length) {
-    const preview = element("div", "attachment-preview");
+    const images = [];
+    const files = [];
     for (const attachment of attachments) {
-      if (typeof attachment.data !== "string") {
-        preview.append(element("span", "", attachment.name));
-        continue;
-      }
-      const details = element("details");
-      details.append(element("summary", "", attachment.name));
-      if (imageTypes.has(attachment.media_type)) {
-        const image = element("img");
-        image.loading = "lazy";
-        image.alt = attachment.name;
-        image.src = "data:" + attachment.media_type + ";base64," + attachment.data;
-        details.append(image);
+      if (typeof attachment.data === "string" && imageTypes.has(attachment.media_type)) {
+        images.push({
+          url: "data:" + attachment.media_type + ";base64," + attachment.data,
+          name: attachment.name,
+          caption: attachment.name,
+        });
       } else {
-        details.append(element("pre", "", attachment.data));
+        files.push(attachment);
       }
-      preview.append(details);
     }
-    appendToEntry(message, preview);
+    if (images.length) {
+      const grid = element("div", "user-media-grid");
+      images.forEach((item, idx) => {
+        const card = element("button", "media-thumb-card");
+        card.type = "button";
+        card.title = item.name + " · 点击查看大图";
+        const image = element("img", "media-thumb-img");
+        image.loading = "lazy";
+        image.alt = item.name;
+        image.src = item.url;
+        const badge = element("span", "media-zoom-badge");
+        badge.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/></svg>`;
+        const label = element("span", "media-thumb-label", item.name);
+        card.append(image, badge, label);
+        card.onclick = () => openImageLightbox(images, idx);
+        grid.append(card);
+      });
+      appendToEntry(message, grid);
+    }
+    if (files.length) {
+      const fileList = element("div", "attachment-file-list");
+      for (const attachment of files) {
+        if (typeof attachment.data !== "string") {
+          fileList.append(element("span", "draft-file-chip", attachment.name));
+          continue;
+        }
+        const details = element("details");
+        details.append(element("summary", "", attachment.name));
+        details.append(element("pre", "", attachment.data));
+        fileList.append(details);
+      }
+      appendToEntry(message, fileList);
+    }
   }
   followLatest();
 }
@@ -1591,22 +1660,101 @@ function updateToolGroupSummary(group) {
 }
 
 const imageLightbox = byId("imageLightbox");
-byId("closeLightboxBtn").onclick = () => imageLightbox.close();
-imageLightbox.addEventListener("click", event => {
-  if (event.target === imageLightbox) imageLightbox.close();
-});
+const lightboxStage = byId("lightboxStage");
+const lightboxImg = byId("lightboxImg");
+const lightboxNav = byId("lightboxNav");
+const lightboxCounter = byId("lightboxCounter");
+const lightboxPrevBtn = byId("lightboxPrevBtn");
+const lightboxNextBtn = byId("lightboxNextBtn");
+const lightboxZoomBtn = byId("lightboxZoomBtn");
+const lightboxOpenBtn = byId("lightboxOpenBtn");
+const lightboxRevealBtn = byId("lightboxRevealBtn");
+let lightboxGallery = [];
+let lightboxIndex = 0;
+let lightboxActualSize = false;
 
-function openImageLightbox(data) {
+function renderLightboxSlide() {
+  const data = lightboxGallery[lightboxIndex];
   if (!data?.url) return;
-  const img = byId("lightboxImg");
-  img.src = data.url;
-  img.alt = data.caption || data.name || "图片预览";
+  lightboxImg.src = data.url;
+  lightboxImg.alt = data.caption || data.name || "图片预览";
   byId("lightboxTitle").textContent = data.caption || data.name || "图片预览";
   const parts = [];
   if (data.source_path) parts.push(data.source_path);
   if (data.width && data.height) parts.push(`${data.width}×${data.height}`);
   byId("lightboxMeta").textContent = parts.join(" · ");
-  imageLightbox.showModal();
+  const multi = lightboxGallery.length > 1;
+  lightboxNav.hidden = !multi;
+  if (multi) {
+    lightboxCounter.textContent = `${lightboxIndex + 1} / ${lightboxGallery.length}`;
+    lightboxPrevBtn.disabled = lightboxIndex <= 0;
+    lightboxNextBtn.disabled = lightboxIndex >= lightboxGallery.length - 1;
+  }
+  const hasSource = Boolean(data.source_path && modelState?.workspace);
+  lightboxOpenBtn.hidden = !hasSource;
+  lightboxRevealBtn.hidden = !hasSource;
+  lightboxStage.classList.toggle("is-actual-size", lightboxActualSize);
+  lightboxZoomBtn.textContent = lightboxActualSize ? "适应窗口" : "1:1 原图";
+  lightboxStage.scrollTop = 0;
+  lightboxStage.scrollLeft = 0;
+}
+
+function setLightboxZoom(actual) {
+  lightboxActualSize = Boolean(actual);
+  lightboxStage.classList.toggle("is-actual-size", lightboxActualSize);
+  lightboxZoomBtn.textContent = lightboxActualSize ? "适应窗口" : "1:1 原图";
+}
+
+byId("closeLightboxBtn").onclick = () => imageLightbox.close();
+lightboxPrevBtn.onclick = () => {
+  if (lightboxIndex > 0) {
+    lightboxIndex -= 1;
+    setLightboxZoom(false);
+    renderLightboxSlide();
+  }
+};
+lightboxNextBtn.onclick = () => {
+  if (lightboxIndex < lightboxGallery.length - 1) {
+    lightboxIndex += 1;
+    setLightboxZoom(false);
+    renderLightboxSlide();
+  }
+};
+lightboxZoomBtn.onclick = () => setLightboxZoom(!lightboxActualSize);
+lightboxImg.onclick = () => setLightboxZoom(!lightboxActualSize);
+lightboxOpenBtn.onclick = () => {
+  const src = lightboxGallery[lightboxIndex]?.source_path;
+  if (src) runChatLinkAction("open", src);
+};
+lightboxRevealBtn.onclick = () => {
+  const src = lightboxGallery[lightboxIndex]?.source_path;
+  if (src) runChatLinkAction("reveal", src);
+};
+imageLightbox.addEventListener("click", event => {
+  if (event.target === imageLightbox) imageLightbox.close();
+});
+imageLightbox.addEventListener("keydown", event => {
+  if (!imageLightbox.open) return;
+  if (event.key === "ArrowLeft" && lightboxIndex > 0) {
+    event.preventDefault();
+    lightboxPrevBtn.click();
+  } else if (event.key === "ArrowRight" && lightboxIndex < lightboxGallery.length - 1) {
+    event.preventDefault();
+    lightboxNextBtn.click();
+  } else if (event.key === "z" || event.key === "Z" || event.key === " ") {
+    event.preventDefault();
+    setLightboxZoom(!lightboxActualSize);
+  }
+});
+
+function openImageLightbox(itemsOrItem, index = 0) {
+  const list = Array.isArray(itemsOrItem) ? itemsOrItem.filter(item => item?.url) : (itemsOrItem?.url ? [itemsOrItem] : []);
+  if (!list.length) return;
+  lightboxGallery = list;
+  lightboxIndex = Math.max(0, Math.min(index, list.length - 1));
+  lightboxActualSize = false;
+  renderLightboxSlide();
+  if (!imageLightbox.open) imageLightbox.showModal();
 }
 
 function showAssistantImage(data) {
@@ -1620,28 +1768,50 @@ function showAssistantImage(data) {
   const anchor = (liveActivity && liveActivity.el.parentElement === article)
     ? liveActivity.el
     : article.querySelector(":scope > .entry-foot");
-  const prev = anchor ? anchor.previousElementSibling : article.lastElementChild;
-  let grid = prev?.classList.contains("assistant-media-grid") ? prev : null;
+  // Reuse the latest media grid in this turn unless visible assistant prose was already rendered after it.
+  const grids = article.querySelectorAll(":scope > .assistant-media-grid");
+  let grid = grids.length ? grids[grids.length - 1] : null;
+  if (grid) {
+    let cursor = grid.nextElementSibling;
+    while (cursor && cursor !== anchor) {
+      if (cursor.classList.contains("content") && cursor.textContent.trim()) {
+        grid = null;
+        break;
+      }
+      cursor = cursor.nextElementSibling;
+    }
+  }
   if (!grid) {
     grid = element("div", "assistant-media-grid");
+    grid._mediaItems = [];
     if (anchor) article.insertBefore(grid, anchor);
     else article.append(grid);
   }
+  if (!Array.isArray(grid._mediaItems)) grid._mediaItems = [];
+  const itemIndex = grid._mediaItems.push(data) - 1;
   const card = element("figure", "assistant-media-card");
   const btn = element("button", "assistant-media-btn");
   btn.type = "button";
-  btn.title = "点击查看大图";
+  btn.title = (data.caption || data.name || "图片") + " · 点击查看大图";
   const img = element("img", "assistant-media-img");
   img.loading = "lazy";
   img.src = data.url;
   img.alt = data.caption || data.name || "图片";
-  btn.append(img);
-  btn.onclick = () => openImageLightbox(data);
+  const badge = element("span", "media-zoom-badge");
+  badge.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/></svg>`;
+  btn.append(img, badge);
+  btn.onclick = () => openImageLightbox(grid._mediaItems, itemIndex);
 
   const meta = element("figcaption", "assistant-media-meta");
-  meta.append(element("span", "assistant-media-caption", data.caption || data.name || "图片"));
+  const captionText = data.caption || data.name || "图片";
+  const capEl = element("span", "assistant-media-caption", captionText);
+  capEl.title = captionText;
+  meta.append(capEl);
   if (data.width && data.height) {
-    meta.append(element("span", "assistant-media-dims", `${data.width}×${data.height}`));
+    const dimText = `${data.width}×${data.height}`;
+    if (!captionText.includes(dimText)) {
+      meta.append(element("span", "assistant-media-dims", dimText));
+    }
   }
   card.append(btn, meta);
   grid.append(card);
@@ -1808,19 +1978,12 @@ function showProfileEditor(profileId) {
       : profile.model;
     if (!profileModels.value) profileModels.value = profile.model;
   }
-  reasoningByModel.clear();
-  const savedEfforts = profile?.model_reasoning ?? {};
-  for (const [model, effort] of Object.entries(savedEfforts)) reasoningByModel.set(model, effort);
-  if (!profile && fields.reasoning_effort && models.includes(fields.model)) {
-    reasoningByModel.set(fields.model, fields.reasoning_effort);
-  }
   contextBudgetByModel.clear();
   const savedBudgets = profile?.model_context_budgets ?? {};
   for (const [model, budget] of Object.entries(savedBudgets)) contextBudgetByModel.set(model, budget);
   if (!profile && fields.context_budget && models.includes(fields.model)) {
     contextBudgetByModel.set(fields.model, fields.context_budget);
   }
-  refreshReasoningEffort();
   refreshContextBudget();
   baseUrlInput.value = fields.base_url;
   keyEnvInput.value = fields.api_key_env;
@@ -1836,12 +1999,6 @@ function showProfileEditor(profileId) {
   resetModelCheck();
 }
 
-function refreshReasoningEffort() {
-  const supported = reasoningProviders.has(providerSelect.value);
-  byId("reasoningEffortRow").hidden = !supported;
-  reasoningEffort.disabled = !supported || !profileModels.value;
-  reasoningEffort.value = reasoningByModel.get(profileModels.value) ?? "";
-}
 function refreshContextBudget() {
   const model = profileModels.value;
   contextBudgetInput.disabled = !model;
@@ -1858,12 +2015,6 @@ contextBudgetInput.oninput = () => {
     if (Number.isInteger(parsed)) contextBudgetByModel.set(model, parsed);
   }
 };
-reasoningEffort.onchange = () => {
-  if (reasoningEffort.value) reasoningByModel.set(profileModels.value, reasoningEffort.value);
-  else reasoningByModel.delete(profileModels.value);
-  resetModelCheck();
-};
-providerSelect.addEventListener("change", refreshReasoningEffort);
 
 function connectionFields() {
   return {
@@ -1904,7 +2055,6 @@ function addModels(models) {
     if (model && !added.has(model)) addOption(profileModels, model, model);
   }
   profileModels.value = selected || models[0] || "";
-  refreshReasoningEffort();
   refreshContextBudget();
   syncCatalogModels();
   resetModelCheck();
@@ -1924,8 +2074,7 @@ function resetModelCheck() {
 
 async function runModelCheck(kind) {
   const label = kind === "vision" ? "测试识图" : "测试连通性";
-  const payload = { ...connectionFields(), kind, model: profileModels.value,
-    reasoning_effort: reasoningEffort.disabled ? null : reasoningEffort.value || null };
+  const payload = { ...connectionFields(), kind, model: profileModels.value, reasoning_effort: null };
   const check = new AbortController();
   modelCheck = check;
   showModelCheckStatus(label + "中…");
@@ -2025,31 +2174,34 @@ function renderModelSettings(data) {
   const source = savedProfile ? savedProfile.name + "（会话快照）" : "未关联配置";
   profileSelect.replaceChildren();
   addOption(profileSelect, "", "新建配置…");
-  closeChannelModels();
-  modelChannels.replaceChildren();
+  modelMenuList.replaceChildren();
   if (!data.profile_current && data.model) {
-    addModelChannel(source, [data.model]);
+    addModelGroup(source, [data.model]);
   }
   for (const profile of data.profiles) {
     const suffix = profile.id === data.default_profile_id ? "（新会话默认）" : "";
     addOption(profileSelect, profile.id, profile.name + suffix);
-    addModelChannel(profile.name, profile.models, profile.id);
+    addModelGroup(profile.name, profile.models, profile.id);
   }
-  if (!modelChannels.children.length) {
-    const goSettings = element("button", "button quiet model-channel", "前往「设置 → 模型」添加模型…");
+  if (!modelMenuList.children.length) {
+    const goSettings = element("button", "button quiet model-option", "前往「设置 → 模型」添加模型…");
     goSettings.type = "button";
     goSettings.onclick = () => {
       if (modelMenu.matches(":popover-open")) modelMenu.hidePopover();
       openSettings(byId("modelsTab"));
     };
-    modelChannels.append(goSettings);
+    modelMenuList.append(goSettings);
   }
+  renderModelMenuEffort(data);
   profileSelect.value = data.profile_current ? data.profile_id : "";
   const hasModel = Boolean(data.model);
   const currentSource = data.profile_current ? savedProfile.name : (hasModel ? source : "去设置配置");
   byId("modelPickerLabel").textContent = hasModel ? data.model : "未配置模型";
   byId("modelPickerSource").textContent = currentSource;
   const effort = reasoningLabels[data.reasoning_effort];
+  const effortPill = byId("modelPickerEffort");
+  effortPill.textContent = effort || "";
+  effortPill.hidden = !hasModel || !effort;
   currentModel.title = hasModel
     ? currentSource + " · " + data.model + (effort ? " · 思考强度 " + effort : "")
     : "未配置模型，请前往「设置 → 模型」添加渠道和模型";
@@ -2062,64 +2214,79 @@ function renderModelSettings(data) {
   showProfileEditor(profileSelect.value);
 }
 
-function closeChannelModels() {
-  activeModelChannel?.setAttribute("aria-expanded", "false");
-  activeModelChannel = null;
-  channelModels.hidden = true;
-}
-
-function addModelChannel(name, models, profileId) {
-  const channel = element("button", "button quiet model-channel");
-  channel.type = "button";
-  channel.title = name;
-  channel.setAttribute("aria-controls", "channelModels");
-  channel.setAttribute("aria-expanded", "false");
-  channel.toggleAttribute("autofocus", modelState.profile_current
-    ? profileId === modelState.profile_id : profileId === undefined);
-  channel.append(element("span", "model-channel-name", name));
-  channel.onpointerenter = event => {
-    if (event.pointerType !== "touch") openChannelModels(channel, models, profileId);
-  };
-  channel.onclick = () => openChannelModels(channel, models, profileId).focus();
-  modelChannels.append(channel);
-}
-
-function openChannelModels(channel, models, profileId) {
-  if (channel === activeModelChannel) {
-    return channelModels.querySelector('[aria-pressed="true"]') || channelModels.firstElementChild;
+function modelEffortMeta(profileId, model) {
+  if (profileId === undefined) {
+    const options = Array.isArray(modelState?.reasoning_effort_options) ? modelState.reasoning_effort_options : [];
+    return { options, savedEffort: modelState?.reasoning_effort || "" };
   }
-  closeChannelModels();
-  activeModelChannel = channel;
-  channel.setAttribute("aria-expanded", "true");
-  channelModels.setAttribute("aria-label", channel.title + "的可用模型");
-  channelModels.replaceChildren();
+  const profile = modelState?.profiles?.find(item => item.id === profileId);
+  const options = Array.isArray(profile?.model_reasoning_options?.[model]) ? profile.model_reasoning_options[model] : [];
+  const savedEffort = profile?.model_reasoning?.[model] || "";
+  return { options, savedEffort };
+}
+
+function addModelGroup(name, models, profileId) {
+  if (!models?.length) return;
+  const header = element("div", "model-group-label", name);
+  header.title = name;
+  modelMenuList.append(header);
   const verified = modelState.profiles.find(profile => profile.id === profileId)?.vision_models ?? [];
-  let selected;
   for (const model of models) {
     const isCurrent = model === modelState.model && (
       modelState.profile_current ? profileId === modelState.profile_id : profileId === undefined
     );
+    const { options, savedEffort } = modelEffortMeta(profileId, model);
     const option = element("button", "button quiet model-option");
     option.type = "button";
     option.setAttribute("aria-pressed", String(isCurrent));
-    if (isCurrent) selected = option;
+    if (isCurrent) option.toggleAttribute("autofocus", true);
     option.append(element("span", "model-option-name", model));
+    const shownEffort = isCurrent ? (modelState?.reasoning_effort || "") : savedEffort;
+    if (options.length && shownEffort && reasoningLabels[shownEffort]) {
+      const effBadge = element("span", "model-effort-badge", reasoningLabels[shownEffort]);
+      effBadge.title = "思考强度：" + reasoningLabels[shownEffort];
+      option.append(effBadge);
+    }
     if (verified.includes(model)) {
       const vision = element("span", "model-vision", "识图");
       vision.title = "识图测试通过";
       option.append(vision);
     }
     if (profileId && profileId === modelState.default_profile_id && model === modelState.default_model) {
-      option.append(element("span", "model-default", "新会话默认"));
+      option.append(element("span", "model-default", "默认"));
     }
     option.onclick = () => {
       modelMenu.hidePopover();
-      if (!isCurrent) requestSession({ type: "select_profile", profile_id: profileId, model });
+      if (!isCurrent && profileId !== undefined) {
+        requestSession({ type: "select_profile", profile_id: profileId, model });
+      }
     };
-    channelModels.append(option);
+    modelMenuList.append(option);
   }
-  channelModels.hidden = false;
-  return selected || channelModels.firstElementChild;
+}
+
+function renderModelMenuEffort(data) {
+  const options = Array.isArray(data?.reasoning_effort_options) ? data.reasoning_effort_options : [];
+  const show = Boolean(data?.model) && options.length > 0;
+  modelMenuEffort.hidden = !show;
+  if (!show) return;
+  modelMenuEffortModel.textContent = data.model || "";
+  modelMenuEffortModel.title = data.model || "";
+  modelMenuEffortPills.replaceChildren();
+  const active = options.includes(data?.reasoning_effort) ? data.reasoning_effort : "";
+  for (const val of ["", ...options]) {
+    const label = val ? (reasoningLabels[val] || val) : "默认";
+    const pill = element("button", "model-effort-pill", label);
+    pill.type = "button";
+    pill.title = reasoningDescriptions[val] || "";
+    pill.setAttribute("aria-pressed", String(val === active));
+    pill.onclick = () => {
+      modelMenu.hidePopover();
+      if (val === active) return;
+      requestSession({ type: "set_reasoning_effort", reasoning_effort: val || null });
+    };
+    modelMenuEffortPills.append(pill);
+  }
 }
 
 function collapseAssistantTurnProcess(article) {
@@ -2924,17 +3091,54 @@ function setAttachmentStatus(message, visionHint = false) {
 function renderDraftAttachments() {
   const chips = byId("attachmentChips");
   chips.replaceChildren();
+  const draftImages = draftAttachments
+    .filter(item => imageTypes.has(item.media_type))
+    .map(item => ({
+      url: "data:" + item.media_type + ";base64," + item.data,
+      name: item.name,
+      caption: item.name,
+    }));
+  let imgCursor = 0;
   for (const attachment of draftAttachments) {
-    const chip = element("button", "button skill-chip", attachment.name + " ×");
-    chip.type = "button";
-    chip.setAttribute("aria-label", "移除附件 " + attachment.name);
-    chip.onclick = () => {
-      draftAttachments = draftAttachments.filter(item => item !== attachment);
-      setAttachmentStatus("");
-      renderDraftAttachments();
-      updateControls();
-    };
-    chips.append(chip);
+    if (imageTypes.has(attachment.media_type)) {
+      const currentIdx = imgCursor++;
+      const card = element("div", "draft-image-card");
+      const previewBtn = element("button", "draft-image-preview");
+      previewBtn.type = "button";
+      previewBtn.title = attachment.name + " · 点击预览";
+      const thumb = element("img");
+      thumb.src = "data:" + attachment.media_type + ";base64," + attachment.data;
+      thumb.alt = attachment.name;
+      previewBtn.append(thumb);
+      previewBtn.onclick = () => openImageLightbox(draftImages, currentIdx);
+      const removeBtn = element("button", "draft-image-remove", "×");
+      removeBtn.type = "button";
+      removeBtn.setAttribute("aria-label", "移除图片 " + attachment.name);
+      removeBtn.title = "移除图片";
+      removeBtn.onclick = () => {
+        draftAttachments = draftAttachments.filter(item => item !== attachment);
+        setAttachmentStatus("");
+        renderDraftAttachments();
+        updateControls();
+      };
+      card.append(previewBtn, removeBtn);
+      chips.append(card);
+    } else {
+      const chip = element("span", "draft-file-chip");
+      const nameEl = element("span", "draft-file-name", attachment.name);
+      nameEl.title = attachment.name;
+      const removeBtn = element("button", "draft-file-remove", "×");
+      removeBtn.type = "button";
+      removeBtn.setAttribute("aria-label", "移除附件 " + attachment.name);
+      removeBtn.onclick = () => {
+        draftAttachments = draftAttachments.filter(item => item !== attachment);
+        setAttachmentStatus("");
+        renderDraftAttachments();
+        updateControls();
+      };
+      chip.append(nameEl, removeBtn);
+      chips.append(chip);
+    }
   }
   chips.hidden = !draftAttachments.length;
 }
@@ -4626,32 +4830,29 @@ addCatalogModels.onclick = () => {
   profileModels.focus();
 };
 profileModels.onchange = () => {
-  refreshReasoningEffort();
   refreshContextBudget();
   resetModelCheck();
 };
 removeModelBtn.onclick = () => {
   const index = profileModels.selectedIndex;
-  reasoningByModel.delete(profileModels.value);
   contextBudgetByModel.delete(profileModels.value);
   profileModels.remove(index);
   profileModels.selectedIndex = Math.min(index, profileModels.length - 1);
-  refreshReasoningEffort();
   refreshContextBudget();
   syncCatalogModels();
   resetModelCheck();
   (profileModels.value ? profileModels : modelInput).focus();
 };
 function positionModelMenu() {
-  const { top, bottom, left } = currentModel.getBoundingClientRect();
+  const { top, bottom, right } = currentModel.getBoundingClientRect();
   const gap = 8;
   const above = top - 2 * gap;
   const below = window.innerHeight - bottom - 2 * gap;
-  const openAbove = above >= Math.min(320, below);
-  const menuWidth = Math.min(window.innerWidth - 2 * gap, 410);
-  modelMenu.style.width = menuWidth + "px";
-  modelMenu.style.maxHeight = Math.min(360, Math.max(0, openAbove ? above : below)) + "px";
-  modelMenu.style.left = Math.max(gap, Math.min(left, window.innerWidth - menuWidth - gap)) + "px";
+  const openAbove = above >= Math.min(300, below);
+  modelMenu.style.maxHeight = Math.min(380, Math.max(120, openAbove ? above : below)) + "px";
+  const measured = modelMenu.offsetWidth || Math.min(304, window.innerWidth - 2 * gap);
+  const clampedLeft = Math.max(gap, Math.min(right - measured, window.innerWidth - measured - gap));
+  modelMenu.style.left = clampedLeft + "px";
   modelMenu.style.top = openAbove ? "auto" : (bottom + gap) + "px";
   modelMenu.style.bottom = openAbove ? (window.innerHeight - top + gap) + "px" : "auto";
   modelMenu.dataset.side = openAbove ? "above" : "below";
@@ -4660,8 +4861,8 @@ modelMenu.addEventListener("beforetoggle", event => {
   const open = event.newState === "open";
   currentModel.setAttribute("aria-expanded", String(open));
   if (open) {
-    closeChannelModels();
     positionModelMenu();
+    requestAnimationFrame(() => { if (modelMenu.matches(":popover-open")) positionModelMenu(); });
   }
 });
 window.addEventListener("resize", () => {
@@ -4673,21 +4874,19 @@ chat.addEventListener("scroll", () => {
   if (chatSkillMenu.matches(":popover-open")) positionSkillMenu();
 });
 modelMenu.addEventListener("keydown", event => {
-  const channelFocused = modelChannels.contains(event.target);
-  if (event.key === "ArrowRight" && channelFocused) {
+  const inPills = modelMenuEffortPills.contains(event.target);
+  if (inPills && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+    const pills = Array.from(modelMenuEffortPills.querySelectorAll("button"));
+    if (!pills.length) return;
+    const idx = pills.indexOf(document.activeElement);
+    const next = event.key === "ArrowRight" ? idx + 1 : idx - 1;
     event.preventDefault();
-    event.target.click();
-    return;
-  }
-  if (event.key === "ArrowLeft" && !channelFocused && activeModelChannel) {
-    event.preventDefault();
-    activeModelChannel.focus();
-    closeChannelModels();
+    pills[(next + pills.length) % pills.length].focus();
     return;
   }
   if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-  const pane = channelFocused ? modelChannels : channelModels;
-  const buttons = Array.from(pane.children);
+  const buttons = Array.from(modelMenuList.querySelectorAll("button"));
+  if (!buttons.length) return;
   const index = buttons.indexOf(document.activeElement);
   let next = event.key === "ArrowDown" ? index + 1 : index - 1;
   if (event.key === "Home") next = 0;
@@ -4733,7 +4932,6 @@ byId("settingsForm").onsubmit = event => {
     name: profileName.value.trim(),
     models: Array.from(profileModels.options, option => option.value),
     vision_proofs: Object.fromEntries(visionProofs),
-    model_reasoning: reasoningEffort.disabled ? {} : Object.fromEntries(reasoningByModel),
     model_context_budgets: Object.fromEntries(contextBudgetByModel),
     model: profileModels.value,
     make_default: defaultProfileCheck.checked,

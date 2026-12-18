@@ -95,8 +95,6 @@ class ModelProfile(ModelSettings):
             raise ValueError("请选择这套 API 配置中的模型。")
         verified = set(self.vision_models)
         self.vision_models = [model for model in self.models if model in verified]
-        if self.model_reasoning and self.provider not in OPENAI_COMPATIBLE_PROVIDERS:
-            raise ValueError("当前接口类型不支持设置思考强度。")
         self.model_reasoning = {model: effort for model, effort in self.model_reasoning.items() if model in self.models}
         cleaned_budgets: dict[str, int] = {}
         for model, budget in self.model_context_budgets.items():

@@ -380,32 +380,61 @@ namespace HarnessWK.UnityEditor
             throw new ArgumentException("Invalid value for this field. Use a supported scalar or an exact enum name.");
         }
 
-        private static Response SetField(Request request, Func<string, Action, Response> store)
+        private sealed class PreparedFieldChange
         {
-            ValidateEditMode();
-            var obj = Target(request, true);
-            var component = ComponentAt(obj, request.component_index);
+            internal GameObject Target;
+            internal string Location;
+            internal string Scope;
+            internal int ComponentIndex;
+            internal Component Component;
+            internal string FieldName;
+            internal string PropertyPath;
+            internal SerializedPropertyType PropertyType;
+            internal string Before;
+            internal string After;
+            internal string Value;
+            internal HarnessEditorCommands.Binding ObjectRef;
+            internal bool HasObjectRef;
+            internal Object ResolvedRef;
+        }
+
+        private static PreparedFieldChange PrepareOneFieldChange(
+            Request request,
+            GameObject[] roots,
+            string objectId,
+            int componentIndex,
+            string fieldName,
+            string value,
+            HarnessEditorCommands.Binding objectRef,
+            bool hasObjectRef)
+        {
+            if (!int.TryParse(objectId, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ||
+                !(EditorUtility.InstanceIDToObject(id) is GameObject obj) || !InScope(request, obj, roots))
+                throw new ArgumentException("Object is unavailable in this scope. Query the hierarchy again.");
+            if ((obj.hideFlags & (HideFlags.NotEditable | HideFlags.DontSaveInEditor)) != 0)
+                throw new InvalidOperationException("This object is not editable.");
+            var component = ComponentAt(obj, componentIndex);
             if ((component.hideFlags & HideFlags.NotEditable) != 0)
                 throw new InvalidOperationException("This component is not editable.");
             var location = HarnessSceneEdit.HierarchyPath(obj);
             var scope = DescribeScope(request, obj);
             using (var data = new SerializedObject(component))
             {
-                var field = data.FindProperty(request.field ?? "");
+                var field = data.FindProperty(fieldName ?? "");
                 if (!CanEdit(field))
-                    throw new ArgumentException("Choose an editable scalar, enum, or object reference field from the Inspector query.");
+                    throw new ArgumentException("Choose an editable scalar, enum, or object reference field from the Inspector query: " + (fieldName ?? ""));
                 var before = Value(field);
                 var type = field.propertyType;
                 Object resolvedRef = null;
                 if (type == SerializedPropertyType.ObjectReference)
                 {
-                    if (!request.has_object_ref || request.object_ref == null)
+                    if (!hasObjectRef || objectRef == null)
                         throw new ArgumentException("Specify object_ref (asset_path, scene_object, or clear=true) for an ObjectReference field.");
-                    if (!request.object_ref.clear)
+                    if (!objectRef.clear)
                     {
-                        if (request.scope == PrefabScope && !string.IsNullOrWhiteSpace(request.object_ref.scene_object))
+                        if (request.scope == PrefabScope && !string.IsNullOrWhiteSpace(objectRef.scene_object))
                             throw new ArgumentException("Prefab asset fields only accept asset_path or clear=true.");
-                        resolvedRef = HarnessEditorCommands.ResolveReference(obj.scene, request.object_ref);
+                        resolvedRef = HarnessEditorCommands.ResolveReference(obj.scene, objectRef);
                     }
                     field.objectReferenceValue = resolvedRef;
                     if (resolvedRef != null && field.objectReferenceValue != resolvedRef)
@@ -413,48 +442,159 @@ namespace HarnessWK.UnityEditor
                 }
                 else
                 {
-                    WriteValue(field, request.value);
+                    WriteValue(field, value);
                 }
                 var after = Value(field);
-                var preview = scope + "\n对象 " + location + "\n组件 #" + request.component_index +
-                    " " + component.GetType().FullName + "\n字段 " + field.propertyPath +
-                    "\n当前 " + FormatValue(before) + "\n改为 " + FormatValue(after);
+                return new PreparedFieldChange
+                {
+                    Target = obj,
+                    Location = location,
+                    Scope = scope,
+                    ComponentIndex = componentIndex,
+                    Component = component,
+                    FieldName = fieldName,
+                    PropertyPath = field.propertyPath,
+                    PropertyType = type,
+                    Before = before,
+                    After = after,
+                    Value = value,
+                    ObjectRef = objectRef,
+                    HasObjectRef = hasObjectRef,
+                    ResolvedRef = resolvedRef,
+                };
+            }
+        }
+
+        private static Response SetField(Request request, Func<string, Action, Response> store)
+        {
+            ValidateEditMode();
+            var roots = Roots(request, write: true);
+            if (request.changes != null && request.changes.Length > 0)
+            {
+                if (request.changes.Length > 32)
+                    throw new ArgumentException("Provide up to 32 field changes per batch.");
+                var prepared = new List<PreparedFieldChange>(request.changes.Length);
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                var lines = new List<string>(request.changes.Length + 2);
+                for (var i = 0; i < request.changes.Length; i++)
+                {
+                    var item = request.changes[i];
+                    if (item == null)
+                        throw new ArgumentException("Each change entry must be an object.");
+                    var objId = !string.IsNullOrEmpty(item.object_id) ? item.object_id : request.object_id;
+                    var compIdx = item.component_index >= 0 ? item.component_index : request.component_index;
+                    var entry = PrepareOneFieldChange(
+                        request, roots, objId, compIdx, item.field, item.value, item.object_ref, item.has_object_ref);
+                    var key = entry.Component.GetInstanceID().ToString(CultureInfo.InvariantCulture) + ":" + entry.PropertyPath;
+                    if (!seen.Add(key))
+                        throw new ArgumentException("Duplicate field edit in batch: " + entry.Location + " " + entry.PropertyPath);
+                    prepared.Add(entry);
+                }
+                lines.Add(prepared[0].Scope);
+                lines.Add("批量修改字段（" + prepared.Count + " 项）：");
+                for (var i = 0; i < prepared.Count; i++)
+                {
+                    var item = prepared[i];
+                    lines.Add((i + 1) + ". " + item.Location + " · #" + item.ComponentIndex + " " +
+                        item.Component.GetType().Name + " · " + item.PropertyPath + ": " +
+                        FormatValue(item.Before) + " -> " + FormatValue(item.After));
+                }
+                var preview = string.Join("\n", lines);
                 return store(preview, () =>
                 {
-                    ValidateCurrent(request, obj, location, scope);
-                    if (ComponentAt(obj, request.component_index) != component ||
-                        (component.hideFlags & HideFlags.NotEditable) != 0)
-                        throw Stale();
-                    using (var current = new SerializedObject(component))
+                    var verifiedRefs = new Object[prepared.Count];
+                    for (var i = 0; i < prepared.Count; i++)
                     {
-                        var property = current.FindProperty(request.field);
-                        if (!CanEdit(property) || property.propertyType != type || Value(property) != before)
+                        var item = prepared[i];
+                        ValidateCurrent(request, item.Target, item.Location, item.Scope);
+                        if (ComponentAt(item.Target, item.ComponentIndex) != item.Component ||
+                            (item.Component.hideFlags & HideFlags.NotEditable) != 0)
                             throw Stale();
-                        if (type == SerializedPropertyType.ObjectReference)
+                        using (var check = new SerializedObject(item.Component))
                         {
-                            Object applyRef = null;
-                            if (!request.object_ref.clear)
-                            {
-                                applyRef = HarnessEditorCommands.ResolveReference(obj.scene, request.object_ref);
-                                if (applyRef != resolvedRef)
-                                    throw Stale();
-                            }
-                            property.objectReferenceValue = applyRef;
-                            if (applyRef != null && property.objectReferenceValue != applyRef)
+                            var prop = check.FindProperty(item.FieldName);
+                            if (!CanEdit(prop) || prop.propertyType != item.PropertyType || Value(prop) != item.Before)
                                 throw Stale();
+                            if (item.PropertyType == SerializedPropertyType.ObjectReference && !item.ObjectRef.clear)
+                            {
+                                var applyRef = HarnessEditorCommands.ResolveReference(item.Target.scene, item.ObjectRef);
+                                if (applyRef != item.ResolvedRef)
+                                    throw Stale();
+                                verifiedRefs[i] = applyRef;
+                            }
                         }
-                        else
-                        {
-                            WriteValue(property, request.value);
-                        }
-                        Edit(() =>
-                        {
-                            current.ApplyModifiedProperties();
-                            RecordOverride(component);
-                        });
                     }
+                    Edit(() =>
+                    {
+                        var touched = new HashSet<Component>();
+                        for (var i = 0; i < prepared.Count; i++)
+                        {
+                            var item = prepared[i];
+                            using (var current = new SerializedObject(item.Component))
+                            {
+                                var property = current.FindProperty(item.FieldName);
+                                if (item.PropertyType == SerializedPropertyType.ObjectReference)
+                                {
+                                    var applyRef = item.ObjectRef.clear ? null : verifiedRefs[i];
+                                    property.objectReferenceValue = applyRef;
+                                    if (applyRef != null && property.objectReferenceValue != applyRef)
+                                        throw Stale();
+                                }
+                                else
+                                {
+                                    WriteValue(property, item.Value);
+                                }
+                                current.ApplyModifiedProperties();
+                            }
+                            touched.Add(item.Component);
+                        }
+                        foreach (var comp in touched)
+                            RecordOverride(comp);
+                    });
                 });
             }
+
+            var single = PrepareOneFieldChange(
+                request, roots, request.object_id, request.component_index, request.field,
+                request.value, request.object_ref, request.has_object_ref);
+            var singlePreview = single.Scope + "\n对象 " + single.Location + "\n组件 #" + single.ComponentIndex +
+                " " + single.Component.GetType().FullName + "\n字段 " + single.PropertyPath +
+                "\n当前 " + FormatValue(single.Before) + "\n改为 " + FormatValue(single.After);
+            return store(singlePreview, () =>
+            {
+                ValidateCurrent(request, single.Target, single.Location, single.Scope);
+                if (ComponentAt(single.Target, single.ComponentIndex) != single.Component ||
+                    (single.Component.hideFlags & HideFlags.NotEditable) != 0)
+                    throw Stale();
+                using (var current = new SerializedObject(single.Component))
+                {
+                    var property = current.FindProperty(single.FieldName);
+                    if (!CanEdit(property) || property.propertyType != single.PropertyType || Value(property) != single.Before)
+                        throw Stale();
+                    if (single.PropertyType == SerializedPropertyType.ObjectReference)
+                    {
+                        Object applyRef = null;
+                        if (!single.ObjectRef.clear)
+                        {
+                            applyRef = HarnessEditorCommands.ResolveReference(single.Target.scene, single.ObjectRef);
+                            if (applyRef != single.ResolvedRef)
+                                throw Stale();
+                        }
+                        property.objectReferenceValue = applyRef;
+                        if (applyRef != null && property.objectReferenceValue != applyRef)
+                            throw Stale();
+                    }
+                    else
+                    {
+                        WriteValue(property, single.Value);
+                    }
+                    Edit(() =>
+                    {
+                        current.ApplyModifiedProperties();
+                        RecordOverride(single.Component);
+                    });
+                }
+            });
         }
 
         private static Vector3 ValidVector(HarnessEditorCommands.Position raw, string label)

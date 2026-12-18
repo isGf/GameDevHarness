@@ -33,6 +33,7 @@ SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
         "69c3b74da6a42bf008e30f70f68dd2be7018bdf0a9c0887f2a7f1bad41bbdafe",
         "cf83ec452f28ee7d84d8a8f66dc4c802da6e57a8ed88265e060cedbad49ffeca",
         "a4505027e1592921d6dac7c544f3600114ea29a51464e4bf544ea32168bd183e",
+        "d9ad1845fdab92907c9e6b67a5ea1a0f20bf1f82655a24485bdf404cf3533c12",
     },
     "HarnessEditorAudit.cs": {
         "c164eccf55c22a2a1630a62eac49387e03754db8a16cf041932882c8e930311d",
@@ -47,6 +48,7 @@ SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
         "78c0d9d98a7a328d0f1d236c9a0f52f52b9a2b9fcc0eaef53d8abfd0273b2858",
         "10792bcb97b117a37af9f59c44c544a9167c5ee64effcaa4573e493e115f447f",
         "00c0d8014e67c62d955d1446df792ee8769790cfa867907d2afe851f739ed60e",
+        "7e5c444d30610382fcf703a0ad099f5639c6b10e55006883048b513f25c74936",
     },
     "HarnessEditorExtras.cs": {
         "f98091f23af5bdba949aaf5236f5e41cc9562421cdc82e833e910a59641bd829",

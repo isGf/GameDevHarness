@@ -238,15 +238,25 @@ class AgentLoop:
                         await task
 
                 t_end = time.perf_counter()
+                provider_first = self.provider.consume_first_chunk_at()
+                if first_token_at is None and provider_first is not None:
+                    first_token_at = max(t0, min(provider_first, t_end))
+                notice = self.provider.consume_status_notice()
+                if notice:
+                    if self.trace:
+                        self.trace.log("reasoning_fallback", turn=turn, message=notice)
+                    yield StatusEvent(message=notice)
                 latency_ms = int((t_end - t0) * 1000)
                 ttft_ms = int((first_token_at - t0) * 1000) if first_token_at is not None else None
                 decode_ms = int((t_end - first_token_at) * 1000) if first_token_at is not None else None
                 out_toks = int(candidate.usage.output_tokens or 0)
                 output_tps: float | None = None
                 if out_toks > 0:
-                    if decode_ms is not None and decode_ms >= 50:
+                    # Guard against burst-flushed single-packet completions (< 500ms after hidden server-side thinking)
+                    # producing artificially inflated 500+ tok/s spikes.
+                    if decode_ms is not None and decode_ms >= 500:
                         output_tps = round(out_toks / (decode_ms / 1000.0), 1)
-                    elif latency_ms >= 50:
+                    elif latency_ms >= 100:
                         output_tps = round(out_toks / (latency_ms / 1000.0), 1)
 
                 if not candidate.tool_calls and not candidate.content.strip():

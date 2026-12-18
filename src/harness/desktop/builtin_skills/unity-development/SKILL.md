@@ -39,7 +39,7 @@ description: Unity 项目开发与编辑器操作。用于修改 C# 脚本、定
   - 若用户指明场景或 Prefab Mode 中的对象名称且无需手动点选，先用 `unity_hierarchy(name_contains=...)` 找到 `object_id`，再直接调用 `unity_preview_add_component(scope, path, object_id, script/component_type, bindings)` 和 `unity_apply_edit`。
   - 绑定可引用同一场景中名称唯一的对象或 `Assets/` 下的主资源。执行工具会显示预览并发起审批，成功后支持一次 Unity Undo 撤销。连接中断且结果不明时，先请用户核对 Inspector。
 - 编辑现有组件字段、UI 或场景对象时，优先使用对应的预览工具，再调用 `unity_apply_edit` 请求用户审批：
-  - `unity_preview_set_field`：修改标量/枚举字段（传 `value`）或绑定/清空对象与资产引用（传 `object_ref`）；
+  - `unity_preview_set_field`：修改标量/枚举字段（传 `value`）或绑定/清空对象与资产引用（传 `object_ref`）；同时修改同一场景或 Prefab 内多个对象/字段时，务必用 `changes=[{object_id, component_index, field, value/object_ref}, ...]` 合并为一次批量预览和审批（最多 32 项，支持一步 Undo），不要拆成十几次单独调用；
   - `unity_preview_transform` / `unity_preview_move_object`：修改 3D 对象的局部位置、旋转（`euler`）和缩放（`scale`）；
   - `unity_preview_rect_transform`：修改 UI 对象 `RectTransform` 的 `anchored_position`、`size_delta`、`anchor_min`/`anchor_max`、`pivot`、`offset_min`/`offset_max`、旋转和缩放；
   - `unity_preview_object_meta`：修改对象名称（`name`）、`tag`、`layer`（支持层名或 0-31 索引）和 `is_static`（可选 `include_children`）；

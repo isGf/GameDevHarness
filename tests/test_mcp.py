@@ -1078,5 +1078,51 @@ def test_unity_selection_multi_select_and_reload_resilience(tmp_path, monkeypatc
     assert sleep_calls == 2
 
 
+def test_unity_preview_set_field_batch_changes_validation(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr(unity_relay, "exchange", lambda proj, op, args: sent.append((op, dict(args))) or {"preview_id": "a" * 32, "preview": "批量修改"})
+
+    res = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_preview_set_field",
+            "arguments": {
+                "scope": "prefab_asset",
+                "path": "Assets/Prefabs/Label.prefab",
+                "component_index": 2,
+                "changes": [
+                    {"object_id": "100", "field": "m_fontSize", "value": "650"},
+                    {"object_id": "101", "field": "m_fontStyle", "value": "Bold"},
+                    {"object_id": "102", "component_index": 1, "field": "m_Sprite", "object_ref": {"asset_path": "Assets/Icon.png"}},
+                ],
+            },
+        },
+        tmp_path,
+    )
+    assert not res.get("isError")
+    op, forwarded = sent[-1]
+    assert op == "unity_preview_set_field"
+    assert len(forwarded["changes"]) == 3
+    assert forwarded["changes"][0]["component_index"] == 2
+    assert forwarded["changes"][2]["component_index"] == 1
+    assert forwarded["changes"][2]["has_object_ref"] is True
+
+    # Missing value/object_ref in batch item is rejected
+    bad = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_preview_set_field",
+            "arguments": {
+                "scope": "scene",
+                "path": "Assets/Scenes/Main.unity",
+                "changes": [{"object_id": "100", "component_index": 1, "field": "m_fontSize"}],
+            },
+        },
+        tmp_path,
+    )
+    assert bad.get("isError") is True
+
+
+
 
 

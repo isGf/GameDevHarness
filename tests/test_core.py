@@ -3176,6 +3176,212 @@ async def test_fs_tools_handle_gbk_files_and_single_file_search(tmp_path):
     assert "ChineseScript.cs:2:" in search_res.content
 
 
+def test_reasoning_effort_options_and_composer_ws_switching(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.core.provider import reasoning_effort_options
+    from harness.desktop import server
+
+    assert reasoning_effort_options("openai", "gpt-5.2") == ["none", "low", "medium", "high", "xhigh"]
+    assert reasoning_effort_options("openai-compatible", "gpt-6.2-sol") == ["none", "low", "medium", "high", "xhigh"]
+    assert reasoning_effort_options("openai", "o3-mini") == ["low", "medium", "high"]
+    assert reasoning_effort_options("openai", "gpt-4o") == []
+    assert reasoning_effort_options("anthropic", "claude-sonnet-4-20250514") == ["low", "medium", "high"]
+    assert reasoning_effort_options("anthropic", "claude-3-5-sonnet-20241022") == []
+    assert reasoning_effort_options("gemini", "gemini-2.5-pro") == ["none", "low", "medium", "high"]
+    assert reasoning_effort_options("gemini", "gemini-1.5-flash") == []
+
+    seen = []
+
+    def provider_factory(**kwargs):
+        seen.append((kwargs.get("model"), kwargs.get("reasoning_effort")))
+        return MockProvider([ModelResponse(content="OK")])
+
+    monkeypatch.setattr(server, "create_provider", provider_factory)
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({
+                "type": "save_profile",
+                "name": "Gateway",
+                "provider": "openai-compatible",
+                "model": "gpt-6.2-sol",
+                "models": ["gpt-6.2-sol", "o3-mini", "gpt-4o"],
+                "make_default": True,
+            })
+            saved = ws.receive_json()
+            assert saved["reasoning_effort"] is None
+            assert saved["reasoning_effort_options"] == ["none", "low", "medium", "high", "xhigh"]
+            prof_opts = saved["profiles"][0]["model_reasoning_options"]
+            assert prof_opts["gpt-6.2-sol"] == ["none", "low", "medium", "high", "xhigh"]
+            assert prof_opts["o3-mini"] == ["low", "medium", "high"]
+            assert prof_opts["gpt-4o"] == []
+
+            # Switch model + effort atomically via 3-pane model menu (select_profile)
+            ws.send_json({
+                "type": "select_profile",
+                "profile_id": saved["profile_id"],
+                "model": "o3-mini",
+                "reasoning_effort": "high",
+            })
+            atomic = ws.receive_json()
+            assert atomic["model"] == "o3-mini"
+            assert atomic["reasoning_effort"] == "high"
+            ws.send_json({"type": "select_profile", "profile_id": saved["profile_id"], "model": "gpt-6.2-sol"})
+            ws.receive_json()
+
+            # Switch reasoning effort directly from composer
+            ws.send_json({"type": "set_reasoning_effort", "reasoning_effort": "xhigh"})
+            updated = ws.receive_json()
+            assert updated["reasoning_effort"] == "xhigh"
+
+            # Switch to o3-mini (remembers "high" from atomic switch, and rejects xhigh)
+            ws.send_json({"type": "select_profile", "profile_id": saved["profile_id"], "model": "o3-mini"})
+            o3_state = ws.receive_json()
+            assert o3_state["reasoning_effort"] == "high"
+            assert o3_state["reasoning_effort_options"] == ["low", "medium", "high"]
+
+            ws.send_json({"type": "set_reasoning_effort", "reasoning_effort": "xhigh"})
+            err = ws.receive_json()
+            assert err["type"] == "session_error"
+
+            ws.send_json({"type": "set_reasoning_effort", "reasoning_effort": "medium"})
+            o3_med = ws.receive_json()
+            assert o3_med["reasoning_effort"] == "medium"
+
+            # Switch to non-reasoning model -> empty options
+            ws.send_json({"type": "select_profile", "profile_id": saved["profile_id"], "model": "gpt-4o"})
+            gpt4o_state = ws.receive_json()
+            assert gpt4o_state["reasoning_effort_options"] == []
+
+            # Switch back to gpt-6.2-sol -> remembered xhigh!
+            ws.send_json({"type": "select_profile", "profile_id": saved["profile_id"], "model": "gpt-6.2-sol"})
+            back = ws.receive_json()
+            assert back["reasoning_effort"] == "xhigh"
+
+            ws.send_json({"type": "user_message", "text": "ping"})
+            assert ws.receive_json()["text"] == "OK"
+            assert ws.receive_json()["type"] == "run_complete"
+    assert seen == [("gpt-6.2-sol", "xhigh")]
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_auto_downgrades_unsupported_reasoning_effort():
+    import httpx
+    from openai import APIStatusError
+    from harness.core.provider import OpenAIProvider
+
+    provider = OpenAIProvider(model="custom-model", api_key="k", base_url="http://localhost:9999/v1", reasoning_effort="xhigh")
+    attempted_efforts: list[str | None] = []
+
+    class FakeChunk:
+        def __init__(self, text: str):
+            self.usage = None
+            delta = type("D", (), {"content": text, "tool_calls": None, "reasoning_content": None, "reasoning": None})()
+            self.choices = [type("C", (), {"finish_reason": "stop", "delta": delta})()]
+
+    async def fake_stream():
+        yield FakeChunk("降级成功")
+
+    async def fake_create(**kwargs):
+        effort = (kwargs.get("extra_body") or {}).get("reasoning_effort")
+        attempted_efforts.append(effort)
+        if effort == "xhigh":
+            req = httpx.Request("POST", "http://localhost:9999/v1/chat/completions")
+            resp = httpx.Response(400, request=req, json={"error": {"message": "Invalid reasoning_effort: 'xhigh'. Supported: low, medium, high."}})
+            raise APIStatusError("Invalid reasoning_effort: 'xhigh'", response=resp, body=None)
+        return fake_stream()
+
+    provider.client.chat.completions.create = fake_create
+    res = await provider.generate([Message(role="user", content="hi")])
+    assert res.content == "降级成功"
+    assert attempted_efforts == ["xhigh", "high"]
+    assert provider.reasoning_effort == "high"
+    notice = provider.consume_status_notice()
+    assert notice is not None and "极高" in notice and "高" in notice
+
+
+@pytest.mark.asyncio
+async def test_compaction_strips_heavy_tail_images_and_tracks_tool_turn_ttft(tmp_path):
+    from harness.core.loop import AgentLoop
+    from harness.core.types import Attachment, TurnCompleteEvent
+    from harness.desktop.runtime import compact_session_messages
+    from harness.safety.policy import SafetyPolicy
+    from harness.tools.registry import ToolRegistry
+
+    # 1. Compaction removes base64 image blobs from preserved tail while keeping text placeholders
+    fake_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6iQAAAAASUVORK5CYII="
+    history = [
+        Message(role="user", content="第一轮需求"),
+        Message(role="assistant", content="已完成第一轮"),
+        Message(
+            role="user",
+            content="请按这两张图改表单",
+            attachments=[
+                Attachment(kind="image", name="form1.png", media_type="image/png", data=fake_png),
+                Attachment(kind="text", name="notes.txt", media_type="text/plain", data="keep me"),
+            ],
+        ),
+        Message(role="assistant", content="表单已做好。"),
+    ]
+    summary_provider = MockProvider([ModelResponse(content="## 摘要\n表单已完成。")])
+    compacted, _ = await compact_session_messages(history, provider=summary_provider)
+    tail_user = compacted[2]
+    assert tail_user.role == "user"
+    assert "[历史图片已省略：form1.png]" in tail_user.content
+    assert all(not part.is_image for part in tail_user.attachments)
+    assert [part.name for part in tail_user.attachments] == ["notes.txt"]
+
+    # 2. Tool-call-only turn still records ttft_ms via provider first-chunk timestamp and clamps burst TPS
+    class ToolTimingProvider(ModelProvider):
+        def __init__(self):
+            super().__init__(model="test-model")
+            self.step = 0
+
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None, thinking_callback=None):
+            import asyncio
+            self._reset_turn_timing()
+            self.step += 1
+            if self.step == 1:
+                await asyncio.sleep(0.03)
+                self._mark_first_chunk()
+                return ModelResponse(
+                    content="",
+                    tool_calls=[ToolCall(id="t1", name="echo", arguments={})],
+                    usage=Usage(input_tokens=100, output_tokens=20, total_tokens=120),
+                )
+            # Simulate hidden thinking + single instant burst flush (should NOT report 500+ tok/s)
+            await asyncio.sleep(0.15)
+            self._mark_first_chunk()
+            if stream_callback:
+                await stream_callback("最终回复")
+            return ModelResponse(content="最终回复", usage=Usage(input_tokens=120, output_tokens=150, total_tokens=270))
+
+    from pydantic import BaseModel
+
+    class EmptyArgs(BaseModel):
+        pass
+
+    reg = ToolRegistry()
+    reg.register("echo", "echo", EmptyArgs)(lambda _a: "ok")
+    loop = AgentLoop(
+        provider=ToolTimingProvider(),
+        context=ContextManager(),
+        registry=reg,
+        policy=SafetyPolicy(workspace_root=tmp_path),
+    )
+    turn_events = []
+    async for ev in loop.run("go"):
+        if isinstance(ev, TurnCompleteEvent):
+            turn_events.append(ev)
+    assert len(turn_events) == 2
+    assert turn_events[0].ttft_ms is not None and turn_events[0].ttft_ms >= 20
+    # Second turn had ~150ms latency with instant burst (<500ms decode), so TPS falls back to end-to-end (~1000 max, not infinite)
+    assert turn_events[1].output_tps is not None and turn_events[1].output_tps < 1500
+
+
+
+
+
 
 
 

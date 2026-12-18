@@ -339,6 +339,7 @@ namespace HarnessWK.UnityEditor
             public string value = null;
             public Binding object_ref = null;
             public bool has_object_ref = false;
+            public FieldChange[] changes = null;
             public Position position = null;
             public bool has_position = false;
             public Position euler = null;
@@ -418,6 +419,17 @@ namespace HarnessWK.UnityEditor
             public float y;
             public float z;
             internal Vector3 Vector => new Vector3(x, y, z);
+        }
+
+        [Serializable]
+        internal sealed class FieldChange
+        {
+            public string object_id = null;
+            public int component_index = -1;
+            public string field = null;
+            public string value = null;
+            public Binding object_ref = null;
+            public bool has_object_ref = false;
         }
 
         [Serializable]

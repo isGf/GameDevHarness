@@ -34,7 +34,7 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 ## 主要功能
 
 ### 桌面端与 Agent 引擎
-- **多模型渠道**：支持 OpenAI 兼容接口（DeepSeek、Qwen、NewAPI、Ollama 等）、Anthropic 和 Gemini。每个模型可以单独配置思考强度（`reasoning_effort`）和上下文预算（4k ～ 2M）。
+- **多模型渠道**：支持 OpenAI 兼容接口（DeepSeek、Qwen、NewAPI、Ollama 等）、Anthropic 和 Gemini。可在对话底部模型卡片内随时按模型动态切换思考强度（并自动降级兜底），每个模型支持单独配置上下文预算（4k ～ 2M）。
 - **独立 Agent**：每个自建 Agent 有独立的数据目录、默认模型、系统提示词、技能副本（支持检测更新和同步）、长期记忆和权限配置。
 - **权限隔离与 Diff 审阅**：读文件、写文件、Shell 命令分开管控；内置 `edit_file` 支持单次多处修改，改前弹窗审批，改后可在右侧「文件改动」里随时回看历史 Diff。
 - **长对话与容错**：支持推理过程折叠流式渲染、连续只读/改文件步骤自动归组、对话流内联发图（内置 `show_image` 与点击放大预览）、将聊天附件直接保存到工作区（内置 `save_attachment`，支持 PNG/JPEG/WebP 二进制图与文本附件）、运行中排队续发消息、从任意历史回复创建分支（Fork）、手动与 95% 上限自动压缩对话、中断后从断点继续，以及 429/502/断流自动重试和只读死循环熔断。
@@ -72,7 +72,7 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 | 领域组合工具 | `unity_prefab` | 仅预览 | 预览将场景物体保存为 Prefab（`create`），或对实例执行应用覆盖/还原/解包（`apply`/`revert`/`unpack`） |
 | 领域组合工具 | `unity_ui_compose` | 仅预览 | 预览一键创建 Canvas / Panel / Image / Text(TMP) / Button 及绑定持久化 UI 事件（`bind_event`） |
 | 场景编辑预览 | `unity_preview_add_component` | 仅预览 | 预览给选中对象或指定 `object_id` 挂载自定义 MonoBehaviour 脚本或 Unity 内置组件（如 `BoxCollider`、`CanvasGroup`、`AudioSource` 等）并绑定引用 |
-| 场景编辑预览 | `unity_preview_set_field` | 仅预览 | 预览修改组件标量、枚举或 `ObjectReference` 对象/资产引用 |
+| 场景编辑预览 | `unity_preview_set_field` | 仅预览 | 预览修改组件标量、枚举或 `ObjectReference` 对象/资产引用（支持单次 `changes` 批量修改最多 32 处，合并为一次审批与一步撤销） |
 | 场景编辑预览 | `unity_preview_move_object` | 仅预览 | 预览修改对象局部位置 |
 | 场景编辑预览 | `unity_preview_transform` | 仅预览 | 预览同时或分别修改 3D 对象局部位置、欧拉角旋转和缩放 |
 | 场景编辑预览 | `unity_preview_rect_transform` | 仅预览 | 预览修改 UI `RectTransform` 的锚点、位置、尺寸、Pivot、Offset 及旋转缩放 |

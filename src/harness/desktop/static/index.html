@@ -139,12 +139,19 @@
                 <div class="model-picker" id="modelPicker" hidden>
                   <button class="button" id="currentModel" type="button" popovertarget="modelMenu" aria-expanded="false" disabled>
                     <span class="model-picker-label" id="modelPickerLabel"></span>
+                    <span class="model-picker-effort" id="modelPickerEffort" hidden></span>
                     <span class="model-picker-source" id="modelPickerSource"></span>
                     <svg class="agent-chevron model-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
                   </button>
-                  <div id="modelMenu" popover>
-                    <div class="model-pane" id="modelChannels" role="group" aria-label="模型渠道"></div>
-                    <div class="model-pane" id="channelModels" role="group" hidden></div>
+                  <div id="modelMenu" class="model-menu-card" popover>
+                    <div class="model-menu-list" id="modelMenuList" role="group" aria-label="模型列表"></div>
+                    <div class="model-menu-effort" id="modelMenuEffort" role="group" aria-label="思考强度" hidden>
+                      <div class="model-menu-effort-head">
+                        <span>思考强度</span>
+                        <span class="model-menu-effort-model" id="modelMenuEffortModel"></span>
+                      </div>
+                      <div class="model-menu-effort-pills" id="modelMenuEffortPills"></div>
+                    </div>
                   </div>
                 </div>
                 <button class="button danger" id="stopBtn" type="button" hidden><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.8"/></svg>停止本轮</button>
@@ -618,15 +625,6 @@
               <button class="button" type="button" id="removeModelBtn">移除此模型</button>
             </div>
           </div>
-          <label class="settings-row" id="reasoningEffortRow" hidden>思考强度
-            <select id="reasoningEffort" aria-describedby="reasoningEffortHint">
-              <option value="">模型默认</option>
-              <option value="low">低</option>
-              <option value="medium">中</option>
-              <option value="high">高</option>
-            </select>
-            <span class="settings-hint" id="reasoningEffortHint">按模型保存。修改后可用「测试连通性」检查接口是否支持所选档位。</span>
-          </label>
           <label class="settings-row" id="contextBudgetRow">上下文预算（Token，可选）
             <input type="number" id="contextBudgetInput" min="4096" max="2000000" step="1000" placeholder="留空默认 100000（适配 128k+ 模型）" aria-describedby="contextBudgetHint">
             <span class="settings-hint" id="contextBudgetHint">按模型保存。本地小模型（如 32k）可填 24000，大窗模型（200k+）可按需调高。</span>
@@ -833,9 +831,19 @@
         <strong id="lightboxTitle"></strong>
         <span id="lightboxMeta"></span>
       </div>
-      <button type="button" class="button quiet sm" id="closeLightboxBtn">关闭</button>
+      <div class="image-lightbox-actions">
+        <div class="image-lightbox-nav" id="lightboxNav" hidden>
+          <button type="button" class="button quiet sm" id="lightboxPrevBtn" title="上一张 (←)">上一张</button>
+          <span class="image-lightbox-counter" id="lightboxCounter"></span>
+          <button type="button" class="button quiet sm" id="lightboxNextBtn" title="下一张 (→)">下一张</button>
+        </div>
+        <button type="button" class="button quiet sm" id="lightboxZoomBtn" title="切换适应窗口或 1:1 原图 (Z)">1:1 原图</button>
+        <button type="button" class="button quiet sm" id="lightboxOpenBtn" hidden>打开文件</button>
+        <button type="button" class="button quiet sm" id="lightboxRevealBtn" hidden>定位目录</button>
+        <button type="button" class="button quiet sm" id="closeLightboxBtn">关闭</button>
+      </div>
     </div>
-    <div class="image-lightbox-stage">
+    <div class="image-lightbox-stage" id="lightboxStage">
       <img id="lightboxImg" alt="">
     </div>
   </dialog>

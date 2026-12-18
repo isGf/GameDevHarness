@@ -4,6 +4,8 @@ import base64
 import inspect
 import json
 import os
+import re
+import time
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
@@ -12,7 +14,59 @@ from typing import Any, Literal
 from harness.core.types import Message, ModelResponse, ToolCall, ToolSchema, Usage
 
 StreamCallback = Callable[[str], Awaitable[None] | None]
-ReasoningEffort = Literal["low", "medium", "high"]
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
+
+_NON_REASONING_RE = re.compile(
+    r"(?:^|[-_/])("
+    r"gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4(?:$|[-_](?:0|32k|vision))|gpt-3\.5|"
+    r"deepseek-chat|deepseek-v3(?![-_]r)|"
+    r"qwen-turbo|qwen-plus|qwen-max|qwen2(?:\.5)?(?![-_]qwq)|"
+    r"claude-3-(?:haiku|sonnet|opus)|claude-3-5-|"
+    r"gemini-1\.5|gemini-2\.0-flash(?!.*thinking)|"
+    r"text-embedding|embedding|whisper|tts|dall-e"
+    r")(?:$|[-_.])",
+    re.IGNORECASE,
+)
+_OPENAI_O_SERIES_RE = re.compile(r"(?:^|[-_/])o[134](?:$|[-_.])", re.IGNORECASE)
+_OPENAI_GPT56_RE = re.compile(r"(?:^|[-_/])(?:gpt-[56]|codex)", re.IGNORECASE)
+_ANTHROPIC_THINKING_RE = re.compile(
+    r"(?:^|[-_/])(?:claude-(?:3-7|3\.7|4|sonnet-4|opus-4|haiku-4-5|haiku-4\.5)|.*thinking)",
+    re.IGNORECASE,
+)
+_GEMINI_THINKING_RE = re.compile(r"(?:^|[-_/])gemini-(?:2\.5|3)", re.IGNORECASE)
+_COMPAT_STD_REASONING_RE = re.compile(
+    r"(?:^|[-_/])(?:deepseek-r1|deepseek-reasoner|qwq|qwen3|claude-(?:3-7|3\.7|4|sonnet-4|opus-4)|gemini-(?:2\.5|3))",
+    re.IGNORECASE,
+)
+
+
+def reasoning_effort_options(provider: str, model: str) -> list[str]:
+    """Return supported reasoning_effort options for (provider, model), or [] when unsupported."""
+    p = (provider or "").strip().lower()
+    raw_model = (model or "").strip()
+    if not raw_model:
+        return []
+    base = raw_model.rsplit("/", 1)[-1].lower()
+    if _NON_REASONING_RE.search(base):
+        return []
+    if p == "anthropic":
+        if _ANTHROPIC_THINKING_RE.search(base):
+            return ["low", "medium", "high"]
+        return []
+    if p == "gemini":
+        if _GEMINI_THINKING_RE.search(base):
+            return ["none", "low", "medium", "high"]
+        return []
+    if p in OPENAI_COMPATIBLE_PROVIDERS:
+        if _OPENAI_O_SERIES_RE.search(base):
+            return ["low", "medium", "high"]
+        if _OPENAI_GPT56_RE.search(base):
+            return ["none", "low", "medium", "high", "xhigh"]
+        if _COMPAT_STD_REASONING_RE.search(base):
+            return ["low", "medium", "high"]
+        # Custom/aliased models behind OpenAI-compatible gateways
+        return ["none", "low", "medium", "high", "xhigh"]
+    return []
 
 
 async def _emit_delta(callback: StreamCallback | None, text: str) -> None:
@@ -33,6 +87,41 @@ def _safe_parse_json(raw: str) -> dict[str, Any]:
         return {"_raw": raw, "_parse_error": "Invalid JSON arguments from model"}
 
 
+_REASONING_FALLBACK: dict[str, ReasoningEffort | None] = {
+    "xhigh": "high",
+    "minimal": "low",
+    "none": None,
+    "low": None,
+    "medium": None,
+    "high": None,
+}
+_REASONING_LABELS: dict[str | None, str] = {
+    None: "模型默认",
+    "none": "关闭",
+    "minimal": "极低",
+    "low": "低",
+    "medium": "中",
+    "high": "高",
+    "xhigh": "极高",
+}
+
+
+def _is_reasoning_param_error(exc: Exception, effort: str | None) -> bool:
+    if not effort:
+        return False
+    status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+    if status is not None and status not in {400, 422}:
+        return False
+    msg = str(exc).lower()
+    if any(token in msg for token in ("reasoning_effort", "reasoning effort", "thinking_budget", "thinking_config", "thinkingconfig")):
+        return True
+    if "thinking" in msg and any(token in msg for token in ("unsupported", "not support", "invalid", "unknown", "unrecognized", "not allowed", "budget")):
+        return True
+    if effort.lower() in msg and any(token in msg for token in ("effort", "reasoning", "invalid", "unsupported", "not support", "allowed", "enum", "expected")):
+        return True
+    return False
+
+
 class ModelProvider(ABC):
     """Abstract base class for unified LLM provider adapters."""
 
@@ -40,6 +129,25 @@ class ModelProvider(ABC):
 
     def __init__(self, model: str) -> None:
         self.model = model
+        self._pending_notice: str | None = None
+        self._first_chunk_at: float | None = None
+
+    def _reset_turn_timing(self) -> None:
+        self._first_chunk_at = None
+
+    def _mark_first_chunk(self) -> None:
+        if self._first_chunk_at is None:
+            self._first_chunk_at = time.perf_counter()
+
+    def consume_first_chunk_at(self) -> float | None:
+        ts = self._first_chunk_at
+        self._first_chunk_at = None
+        return ts
+
+    def consume_status_notice(self) -> str | None:
+        notice = self._pending_notice
+        self._pending_notice = None
+        return notice
 
     @abstractmethod
     async def generate(
@@ -147,6 +255,7 @@ class OpenAIProvider(ModelProvider):
     ) -> ModelResponse:
         from openai import APIStatusError
 
+        self._reset_turn_timing()
         oai_messages = self._to_openai_messages(messages, system_prompt)
         oai_tools = self._to_openai_tools(tools)
 
@@ -157,25 +266,39 @@ class OpenAIProvider(ModelProvider):
         }
         if oai_tools:
             kwargs["tools"] = oai_tools
-        if self.reasoning_effort:
-            kwargs["extra_body"] = {"reasoning_effort": self.reasoning_effort}
 
         text_parts: list[str] = []
         tool_buffers: dict[int, dict[str, str]] = {}
         usage = Usage()
         stop_reason = ""
+        include_stream_options = True
+        original_effort = self.reasoning_effort
 
-        try:
-            stream = await self.client.chat.completions.create(
-                **kwargs, stream_options={"include_usage": True}
-            )
-        except APIStatusError as exc:
-            # Some compatible servers reject stream_options entirely.
-            if exc.status_code not in {400, 422} or not any(
-                field in str(exc).lower() for field in ("stream_options", "include_usage")
-            ):
+        while True:
+            req_kwargs = dict(kwargs)
+            if self.reasoning_effort:
+                req_kwargs["extra_body"] = {"reasoning_effort": self.reasoning_effort}
+            else:
+                req_kwargs.pop("extra_body", None)
+            if include_stream_options:
+                req_kwargs["stream_options"] = {"include_usage": True}
+            try:
+                stream = await self.client.chat.completions.create(**req_kwargs)
+                break
+            except APIStatusError as exc:
+                if include_stream_options and exc.status_code in {400, 422} and any(
+                    field in str(exc).lower() for field in ("stream_options", "include_usage")
+                ):
+                    include_stream_options = False
+                    continue
+                if self.reasoning_effort and _is_reasoning_param_error(exc, self.reasoning_effort):
+                    next_effort = _REASONING_FALLBACK.get(self.reasoning_effort)
+                    self.reasoning_effort = next_effort
+                    from_label = _REASONING_LABELS.get(original_effort, str(original_effort))
+                    to_label = _REASONING_LABELS.get(next_effort, str(next_effort))
+                    self._pending_notice = f"当前模型接口不支持思考强度「{from_label}」，已自动降级为「{to_label}」继续请求。"
+                    continue
                 raise
-            stream = await self.client.chat.completions.create(**kwargs)
         async for chunk in stream:
             if getattr(chunk, "usage", None):
                 stats = chunk.usage
@@ -204,13 +327,16 @@ class OpenAIProvider(ModelProvider):
 
             reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
             if isinstance(reasoning, str) and reasoning:
+                self._mark_first_chunk()
                 await _emit_delta(thinking_callback, reasoning)
 
             if delta.content:
+                self._mark_first_chunk()
                 text_parts.append(delta.content)
                 await _emit_delta(stream_callback, delta.content)
 
             if delta.tool_calls:
+                self._mark_first_chunk()
                 for tc_delta in delta.tool_calls:
                     idx = tc_delta.index
                     buf = tool_buffers.setdefault(
@@ -245,17 +371,27 @@ class OpenAIProvider(ModelProvider):
 class AnthropicProvider(ModelProvider):
     """Adapter for Anthropic Messages API."""
 
+    _THINKING_BUDGETS: dict[str, int] = {
+        "minimal": 1024,
+        "low": 2048,
+        "medium": 6144,
+        "high": 16384,
+        "xhigh": 32000,
+    }
+
     def __init__(
         self,
         model: str,
         api_key: str | None = None,
         base_url: str | None = None,
         max_tokens: int = 8192,
+        reasoning_effort: ReasoningEffort | None = None,
     ) -> None:
         super().__init__(model)
         from anthropic import AsyncAnthropic
 
         self.max_tokens = max_tokens
+        self.reasoning_effort = reasoning_effort
         self.client = AsyncAnthropic(
             api_key=api_key or os.getenv("ANTHROPIC_API_KEY", ""),
             base_url=provider_base_url("anthropic", base_url),
@@ -328,6 +464,7 @@ class AnthropicProvider(ModelProvider):
         stream_callback: StreamCallback | None = None,
         thinking_callback: StreamCallback | None = None,
     ) -> ModelResponse:
+        self._reset_turn_timing()
         kwargs: dict[str, Any] = {
             "model": self.model,
             "max_tokens": self.max_tokens,
@@ -340,17 +477,42 @@ class AnthropicProvider(ModelProvider):
             kwargs["tools"] = ant_tools
 
         text_parts: list[str] = []
-        async with self.client.messages.stream(**kwargs) as stream:
-            async for event in stream:
-                if getattr(event, "type", "") == "content_block_delta":
-                    delta = getattr(event, "delta", None)
-                    delta_type = getattr(delta, "type", "")
-                    if delta_type == "text_delta" and getattr(delta, "text", ""):
-                        text_parts.append(delta.text)
-                        await _emit_delta(stream_callback, delta.text)
-                    elif delta_type == "thinking_delta" and getattr(delta, "thinking", ""):
-                        await _emit_delta(thinking_callback, delta.thinking)
-            final_msg = await stream.get_final_message()
+        original_effort = self.reasoning_effort
+        while True:
+            req_kwargs = dict(kwargs)
+            if self.reasoning_effort and self.reasoning_effort in self._THINKING_BUDGETS:
+                budget = self._THINKING_BUDGETS[self.reasoning_effort]
+                req_kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
+                req_kwargs["max_tokens"] = max(self.max_tokens, budget + 4096)
+            else:
+                req_kwargs.pop("thinking", None)
+                req_kwargs["max_tokens"] = self.max_tokens
+            try:
+                async with self.client.messages.stream(**req_kwargs) as stream:
+                    async for event in stream:
+                        if getattr(event, "type", "") == "content_block_delta":
+                            delta = getattr(event, "delta", None)
+                            delta_type = getattr(delta, "type", "")
+                            if delta_type == "text_delta" and getattr(delta, "text", ""):
+                                self._mark_first_chunk()
+                                text_parts.append(delta.text)
+                                await _emit_delta(stream_callback, delta.text)
+                            elif delta_type == "thinking_delta" and getattr(delta, "thinking", ""):
+                                self._mark_first_chunk()
+                                await _emit_delta(thinking_callback, delta.thinking)
+                            elif delta_type == "input_json_delta":
+                                self._mark_first_chunk()
+                    final_msg = await stream.get_final_message()
+                break
+            except Exception as exc:
+                if not text_parts and self.reasoning_effort and _is_reasoning_param_error(exc, self.reasoning_effort):
+                    next_effort = _REASONING_FALLBACK.get(self.reasoning_effort)
+                    self.reasoning_effort = next_effort
+                    from_label = _REASONING_LABELS.get(original_effort, str(original_effort))
+                    to_label = _REASONING_LABELS.get(next_effort, str(next_effort))
+                    self._pending_notice = f"当前模型接口不支持思考强度「{from_label}」，已自动降级为「{to_label}」继续请求。"
+                    continue
+                raise
 
         tool_calls: list[ToolCall] = []
         for block in final_msg.content:
@@ -385,14 +547,28 @@ class AnthropicProvider(ModelProvider):
 class GeminiProvider(ModelProvider):
     """Adapter for Google Gemini API via google-genai SDK."""
 
+    _THINKING_BUDGETS: dict[str, int] = {
+        "none": 0,
+        "minimal": 512,
+        "low": 1024,
+        "medium": 4096,
+        "high": 12288,
+        "xhigh": 24576,
+    }
+
     def __init__(
-        self, model: str, api_key: str | None = None, base_url: str | None = None
+        self,
+        model: str,
+        api_key: str | None = None,
+        base_url: str | None = None,
+        reasoning_effort: ReasoningEffort | None = None,
     ) -> None:
         super().__init__(model)
         from google import genai
 
         from google.genai import types
 
+        self.reasoning_effort = reasoning_effort
         self.client = genai.Client(
             api_key=api_key or os.getenv("GEMINI_API_KEY", ""),
             http_options=types.HttpOptions(base_url=base_url) if base_url else None,
@@ -462,27 +638,67 @@ class GeminiProvider(ModelProvider):
     ) -> ModelResponse:
         from google.genai import types
 
-        config = types.GenerateContentConfig(
-            system_instruction=system_prompt or None,
-            tools=self._to_gemini_tools(tools),
-        )
+        self._reset_turn_timing()
         contents = self._to_gemini_contents(messages)
 
         text_parts: list[str] = []
         tool_calls: list[ToolCall] = []
         usage = Usage()
+        original_effort = self.reasoning_effort
 
-        stream = await self.client.aio.models.generate_content_stream(
-            model=self.model,
-            contents=contents,
-            config=config,
-        )
+        while True:
+            req_config_kwargs: dict[str, Any] = {
+                "system_instruction": system_prompt or None,
+                "tools": self._to_gemini_tools(tools),
+            }
+            if self.reasoning_effort and self.reasoning_effort in self._THINKING_BUDGETS:
+                budget = self._THINKING_BUDGETS[self.reasoning_effort]
+                if hasattr(types, "ThinkingConfig"):
+                    req_config_kwargs["thinking_config"] = types.ThinkingConfig(
+                        thinking_budget=budget,
+                        include_thoughts=budget > 0,
+                    )
+            req_config = types.GenerateContentConfig(**req_config_kwargs)
+            try:
+                stream = await self.client.aio.models.generate_content_stream(
+                    model=self.model,
+                    contents=contents,
+                    config=req_config,
+                )
+                break
+            except Exception as exc:
+                if self.reasoning_effort and _is_reasoning_param_error(exc, self.reasoning_effort):
+                    next_effort = _REASONING_FALLBACK.get(self.reasoning_effort)
+                    self.reasoning_effort = next_effort
+                    from_label = _REASONING_LABELS.get(original_effort, str(original_effort))
+                    to_label = _REASONING_LABELS.get(next_effort, str(next_effort))
+                    self._pending_notice = f"当前模型接口不支持思考强度「{from_label}」，已自动降级为「{to_label}」继续请求。"
+                    continue
+                raise
         async for chunk in stream:
-            if chunk.text:
+            emitted_parts = False
+            candidates = getattr(chunk, "candidates", None) or []
+            if candidates:
+                content_obj = getattr(candidates[0], "content", None)
+                parts_list = getattr(content_obj, "parts", None) or []
+                for part in parts_list:
+                    part_text = getattr(part, "text", None)
+                    if not part_text:
+                        continue
+                    emitted_parts = True
+                    self._mark_first_chunk()
+                    if getattr(part, "thought", False):
+                        await _emit_delta(thinking_callback, part_text)
+                    else:
+                        text_parts.append(part_text)
+                        await _emit_delta(stream_callback, part_text)
+            if not emitted_parts and chunk.text:
+                self._mark_first_chunk()
                 text_parts.append(chunk.text)
                 await _emit_delta(stream_callback, chunk.text)
 
             if chunk.function_calls:
+                self._mark_first_chunk()
                 for fc in chunk.function_calls:
                     tool_calls.append(
                         ToolCall(
@@ -545,10 +761,8 @@ def create_provider(
     name = provider_name.strip().lower()
     if name in OPENAI_COMPATIBLE_PROVIDERS:
         return OpenAIProvider(model=model, api_key=api_key, base_url=base_url, reasoning_effort=reasoning_effort)
-    if reasoning_effort:
-        raise ValueError("当前接口类型不支持通过此设置调整思考强度。")
     if name == "anthropic":
-        return AnthropicProvider(model=model, api_key=api_key, base_url=base_url)
+        return AnthropicProvider(model=model, api_key=api_key, base_url=base_url, reasoning_effort=reasoning_effort)
     if name == "gemini":
-        return GeminiProvider(model=model, api_key=api_key, base_url=base_url)
+        return GeminiProvider(model=model, api_key=api_key, base_url=base_url, reasoning_effort=reasoning_effort)
     raise ValueError(f"Unsupported provider: {provider_name}")

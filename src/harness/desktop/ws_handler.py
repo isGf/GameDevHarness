@@ -15,7 +15,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 
 from harness import __version__
-from harness.core.provider import OPENAI_COMPATIBLE_PROVIDERS, SUPPORTED_PROVIDERS
+from harness.core.provider import OPENAI_COMPATIBLE_PROVIDERS, SUPPORTED_PROVIDERS, reasoning_effort_options
 from harness.core.types import (
     Attachment,
     ErrorEvent,
@@ -60,6 +60,7 @@ from harness.desktop.runtime import (
     BUILTIN_SKILLS,
     BUILTIN_UNITY_SKILL,
     MARKDOWN,
+    REASONING_EFFORT,
     DesktopContext,
     DesktopRun,
     api_key_for,
@@ -141,6 +142,7 @@ class DesktopWebSocketSession:
             "update_config": self._handle_config_or_profile,
             "save_profile": self._handle_config_or_profile,
             "select_profile": self._handle_config_or_profile,
+            "set_reasoning_effort": self._handle_set_reasoning_effort,
         }
 
     def _init_active_agent(self) -> None:
@@ -262,12 +264,17 @@ class DesktopWebSocketSession:
                 "skill_updates": agent_updates,
             } if self.agent else None,
             **{key: value for key, value in settings.items() if key != "encrypted_key"},
+            "reasoning_effort_options": reasoning_effort_options(self.session.provider, self.session.model),
             "has_saved_key": bool(self.session.encrypted_key),
             "saved_key_hint": mask_encrypted_key(self.session.encrypted_key),
             "api_base_url": display_api_base_url(self.session),
             "profiles": [
                 {
                     **profile.model_dump(exclude={"encrypted_key"}),
+                    "model_reasoning_options": {
+                        model_name: reasoning_effort_options(profile.provider, model_name)
+                        for model_name in profile.models
+                    },
                     "has_saved_key": bool(profile.encrypted_key),
                     "saved_key_hint": mask_encrypted_key(profile.encrypted_key),
                 }
@@ -1545,10 +1552,9 @@ class DesktopWebSocketSession:
                     profile_fields["models"] = msg["models"]
                 if existing:
                     profile_fields["id"] = existing.id
-                if connection.provider in OPENAI_COMPATIBLE_PROVIDERS:
-                    profile_fields["model_reasoning"] = msg.get(
-                        "model_reasoning", existing.model_reasoning if existing else {},
-                    )
+                profile_fields["model_reasoning"] = msg.get(
+                    "model_reasoning", existing.model_reasoning if existing else {},
+                )
                 if "model_context_budgets" in msg:
                     raw_budgets = msg.get("model_context_budgets")
                     if not isinstance(raw_budgets, dict):
@@ -1578,7 +1584,22 @@ class DesktopWebSocketSession:
                     ]
             else:
                 profile = existing
-            settings = profile.settings(msg.get("model") if msg_type == "select_profile" else None)
+            selected_model = msg.get("model") if msg_type == "select_profile" else None
+            settings = profile.settings(selected_model)
+            if msg_type == "select_profile" and "reasoning_effort" in msg:
+                raw_effort = msg.get("reasoning_effort")
+                effort = None if raw_effort in (None, "") else REASONING_EFFORT.validate_python(raw_effort)
+                target_model = settings["model"]
+                opts = reasoning_effort_options(profile.provider, target_model)
+                if effort is not None and opts and effort not in opts:
+                    raise ValueError(f"当前模型不支持思考强度「{effort}」。")
+                new_reasoning = dict(profile.model_reasoning)
+                if effort is None:
+                    new_reasoning.pop(target_model, None)
+                else:
+                    new_reasoning[target_model] = effort
+                profile = profile.model_copy(update={"model_reasoning": new_reasoning})
+                settings["reasoning_effort"] = effort
         else:
             provider = str(msg.get("provider", self.session.provider)).strip().lower()
             model = str(msg.get("model", self.session.model)).strip()
@@ -1595,7 +1616,9 @@ class DesktopWebSocketSession:
             "profile_id": profile.id if profile else None,
             **settings,
         })
-        saved_profile = profile if msg_type == "save_profile" else None
+        saved_profile = profile if (
+            msg_type == "save_profile" or (msg_type == "select_profile" and "reasoning_effort" in msg)
+        ) else None
         if self.agent:
             if saved_profile:
                 self.ctx.store.configure(
@@ -1612,3 +1635,29 @@ class DesktopWebSocketSession:
         elif workspace_changed or msg_type == "select_profile":
             self.auto_approve = False
         await self.send_session(show_history=workspace_changed, config_applied=True)
+
+    async def _handle_set_reasoning_effort(self, _msg_type: str, msg: dict[str, Any]) -> None:
+        if self.runs.get(self.session.id):
+            raise ValueError("当前对话正在运行，请等待本轮完成后再切换思考强度。")
+        raw = msg.get("reasoning_effort")
+        effort = None if raw in (None, "") else REASONING_EFFORT.validate_python(raw)
+        options = reasoning_effort_options(self.session.provider, self.session.model)
+        if effort is not None and options and effort not in options:
+            raise ValueError(f"当前模型不支持思考强度「{effort}」。")
+        updated = self.session.model_copy(update={"reasoning_effort": effort})
+        if self.session.profile_id:
+            profile = self.ctx.store.profile(self.session.profile_id)
+            if profile and self.session.model in profile.models:
+                new_reasoning = dict(profile.model_reasoning)
+                if effort is None:
+                    new_reasoning.pop(self.session.model, None)
+                else:
+                    new_reasoning[self.session.model] = effort
+                updated_profile = profile.model_copy(update={"model_reasoning": new_reasoning})
+                self.ctx.store.configure(
+                    updated.model_copy(update={"revision": 0}),
+                    profile=updated_profile,
+                    update_default=False,
+                )
+        self.session = self.session_store.save(updated) if updated.revision else updated
+        await self.send_session(show_history=False)

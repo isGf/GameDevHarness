@@ -34,7 +34,7 @@ The same isolation principle applies to Unity integration. HarnessWK's built-in 
 ## Key Features
 
 ### Desktop Workbench & Agent Engine
-- **Multi-provider model support**: Works with OpenAI-compatible endpoints (DeepSeek, Qwen, NewAPI, Ollama, etc.), Anthropic, and Gemini. Configure per-model `reasoning_effort` and context budgets (`4k` to `2M`).
+- **Multi-provider model support**: Works with OpenAI-compatible endpoints (DeepSeek, Qwen, NewAPI, Ollama, etc.), Anthropic, and Gemini. Switch per-model reasoning effort directly inside the composer model card (with automatic fallback if an upstream gateway rejects a tier) and configure per-model context budgets (`4k` to `2M`).
 - **Isolated custom Agents**: Each custom Agent has its own storage folder, default model, system instructions, local Skill copies (with update detection and one-click sync), long-term memory, and permission rules.
 - **Granular permissions & Diff review**: Independent controls for file reads, file writes, and shell execution. Built-in `edit_file` supports multi-hunk edits in one call, UTF-8 / UTF-8 BOM / GB18030 (GBK) / UTF-16 encoding preservation, approval prompts before writing, and full diff history in the right-hand **File Changes** (`文件改动`) panel.
 - **Long-session reliability**: Collapsible streaming reasoning traces, grouped consecutive read/edit steps, inline image rendering (`show_image` with lightbox zoom), direct saving of chat attachments into the workspace (`save_attachment` for PNG/JPEG/WebP and text files), queued follow-up messages while running, conversation branching (`Fork`) from any completed turn, manual and automatic (95% budget threshold) conversation compaction, checkpoint resume after interruption, retry on 429/502/stream drops, skill-read deduplication, and read-only loop circuit breaking.
@@ -72,7 +72,7 @@ When the session workspace is set to a Unity project root, a **Unity** tab appea
 | Domain Composite | `unity_prefab` | Preview only | Preview saving a scene object as a Prefab (`create`), or applying, reverting, or unpacking a Prefab instance (`apply`/`revert`/`unpack`) |
 | Domain Composite | `unity_ui_compose` | Preview only | Preview creating Canvas / Panel / Image / Text(TMP) / Button elements and binding persistent UI events (`bind_event`) |
 | Scene Edit Preview | `unity_preview_add_component` | Preview only | Preview attaching a custom `MonoBehaviour` script or built-in component (`BoxCollider`, `CanvasGroup`, `AudioSource`, etc.) with serialized bindings |
-| Scene Edit Preview | `unity_preview_set_field` | Preview only | Preview editing scalar, enum, or `ObjectReference` component fields |
+| Scene Edit Preview | `unity_preview_set_field` | Preview only | Preview editing scalar, enum, or `ObjectReference` component fields (supports batch `changes` up to 32 edits in a single approval & undo step) |
 | Scene Edit Preview | `unity_preview_move_object` | Preview only | Preview changing an object's local position |
 | Scene Edit Preview | `unity_preview_transform` | Preview only | Preview updating local position, Euler rotation, and/or scale |
 | Scene Edit Preview | `unity_preview_rect_transform` | Preview only | Preview updating UI `RectTransform` anchors, position, size, pivot, offsets, rotation, and scale |

@@ -174,8 +174,6 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
             connection, key = ctx.model_connection(payload)
             model = model.strip()
             effort = REASONING_EFFORT.validate_python(payload.get("reasoning_effort"))
-            if effort and connection.provider not in OPENAI_COMPATIBLE_PROVIDERS:
-                raise ValueError("当前接口类型不支持设置思考强度。")
             result = await ctx.check_model_fn(
                 connection, model, vision=kind == "vision", entered_key=key,
                 reasoning_effort=effort,

@@ -406,6 +406,20 @@ def _format_messages_for_compaction(messages: list[Message], *, max_chars: int =
     return text
 
 
+def _strip_image_attachments(messages: list[Message]) -> list[Message]:
+    """Replace heavy base64 image attachments in compacted tail messages with lightweight text placeholders."""
+    cleaned: list[Message] = []
+    for msg in messages:
+        if not any(part.is_image for part in msg.attachments):
+            cleaned.append(msg)
+            continue
+        omitted = [f"[历史图片已省略：{part.name}]" for part in msg.attachments if part.is_image]
+        kept = [part for part in msg.attachments if not part.is_image]
+        merged_content = "\n".join(filter(None, (msg.content.strip(), *omitted)))
+        cleaned.append(msg.model_copy(update={"content": merged_content, "attachments": kept}))
+    return cleaned
+
+
 async def compact_session_messages(
     messages: list[Message],
     *,
@@ -497,7 +511,7 @@ async def compact_session_messages(
             content="已了解此前对话背景、关键代码与当前进展，我将基于这份摘要继续协助你。",
         ),
     ]
-    return compacted_prefix + tail, summary
+    return compacted_prefix + _strip_image_attachments(tail), summary
 
 
 def trim_dangling_tool_calls(messages: list[Message]) -> list[Message]:
