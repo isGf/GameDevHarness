@@ -1,5 +1,7 @@
 # HarnessWK
 
+**简体中文** | [English](README.en.md)
+
 HarnessWK 是一个本地运行的 AI Agent 桌面工具，搭配 VS、Rider 和 Unity 编辑器使用，主要面向日常任务级开发、多角色隔离和 Windows 下的 Unity 编辑器协同。
 
 写这个工具的初衷很直接：把模型请求、工具调用、文件修改和上下文消耗都摊在明面上。改代码前能看 Diff，调 Unity 改场景前能看改动预览并点确认，跑久了或出错时也能回查每一轮到底发了什么、花了多少 Token、缓存有没有命中。它专注桌面端 Agent 编排和编辑器联动，不负责 IDE 内的行内代码补全或断点调试；适合已有 API 渠道、公司中转或本地模型，希望把上下文预算、提示词和审批权限握在自己手里的开发者。
@@ -98,7 +100,7 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 ## 快速开始
 
 ### 方式一：使用 Windows 独立包（免装 Python）
-1. 从 [Releases](../../releases) 下载最新的 `HarnessWK-v*-win64.zip` 并完整解压到本地目录。
+1. 从 [Releases](https://github.com/isGf/HarnessWK/releases) 下载最新的 `HarnessWK-v*-win64.zip` 并完整解压到本地目录。
 2. 双击 `HarnessWK.exe` 启动（首次运行如遇 Windows SmartScreen 拦截，点「更多信息」→「仍要运行」）。
 3. 点击左下角 **「设置 → 模型」**：
    - 选择服务商，填好接口地址和 API Key（也支持填环境变量名）；

@@ -1,0 +1,183 @@
+# HarnessWK
+
+[简体中文](README.md) | **English**
+
+HarnessWK is a local AI Agent desktop workbench designed to run alongside Visual Studio, Rider, and the Unity Editor. It focuses on task-level development, role-based Agent isolation, and Windows Unity Editor collaboration.
+
+The goal is straightforward: keep every model request, tool call, file edit, and token cost transparent. You can review diffs before code edits are written, inspect a live preview and approve changes before anything touches a Unity scene, and trace every turn afterward—including exact prompts, token usage, and prompt-cache hit rates. HarnessWK focuses on desktop Agent orchestration and editor integration alongside your IDE (which continues to handle inline completion and breakpoint debugging). It is built for developers who already have API keys, team gateways, or local models and want direct control over context budgets, prompts, and tool permissions.
+
+![HarnessWK Main Workbench and Unity Tools Panel](docs/images/overview-unity.jpg)
+
+---
+
+## Design Philosophy
+
+Most project-centric AI workbenches (such as Codex, WorkBuddy, or Qoder) share installed Skills and MCP servers globally across workspaces. Because Skills rely on frontmatter descriptions for progressive loading, installing tools for different domains can cause cross-contamination between unrelated tasks.
+
+A concrete example:
+> Suppose you have two folders: **Writing** and **Development**. For writing tasks, you installed a "de-AI prose" skill whose description says *"produce clear, natural, human-friendly explanations"*. Later, while working inside the **Development** folder, you ask *"I don't understand this code—can you explain it in plain terms?"* The model can easily trigger the writing skill in the middle of a coding session.
+
+Inspired by QwenPaw's **Agent-first** model, HarnessWK separates the worker from the workspace:
+- **An Agent is a role**: Each custom Agent represents a distinct role (for example, *Unity Developer* or *Technical Writer*) with its own system instructions, local copy of Skills, MCP tool grants, and long-term memory.
+- **A folder is a job site**: The project directory holds source code, assets, and project work logs (such as `HarnessWK_WorkLog.md`).
+
+Working with HarnessWK means assigning a specific Agent to a specific directory—when you point your Unity Agent at a codebase, it only brings development tools and skills with it.
+
+![Per-Agent MCP Tools and Runtime Permissions](docs/images/agent-mcp-config.jpg)
+
+The same isolation principle applies to Unity integration. HarnessWK's built-in Unity MCP uses a **STDIO relay + Windows Named Pipe bound to each Unity project path**, served natively inside Unity via .NET `NamedPipeServerStream`:
+- **No port conflicts across multiple Unity projects**: Each open Unity Editor binds its own pipe automatically—no manual port numbers and no risk of sending Project A's edits to Project B.
+- **Zero external runtime dependencies**: No Node.js, `uv`, or separate daemon is required for Unity communication. External shared services remain supported via Streamable HTTP MCP.
+
+---
+
+## Key Features
+
+### Desktop Workbench & Agent Engine
+- **Multi-provider model support**: Works with OpenAI-compatible endpoints (DeepSeek, Qwen, NewAPI, Ollama, etc.), Anthropic, and Gemini. Configure per-model `reasoning_effort` and context budgets (`4k` to `2M`).
+- **Isolated custom Agents**: Each custom Agent has its own storage folder, default model, system instructions, local Skill copies (with update detection and one-click sync), long-term memory, and permission rules.
+- **Granular permissions & Diff review**: Independent controls for file reads, file writes, and shell execution. Built-in `edit_file` supports multi-hunk edits in one call, UTF-8 / UTF-8 BOM / GB18030 (GBK) / UTF-16 encoding preservation, approval prompts before writing, and full diff history in the right-hand **File Changes** (`文件改动`) panel.
+- **Long-session reliability**: Collapsible streaming reasoning traces, grouped consecutive read/edit steps, inline image rendering (`show_image` with lightbox zoom), direct saving of chat attachments into the workspace (`save_attachment` for PNG/JPEG/WebP and text files), queued follow-up messages while running, conversation branching (`Fork`) from any completed turn, manual and automatic (95% budget threshold) conversation compaction, checkpoint resume after interruption, retry on 429/502/stream drops, skill-read deduplication, and read-only loop circuit breaking.
+- **Run logs & telemetry**: Inspect per-turn tool arguments and outputs in **Run Log** (`运行记录`), and monitor context usage, cache hit rates, TTFT, and output TPS in **Session Details** (`对话详情`).
+- **General MCP client**: Supports both STDIO and Streamable HTTP MCP servers with per-Agent tool allowlists.
+
+### Unity Editor Integration (Windows, 31 Built-in MCP Tools)
+When the session workspace is set to a Unity project root, a **Unity** tab appears in the top-right tab bar:
+- **Embedded UPM package with isolated `.asmdef`**: Installs into `Packages/com.harnesswk.unity/` without cluttering `Assets/`. Because the plugin compiles in its own assembly separate from `Assembly-CSharp`, it stays connected and can still inspect Console errors even when project scripts fail to compile. Legacy `Assets/HarnessWK/Editor/` installs are migrated and cleaned up automatically when clicking **Update Unity MCP** (`更新 Unity MCP`).
+- **Live status & asset refresh**: Displays Unity version, active scene, compilation/play state, and one-click `AssetDatabase.Refresh()`. Survives Domain Reloads with automatic pipe retry.
+- **Zero-token local diagnostics**: Scan scenes and prefabs for Missing Scripts and broken `ObjectReference` links, or reverse-lookup `.meta` GUID references across the entire project directly from the UI without spending model tokens.
+- **Preview-then-approve editor workflow**: Inspect project settings (Tags/Layers/Render Pipeline/Build Settings), search assets via `AssetDatabase`, read/clear Console, browse hierarchy and Inspector (including `RectTransform` and render bounds), programmatically select objects and focus Scene View, switch/save scenes and enter/exit Prefab Mode, attach custom scripts or built-in components, manage materials/shaders/prefabs, compose uGUI/TMP layouts with persistent event bindings, run EditMode/PlayMode tests, execute `[MenuItem]` commands, and capture Scene / Game / Editor / sub-window / 3D multi-angle views. Every scene-mutating tool generates a preview first, requires explicit approval, and supports single-step Unity `Ctrl+Z` undo.
+- **Automatic work log**: Appends concise change summaries to `HarnessWK_WorkLog.md` in the project root after code or scene updates.
+
+#### Built-in 31 Unity MCP Tools
+
+| Category | Tool | Approval | Description |
+| --- | --- | --- | --- |
+| Inspect & Locate | `unity_selection` | Auto | Read current Unity Editor selection (single, multi-select, and Project assets) with hierarchy paths and object IDs |
+| Inspect & Locate | `unity_select_object` | Auto | Select a scene object or Project asset by ID, name, or path; refreshes Inspector with optional Scene View focus (`F`) and Ping |
+| Inspect & Locate | `unity_project_info` | Auto | Read Unity version, Build Target, render pipeline (Built-in/URP/HDRP), loaded scenes, Build Settings, Tags, and Layers |
+| Inspect & Locate | `unity_find_assets` | Auto | Search project assets via `AssetDatabase` syntax (`t:Prefab`, `t:Material`, `t:Scene`, keywords, folder filter) |
+| Inspect & Locate | `unity_console` | Auto | Read Unity Console logs and compilation status (supports incremental cursor polling and `clear=true`) |
+| Inspect & Locate | `unity_hierarchy` | Auto | Query loaded scenes or Prefab hierarchies with parent expansion and name/path search |
+| Inspect & Locate | `unity_inspector` | Auto | Inspect components, local/world Transform, UI `RectTransform`, Tag/Layer/Static, active state, render bounds, and serialized fields |
+| Inspect & Locate | `unity_audit_missing` | Auto | Scan loaded scenes and/or Prefabs for Missing Scripts and broken `ObjectReference` links |
+| Inspect & Locate | `unity_find_references` | Auto | Reverse-search a `.meta` GUID across scenes, prefabs, materials, controllers, and ScriptableObjects |
+| Inspect & Locate | `unity_capture_view` | Auto | Capture Scene View, Game View (with Overlay UI), full Editor window, any open sub-window, offscreen camera, or 2×2 3D `multi_angle` sheet |
+| Build & Runtime | `unity_refresh` | Auto | Trigger `AssetDatabase.Refresh()` to import and compile recent C# or asset changes |
+| Build & Runtime | `unity_scene` | Per-call approval | List, open, or save scenes (blocks unsaved dirty scenes by default), or enter/exit Prefab Mode |
+| Build & Runtime | `unity_playmode` | Per-call approval | Check, enter, or exit Play Mode to verify runtime behavior and catch runtime exceptions |
+| Build & Runtime | `unity_run_tests` | Per-call approval | Run or poll Unity Test Runner EditMode / PlayMode tests with keyword filtering and failure stacks |
+| Build & Runtime | `unity_menu_item` | Per-call approval | Execute Unity Editor menu items (including custom `[MenuItem]` commands; blocks destructive/quit menus) |
+| Domain Composite | `unity_material` | Read auto / Write preview | Search shaders & inspect material properties (`find_shader`/`get_shader_properties`/`info`), or preview creating, editing, and assigning `.mat` assets (`create`/`set_property`/`assign`) |
+| Domain Composite | `unity_prefab` | Preview only | Preview saving a scene object as a Prefab (`create`), or applying, reverting, or unpacking a Prefab instance (`apply`/`revert`/`unpack`) |
+| Domain Composite | `unity_ui_compose` | Preview only | Preview creating Canvas / Panel / Image / Text(TMP) / Button elements and binding persistent UI events (`bind_event`) |
+| Scene Edit Preview | `unity_preview_add_component` | Preview only | Preview attaching a custom `MonoBehaviour` script or built-in component (`BoxCollider`, `CanvasGroup`, `AudioSource`, etc.) with serialized bindings |
+| Scene Edit Preview | `unity_preview_set_field` | Preview only | Preview editing scalar, enum, or `ObjectReference` component fields |
+| Scene Edit Preview | `unity_preview_move_object` | Preview only | Preview changing an object's local position |
+| Scene Edit Preview | `unity_preview_transform` | Preview only | Preview updating local position, Euler rotation, and/or scale |
+| Scene Edit Preview | `unity_preview_rect_transform` | Preview only | Preview updating UI `RectTransform` anchors, position, size, pivot, offsets, rotation, and scale |
+| Scene Edit Preview | `unity_preview_object_meta` | Preview only | Preview editing GameObject name, Tag, Layer (optionally including children), and Static flags |
+| Scene Edit Preview | `unity_preview_create_object` | Preview only | Preview creating an empty GameObject at root or under a specified parent |
+| Scene Edit Preview | `unity_preview_instantiate_prefab` | Preview only | Preview instantiating an `Assets/...prefab` into the active scene or Prefab Mode |
+| Scene Edit Preview | `unity_preview_set_active` | Preview only | Preview toggling `GameObject.SetActive` |
+| Scene Edit Preview | `unity_preview_reparent` | Preview only | Preview changing an object's parent (with configurable `world_position_stays`) |
+| Scene Edit Preview | `unity_preview_remove_component` | Preview only | Preview removing a component by index (protects `Transform` / `RectTransform`) |
+| Scene Edit Preview | `unity_preview_delete_object` | Preview only | Preview deleting an object and its children in a scene or Prefab Mode |
+| Scene Edit Apply | `unity_apply_edit` | Per-call approval | Submit a generated `preview_id` for user approval and apply the edit (supports `Ctrl+Z` undo) |
+
+### Screenshots
+
+**File Diff Review**
+
+![File Diff Review](docs/images/file-diff-review.jpg)
+
+**Context Window & Prompt Cache Board**
+
+![Context Window and Prompt Cache Board](docs/images/conversation-cache-board.jpg)
+
+---
+
+## Quick Start
+
+> Note: The desktop UI labels are currently in Chinese; English translations are shown alongside the UI labels below.
+
+### Option 1: Windows Standalone Package (No Python Required)
+1. Download the latest `HarnessWK-v*-win64.zip` from [GitHub Releases](https://github.com/isGf/HarnessWK/releases) and extract it to a local folder.
+2. Launch `HarnessWK.exe` (if Windows SmartScreen prompts on first run, choose **More info** → **Run anyway**).
+3. Open **Settings → Models** (`设置 → 模型`) in the bottom-left corner:
+   - Choose a provider, enter the API base URL and API key (or an environment variable name);
+   - Click **Fetch Models** (`获取模型列表`) to select models (or manually enter a model ID and click **Add**);
+   - Click **Test Connection** (`测试连通性`), and if you plan to send images or inspect Unity viewport captures, also click **Test Vision** (`测试识图`);
+   - Adjust reasoning effort and context budget as needed, then click **Save & Apply** (`保存并应用`).
+4. Future releases can be downloaded and applied in one click from **Settings → About** (`设置 → 关于`). User data is stored under `%LOCALAPPDATA%\HarnessWK\.harnesswk` by default (for portable mode, create an empty `.harnesswk` folder next to `HarnessWK.exe`).
+
+### Option 2: Run from Source (Python 3.11+)
+```bash
+# Create and activate a virtual environment (conda or venv)
+pip install -e ".[dev]"
+
+# Launch the native desktop window
+harness-ui
+
+# Or open in your browser
+harness-ui --browser
+
+# Or run the terminal CLI
+harness
+```
+
+---
+
+## Setting Up Unity Integration (Windows)
+
+1. **Configure a model**
+   Set up your model provider in **Settings → Models** (`设置 → 模型`). If you want the model to inspect Unity viewport screenshots (`unity_capture_view`), run **Test Vision** (`测试识图`) on that model and save.
+
+2. **Create and switch to a Unity Agent**
+   Click **+ New** (`+ 新建`) at the top-left, choose the **Unity Development Assistant** (`Unity 开发助手`) template, confirm the name and storage folder, and click **Create** (`创建`).
+   This automatically installs the `unity-development` skill and pre-authorizes all 31 built-in `Unity Editor（本机）` MCP tools (all scene writes still require preview + approval).
+   > The built-in `Ha..wk Agent` is intended for general chat and ordinary file work and does not attach MCP servers. Always use a custom Agent for Unity MCP.
+
+3. **Tune instructions and permissions (Optional)**
+   Click the gear icon next to the Agent selector to open **Agent Configuration** (`Agent 配置`):
+   - **Default Instructions** (`默认提示词`): add project conventions, script folders, or comment style;
+   - **MCP**: restrict or customize the authorized Unity tool list;
+   - **Runtime Permissions** (`运行权限`): configure file read/write and shell approval modes (Unity scene writes and Play Mode always ask per call).
+
+4. **Select the Unity project root**
+   Click **Select Working Directory** (`选择工作目录`) at the top of the conversation and pick the Unity project root folder (containing `Assets`, `Packages`, and `ProjectSettings`). Once recognized, the **Unity** tab appears in the top-right bar.
+
+5. **Install the Unity Editor plugin**
+   Open the **Unity** tab and click **Install Unity MCP** (`安装 Unity MCP`). This installs the embedded UPM package into `Packages/com.harnesswk.unity/` without touching `Assets/`.
+
+6. **Compile in Unity and verify the connection**
+   Open the same project in the Unity Editor and wait for script compilation to finish. Return to HarnessWK and click **Test Connection** (`检测连接`) in the **Unity** tab—the header badge will switch to **Unity Connected** (`Unity 已连接`).
+
+7. **Plugin updates & `.gitignore`**
+   After upgrading HarnessWK, if a newer editor plugin is bundled, click **Update Unity MCP** (`更新 Unity MCP`) in the **Unity** tab (legacy `Assets/HarnessWK/Editor/` installs are migrated and cleaned automatically). For team repositories, add the embedded plugin and local work log to `.gitignore`:
+   ```gitignore
+   Packages/com.harnesswk.unity/
+   HarnessWK_WorkLog.md
+   ```
+
+---
+
+## Project Structure
+
+```text
+src/harness/
+├── core/           # Agent loop, context manager, multi-provider adapters, message & event protocol
+├── tools/          # Workspace filesystem tools (multi-hunk edit_file, GBK/UTF-8) and controlled shell
+├── safety/         # Workspace path confinement and read/write/exec permission policy
+├── mcp/            # STDIO / Streamable HTTP MCP client and Unity Named Pipe relay
+├── observability/  # JSONL trace logger
+└── desktop/        # FastAPI + WebSocket backend, pywebview launcher, frontend UI, and Unity Editor plugin
+packaging/          # Windows PyInstaller build script, offline Unity C# compile check, icon, and smoke tests
+tests/              # Unit, desktop, and MCP integration tests
+```
+
+---
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
