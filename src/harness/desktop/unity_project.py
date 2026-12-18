@@ -10,12 +10,20 @@ from uuid import uuid4
 
 from harness.safety.policy import SafetyPolicy
 
-UNITY_PLUGIN = Path(__file__).with_name("unity_plugin") / "Editor"
-PIPE_SCRIPT = "HarnessEditorPipe.cs"
-_DISPATCHER_SCRIPTS = {"HarnessEditorCommands.cs", PIPE_SCRIPT}
+UNITY_PLUGIN_ROOT = Path(__file__).with_name("unity_plugin")
+UNITY_PLUGIN = UNITY_PLUGIN_ROOT / "Editor"
+PACKAGE_NAME = "com.harnesswk.unity"
+PIPE_SCRIPT = "Editor/HarnessEditorPipe.cs"
+_DISPATCHER_FILES = {"Editor/HarnessEditorCommands.cs", PIPE_SCRIPT}
 _WIN_RETRY_DELAYS = (0.05, 0.1, 0.2, 0.35, 0.6)
-SHIPPED_SCRIPT_HASHES = {
-    PIPE_SCRIPT: {"2740f763a1d891d445666fbfd52ea5f52612a9d01c2740b8a29cb5cc389235c1"},
+
+# LF-normalized SHA-256 hashes of previously shipped plugin files (keyed by basename for
+# backward compatibility with legacy Assets/HarnessWK/Editor/ installs as well as UPM files).
+SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
+    "HarnessEditorPipe.cs": {
+        "2740f763a1d891d445666fbfd52ea5f52612a9d01c2740b8a29cb5cc389235c1",
+        "d103cde39f5f1380b2e9613034f5a354b82afa97c9fceae58c05977631ea35fb",
+    },
     "HarnessEditorCommands.cs": {
         "873261de955744ab71ea4a20eec22d181fa20f6f06b4b60868d6333b9472499a",
         "80962d8e5a5576dd87a3e4be47ce3ffe7bd612ce6b7dc424fdb7b816acda6657",
@@ -23,34 +31,79 @@ SHIPPED_SCRIPT_HASHES = {
         "03612a852ad3416680506320ca5abcefc5c6a9c14423de4ef6913a9c6964ace1",
         "a974394c47c4143ebd3f4f303e0835c52711d1cbbbb97824429dc13beee44db7",
         "69c3b74da6a42bf008e30f70f68dd2be7018bdf0a9c0887f2a7f1bad41bbdafe",
+        "cf83ec452f28ee7d84d8a8f66dc4c802da6e57a8ed88265e060cedbad49ffeca",
+        "a4505027e1592921d6dac7c544f3600114ea29a51464e4bf544ea32168bd183e",
     },
     "HarnessEditorAudit.cs": {
         "c164eccf55c22a2a1630a62eac49387e03754db8a16cf041932882c8e930311d",
+        "c90cb1039046d7b8222b4bc7d20c3101dcdaafc4e19e8604afa865d39fc0475e",
     },
     "HarnessEditorConsole.cs": {
         "f7b41cab2360cb960cefa4810b3b07066a6bc277a9f246151ad90be51f4aa21e",
+        "ca97fcd5d74112f588125791e7b4de2d90b59c2f9515f5688191183a97b7a06e",
     },
     "HarnessEditorOperations.cs": {
         "52cbaa25b26a5f3a7a57b3b9aceea100ca02dd1fad785b52af837187740d67e3",
         "78c0d9d98a7a328d0f1d236c9a0f52f52b9a2b9fcc0eaef53d8abfd0273b2858",
         "10792bcb97b117a37af9f59c44c544a9167c5ee64effcaa4573e493e115f447f",
+        "00c0d8014e67c62d955d1446df792ee8769790cfa867907d2afe851f739ed60e",
+    },
+    "HarnessEditorExtras.cs": {
+        "f98091f23af5bdba949aaf5236f5e41cc9562421cdc82e833e910a59641bd829",
     },
     "HarnessSceneEdit.cs": {
         "ef7fc7a6f4d19d07d24544f46c60287cd12f1653a10bda810788ff47e8b3c8da",
         "62bb823d03362f376b3cbf5e0e4be55d771d2b2cebb4756c8f831d8acbe7badd",
+        "b0f49195a00ddef1ea5508a125cc26ba18e311597f62d0701219a8c250ea095e",
+    },
+    "HarnessSceneEditWindow.cs": {
+        "a90d88a384e6cbef8b06ff82ca1d57f032c9dc227fb177f0fe452946fec862c4",
     },
 }
+
 ADDED_SCRIPTS = {
+    "package.json",
+    "HarnessWK.UnityEditor.asmdef",
+    "HarnessWK.UnityEditor.TestRunner.asmdef",
     "HarnessEditorOperations.cs",
     "HarnessEditorConsole.cs",
     "HarnessEditorAudit.cs",
     "HarnessEditorExtras.cs",
+    "HarnessEditorDomain.cs",
+    "HarnessTestRunnerBridge.cs",
 }
 
 
-def _script_install_order(name: str) -> tuple[int, str]:
-    """Write helper/dependency scripts before the dispatcher and pipe entrypoints."""
-    return (1 if name in _DISPATCHER_SCRIPTS else 0, name)
+def _bundled_package_files() -> dict[str, bytes]:
+    """Return relative POSIX path -> bytes for every file shipped inside unity_plugin/."""
+    files: dict[str, bytes] = {}
+    if not UNITY_PLUGIN_ROOT.is_dir():
+        return files
+    for path in sorted(UNITY_PLUGIN_ROOT.rglob("*")):
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in {".cs", ".json", ".asmdef"}:
+            continue
+        rel = path.relative_to(UNITY_PLUGIN_ROOT).as_posix()
+        files[rel] = path.read_bytes()
+    return files
+
+
+def _file_install_order(rel_path: str) -> tuple[int, str]:
+    """Write manifests, asmdefs, and helper scripts before the dispatcher and pipe entrypoints."""
+    return (1 if rel_path in _DISPATCHER_FILES else 0, rel_path)
+
+
+def _norm(raw: bytes) -> bytes:
+    return raw.replace(b"\r\n", b"\n")
+
+
+def _is_known_shipped(filename: str, content: bytes, current_by_name: dict[str, bytes]) -> bool:
+    normalized = _norm(content)
+    current = current_by_name.get(filename)
+    if current is not None and normalized == _norm(current):
+        return True
+    return sha256(normalized).hexdigest() in SHIPPED_SCRIPT_HASHES.get(filename, ())
 
 
 def _retry_permission(action):
@@ -63,7 +116,9 @@ def _retry_permission(action):
             time.sleep(delay)
 
 
-def _write_new_script(path: Path, source: bytes) -> None:
+def _write_new_file(path: Path, source: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+
     def _create() -> None:
         with path.open("xb") as stream:
             stream.write(source)
@@ -71,7 +126,7 @@ def _write_new_script(path: Path, source: bytes) -> None:
     _retry_permission(_create)
 
 
-def _replace_script(path: Path, expected_previous: bytes, source: bytes, conflict: str) -> None:
+def _replace_file(path: Path, expected_previous: bytes, source: bytes, conflict: str) -> None:
     if path.is_symlink() or path.read_bytes() != expected_previous:
         raise ValueError(conflict)
     if not os.access(path, os.W_OK):
@@ -98,60 +153,147 @@ def _replace_script(path: Path, expected_previous: bytes, source: bytes, conflic
             pass
 
 
+def _inspect_legacy_assets_dir(
+    policy: SafetyPolicy,
+    current_by_name: dict[str, bytes],
+) -> tuple[str, list[Path]]:
+    """Inspect legacy Assets/HarnessWK/Editor installation.
+
+    Returns (state, cs_files) where state is one of:
+      - "absent": directory does not exist or is empty
+      - "migratable": contains only known shipped HarnessWK scripts
+      - "conflict": contains modified or unknown files / unsafe symlinks
+    """
+    root = policy.workspace_root
+    legacy_root = root / "Assets" / "HarnessWK"
+    legacy_editor = legacy_root / "Editor"
+    if not legacy_editor.exists() and not legacy_editor.is_symlink():
+        return "absent", []
+    try:
+        if legacy_root.is_symlink() or legacy_editor.is_symlink() or not legacy_editor.is_dir():
+            return "conflict", []
+        if policy.resolve_path(str(legacy_editor)) != legacy_editor:
+            return "conflict", []
+    except (OSError, PermissionError, ValueError):
+        return "conflict", []
+
+    cs_files: list[Path] = []
+    for entry in sorted(legacy_editor.iterdir()):
+        if entry.is_symlink():
+            return "conflict", []
+        if entry.is_dir():
+            return "conflict", []
+        if entry.suffix.lower() == ".meta":
+            continue
+        if entry.suffix.lower() != ".cs":
+            return "conflict", []
+        try:
+            raw = entry.read_bytes()
+        except OSError:
+            return "conflict", []
+        if not _is_known_shipped(entry.name, raw, current_by_name):
+            return "conflict", []
+        cs_files.append(entry)
+
+    if not cs_files:
+        return "absent", []
+    return "migratable", cs_files
+
+
+def _cleanup_legacy_assets_dir(policy: SafetyPolicy, cs_files: list[Path]) -> None:
+    """Remove migrated shipped scripts and empty legacy Assets/HarnessWK directories."""
+    root = policy.workspace_root
+    legacy_root = root / "Assets" / "HarnessWK"
+    legacy_editor = legacy_root / "Editor"
+    for cs_path in cs_files:
+        for candidate in (cs_path, cs_path.with_name(cs_path.name + ".meta")):
+            if candidate.is_file() and not candidate.is_symlink():
+                _retry_permission(lambda p=candidate: p.unlink(missing_ok=True))
+    for folder in (legacy_editor, legacy_root):
+        if folder.is_dir() and not folder.is_symlink():
+            leftovers = [p for p in folder.iterdir() if p.suffix.lower() != ".meta"]
+            if not leftovers:
+                for meta in list(folder.glob("*.meta")):
+                    try:
+                        meta.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                try:
+                    folder.rmdir()
+                except OSError:
+                    pass
+                folder_meta = folder.with_name(folder.name + ".meta")
+                if folder_meta.is_file() and not folder_meta.is_symlink():
+                    try:
+                        folder_meta.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+
 def install_unity_plugin(policy: SafetyPolicy) -> bool:
-    """Install the plugin or upgrade known bundled files."""
+    """Install or upgrade HarnessWK's Unity Editor plugin as an embedded UPM package under Packages/com.harnesswk.unity/."""
     if not unity_project_context(policy):
         raise ValueError("请选择 Unity 项目根目录，也就是包含 Assets、Packages 和 ProjectSettings 的文件夹。")
     root = policy.workspace_root
-    destination = root / "Assets" / "HarnessWK" / "Editor"
-    if destination.parent.is_symlink() or policy.resolve_path(str(destination)) != destination:
-        raise ValueError("Unity 插件安装目录必须是项目 Assets 下的实际目录。")
+    packages_dir = root / "Packages"
+    destination = packages_dir / PACKAGE_NAME
+    if packages_dir.is_symlink() or policy.resolve_path(str(destination)) != destination:
+        raise ValueError("Unity 插件安装目录必须是项目 Packages 下的实际目录。")
 
-    scripts = {script.name: script.read_bytes() for script in UNITY_PLUGIN.glob("*.cs")}
-    if not scripts:
+    files = _bundled_package_files()
+    if not files:
         raise ValueError("HarnessWK 缺少内置 Unity 插件文件。")
+    current_by_name = {Path(rel).name: raw for rel, raw in files.items()}
 
-    conflict = "Assets/HarnessWK/Editor 已存在，其中的插件文件与内置版本不同或不完整。请先检查该目录。"
+    conflict = (
+        f"Packages/{PACKAGE_NAME} 或旧版 Assets/HarnessWK/Editor 中存在与内置版本不同的文件。请先检查这些目录。"
+    )
     permission_hint = (
         f"无法写入 Unity 插件目录（权限被拒绝或文件正被 Unity/杀毒软件占用）：{destination}。"
         "请稍后重试，或检查该目录是否被设为只读。"
     )
 
+    legacy_state, legacy_files = _inspect_legacy_assets_dir(policy, current_by_name)
+    if legacy_state == "conflict":
+        raise ValueError(conflict)
+
     def update_existing() -> bool:
         if destination.is_symlink() or not destination.is_dir():
             raise ValueError(conflict)
         empty_dir = not any(destination.iterdir())
-        replacements: dict[Path, bytes | None] = {}
-        for name, source in scripts.items():
-            path = destination / name
+        replacements: dict[Path, tuple[str, bytes | None]] = {}
+        for rel, source in files.items():
+            path = destination / Path(rel)
             if path.is_symlink() or policy.resolve_path(str(path)) != path:
                 raise ValueError(conflict)
+            name = path.name
             if not path.exists() and (empty_dir or name in ADDED_SCRIPTS):
-                replacements[path] = None
+                replacements[path] = (rel, None)
                 continue
             if not path.is_file():
                 raise ValueError(conflict)
             previous = path.read_bytes()
-            if previous.replace(b"\r\n", b"\n") == source.replace(b"\r\n", b"\n"):
+            if _norm(previous) == _norm(source):
                 continue
-            digest = sha256(previous.replace(b"\r\n", b"\n")).hexdigest()
-            if digest not in SHIPPED_SCRIPT_HASHES.get(name, ()):
+            if not _is_known_shipped(name, previous, current_by_name):
                 raise ValueError(conflict)
-            replacements[path] = previous
-        if not replacements:
+            replacements[path] = (rel, previous)
+        if not replacements and legacy_state != "migratable":
             return False
-        # Publish new dependencies before updating the dispatcher/pipe that references them.
+
         ordered = sorted(
             replacements.items(),
-            key=lambda item: (item[1] is not None, *_script_install_order(item[0].name)),
+            key=lambda item: (item[1][1] is not None, *_file_install_order(item[1][0])),
         )
         try:
-            for path, previous in ordered:
-                source = scripts[path.name]
+            for path, (rel, previous) in ordered:
+                source = files[rel]
                 if previous is None:
-                    _write_new_script(path, source)
+                    _write_new_file(path, source)
                 else:
-                    _replace_script(path, previous, source, conflict)
+                    _replace_file(path, previous, source, conflict)
+            if legacy_state == "migratable":
+                _cleanup_legacy_assets_dir(policy, legacy_files)
         except PermissionError as exc:
             raise ValueError(permission_hint) from exc
         return True
@@ -160,7 +302,7 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
         return update_existing()
 
     try:
-        destination.parent.mkdir(exist_ok=True)
+        packages_dir.mkdir(exist_ok=True)
         try:
             destination.mkdir()
         except FileExistsError:
@@ -173,21 +315,18 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
 
     created: list[Path] = []
     try:
-        for name in sorted(scripts, key=_script_install_order):
-            target = destination / name
-            _write_new_script(target, scripts[name])
+        for rel in sorted(files, key=_file_install_order):
+            target = destination / Path(rel)
+            _write_new_file(target, files[rel])
             created.append(target)
+        if legacy_state == "migratable":
+            _cleanup_legacy_assets_dir(policy, legacy_files)
     except PermissionError as exc:
         for path in reversed(created):
             try:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
-        try:
-            if destination.is_dir() and not any(destination.iterdir()):
-                destination.rmdir()
-        except OSError:
-            pass
         raise ValueError(permission_hint) from exc
     except Exception:
         for path in reversed(created):
@@ -195,11 +334,6 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
                 path.unlink(missing_ok=True)
             except OSError:
                 pass
-        try:
-            if destination.is_dir() and not any(destination.iterdir()):
-                destination.rmdir()
-        except OSError:
-            pass
         raise
     return True
 
@@ -209,42 +343,49 @@ def unity_plugin_status(policy: SafetyPolicy) -> str:
     if not unity_project_context(policy):
         return "not_unity"
     root = policy.workspace_root
-    destination = root / "Assets" / "HarnessWK" / "Editor"
+    packages_dir = root / "Packages"
+    destination = packages_dir / PACKAGE_NAME
     try:
-        if destination.parent.is_symlink() or policy.resolve_path(str(destination)) != destination:
+        if packages_dir.is_symlink() or policy.resolve_path(str(destination)) != destination:
             return "conflict"
     except (OSError, PermissionError, ValueError):
         return "conflict"
+
+    files = _bundled_package_files()
+    if not files:
+        return "conflict"
+    current_by_name = {Path(rel).name: raw for rel, raw in files.items()}
+
+    legacy_state, _ = _inspect_legacy_assets_dir(policy, current_by_name)
+    if legacy_state == "conflict":
+        return "conflict"
+
     if not destination.exists() and not destination.is_symlink():
-        return "not_installed"
+        return "update_available" if legacy_state == "migratable" else "not_installed"
     if destination.is_symlink() or not destination.is_dir():
         return "conflict"
     if not any(destination.iterdir()):
-        return "not_installed"
+        return "update_available" if legacy_state == "migratable" else "not_installed"
 
-    scripts = {script.name: script.read_bytes() for script in UNITY_PLUGIN.glob("*.cs")}
-    if not scripts:
-        return "conflict"
-
-    needs_update = False
-    for name, source in scripts.items():
-        path = destination / name
+    needs_update = legacy_state == "migratable"
+    for rel, source in files.items():
+        path = destination / Path(rel)
         try:
             if path.is_symlink() or policy.resolve_path(str(path)) != path:
                 return "conflict"
         except (OSError, PermissionError, ValueError):
             return "conflict"
         if not path.exists():
-            if name in ADDED_SCRIPTS:
+            if path.name in ADDED_SCRIPTS:
                 needs_update = True
                 continue
             return "conflict"
         if not path.is_file():
             return "conflict"
-        previous = path.read_bytes().replace(b"\r\n", b"\n")
-        if previous == source.replace(b"\r\n", b"\n"):
+        previous = path.read_bytes()
+        if _norm(previous) == _norm(source):
             continue
-        if sha256(previous).hexdigest() in SHIPPED_SCRIPT_HASHES.get(name, ()):
+        if _is_known_shipped(path.name, previous, current_by_name):
             needs_update = True
             continue
         return "conflict"

@@ -13,17 +13,18 @@ description: Unity 项目开发与编辑器操作。用于修改 C# 脚本、定
 
 ## 查询编辑器
 
-- `unity_console` 提供编译状态、错误位置和最近日志。改 C# 前记录 `latest_cursor`，改完后可调用 `unity_refresh` 主动触发 `AssetDatabase.Refresh()`，再轮询 `unity_console` 直到编译和导入结束并读取新日志。`last_compilation=unknown` 表示插件还未观察到本次编辑器会话中的编译结果。
+- `unity_console` 提供编译状态、错误位置和最近日志（传 `clear=true` 可在读取前清空 Console 与缓存）。改 C# 前记录 `latest_cursor`，改完后可调用 `unity_refresh` 主动触发 `AssetDatabase.Refresh()`，再轮询 `unity_console` 直到编译和导入结束并读取新日志。`last_compilation=unknown` 表示插件还未观察到本次编辑器会话中的编译结果。
 - `unity_project_info` 一次读取 Unity 版本、Build Target、渲染管线（Built-in / URP / HDRP）、已加载场景与脏状态、当前 Prefab Mode、Build Settings 场景列表以及全部 Tags 和 Layers；搜索项目资产优先用 `unity_find_assets(filter=..., folder=...)`（支持 `t:Prefab`、`t:Material`、`t:Scene`、`t:AudioClip` 等原生筛选）。
 - `unity_hierarchy` 用 `scope=scene` 和空 `path` 列出已加载的已保存场景。指定场景路径或 `scope=prefab_asset` 与 `Assets/...prefab` 路径时，默认只返回根级对象（`direct_children=true`）并附带 `child_count`；展开某个父对象传 `parent_id`，按名称或路径关键词全树查找传 `name_contains`。避免在大型场景中盲目用 `offset` 逐页扫描。将返回的对象 ID 传给 `unity_inspector` 读取组件、完整局部/世界 Transform、UI `RectTransform`、激活状态、Tag/Layer/Static 和渲染包围盒（`bounds_center`/`bounds_size`），再按返回的组件索引读取可见字段。用 `next_offset` 翻页。
-- **选中对象与视口定位**：需要切换 Unity 当前选中对象、在 Hierarchy/Project 高亮定位、让 Scene View 聚焦（`F`）或紧接着截取该对象的 Inspector 画面时，先调用 `unity_select_object`（传 `object_id`、`name_contains`、`asset_path` 或 `clear=true`，可选 `focus_scene_view=true` / `ping=true`）；选中后会自动刷新 Inspector，随后直接调用 `unity_capture_view(view="window", window="Inspector")` 即可截到对应对象的 Inspector。
+- **选中对象与视口定位**：读取用户当前选中的对象时调用 `unity_selection`（支持单选、多选和 Project 资产，返回全部选中对象的 `object_id`、`hierarchy_path`、`scene` 和 `scope`）；需要切换 Unity 当前选中对象、在 Hierarchy/Project 高亮定位、让 Scene View 聚焦（`F`）或紧接着截取该对象的 Inspector 画面时，先调用 `unity_select_object`（传 `object_id`、`name_contains`、`asset_path` 或 `clear=true`，可选 `focus_scene_view=true` / `ping=true`）；选中后会自动刷新 Inspector，随后直接调用 `unity_capture_view(view="window", window="Inspector")` 即可截到对应对象的 Inspector。
 - **体检与依赖反查**：排查场景或 Prefab 的丢失脚本与断链引用时调用只读工具 `unity_audit_missing`（`scope` 可选 `scene` / `prefabs` / `all`）；修改或删除脚本、Prefab、材质等资产前先调用 `unity_find_references(asset_path=...)` 核对项目内引用范围。
 - **画面验证与运行检查**：需要确认物体位置、朝向、遮挡、UI 排版或编辑器面板状态时，调用 `unity_capture_view`：
   - `view="scene"`：截取 Scene View（含 Gizmos、线框、选框）；
   - `view="game"`：截取 Game View（含 Screen Space - Overlay Canvas UI 叠加层）；
   - `view="editor"`：截取整个 Unity 编辑器主窗口（同时看到 Hierarchy、Scene/Game、Inspector、Project、Console）；
   - `view="window", window="Inspector"|"Hierarchy"|"Console"|"Project"|"Animator"|...`：截取任意已打开的 Unity 面板（`window` 传空或 `"list"` 可列出所有已打开窗口）；
-  - `view="camera"`：强制离屏 3D 相机渲染（Unity 窗口最小化时也可用）。
+  - `view="camera"`：强制离屏 3D 相机渲染（Unity 窗口最小化时也可用）；
+  - `view="multi_angle"`：围绕指定 `object_id` 或当前选中 3D 对象自动渲染 2×2 正/侧/背/俯视等轴测四视角拼图，核对模型朝向与穿模非常直观。
   - 截图会自动展示在用户对话流中（开启识图时也会自动附带给模型核对）；若需给用户看项目里的其他贴图/图片文件，可调用 `show_image(path=..., caption=...)`。
   - 需要验证运行时行为或抓取 `NullReferenceException` 等运行报错时，调用 `unity_playmode(action="enter")`（需用户审批），稍后用 `unity_console(offset=cursor_before)` 读取新增日志，验证结束后调用 `unity_playmode(action="exit")` 退回 Edit Mode。
   - 需要跑项目内置单元测试时，调用 `unity_run_tests(action="run", mode="edit"|"play", filter=...)`（需审批），稍后调用 `unity_run_tests(action="status")` 查询通过数与失败堆栈。
@@ -45,8 +46,12 @@ description: Unity 项目开发与编辑器操作。用于修改 C# 脚本、定
   - `unity_preview_create_object` / `unity_preview_instantiate_prefab`：新建空物体或实例化 `Assets/...prefab`；
   - `unity_preview_set_active` / `unity_preview_reparent`：切换激活状态或更改父级；
   - `unity_preview_remove_component` / `unity_preview_delete_object`：移除组件或删除物体（支持一次 Undo 撤销）。
+  - `unity_material`：查询 Shader/材质属性（`find_shader`/`get_shader_properties`/`info`，直接返回）以及预览创建材质球（`create`，支持 `lit`/`unlit` 简写按当前渲染管线自动匹配 URP/HDRP/Built-in）、修改材质属性（`set_property`）和分配到物体材质槽（`assign`），均走 `unity_apply_edit` 审批，无需临时写 `[MenuItem]` 脚本建材质。
+  - `unity_prefab`：预览将场景物体保存为 Prefab 资产（`create`），或对场景 Prefab 实例执行 `apply`/`revert`/`unpack`，走 `unity_apply_edit` 审批。
+  - `unity_ui_compose`：预览一键搭建 Canvas（`setup_canvas`）、Panel（`create_panel`）、Image（`create_image`）、Text/TMP（`create_text`）、Button（`create_button`），以及给 Button/Toggle 绑定持久化回调（`bind_event`），走 `unity_apply_edit` 审批并支持一次 Undo。
   - 场景 Prefab 实例只产生该实例的覆盖。
 - **场景切换、保存与 Prefab Mode**：使用 `unity_scene`（需用户审批）切换/保存场景（`action="open"|"save"`；有未保存改动时默认拒绝切换，防止误丢）或直接进入/退出 Prefab Mode（`action="open_prefab"|"close_prefab"`）。编辑 Prefab 资源前可先用 `unity_scene(action="open_prefab", path=...)` 打开 Prefab Mode，再查询和修改对象。需要调用项目自定义的 `[MenuItem]` 编辑器命令时，使用 `unity_menu_item(menu_path=...)`（需用户审批）。
+- **临时批量 Editor 脚本规范**：常规材质、Prefab 和少量 UI 搭建优先直接使用 `unity_material`、`unity_prefab`、`unity_ui_compose` 等内置 MCP 工具；只有一次性批量生成或绑定几十上百个复杂对象、逐个调 MCP 效率过低时，才编写临时 `[MenuItem]` Editor 脚本。确需编写时，优先复用同一个临时工具脚本文件并收敛菜单入口，避免连续新建多个一次性脚本污染项目 `Tools/` 菜单；批量执行并验证通过后，主动询问用户是否清理该临时脚本（或按用户要求移除）。
 - 沿用 HarnessWK 的文件权限与工具审批。缺少工具时，完成可用的文件工作，并说明剩下哪一步需要编辑器。用户拒绝操作时，停在该操作并说明影响。
 
 ## 验证

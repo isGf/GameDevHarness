@@ -163,8 +163,8 @@ namespace HarnessWK.UnityEditor
         internal static string CaptureView(string projectRoot, Request request)
         {
             var view = string.IsNullOrEmpty(request.view) ? "scene" : request.view.Trim().ToLowerInvariant();
-            if (view != "scene" && view != "game" && view != "editor" && view != "window" && view != "camera")
-                throw new ArgumentException("view must be scene, game, editor, window, or camera.");
+            if (view != "scene" && view != "game" && view != "editor" && view != "window" && view != "camera" && view != "multi_angle")
+                throw new ArgumentException("view must be scene, game, editor, window, camera, or multi_angle.");
 
             var openWindowNames = ListOpenWindowNames();
             if (view == "window" && (string.IsNullOrWhiteSpace(request.window) ||
@@ -228,6 +228,11 @@ namespace HarnessWK.UnityEditor
                     playing = EditorApplication.isPlaying,
                     open_windows = openWindowNames,
                 });
+            }
+
+            if (view == "multi_angle")
+            {
+                return CaptureMultiAngle(request, maxWidth, maxHeight, fullPath, relativePath);
             }
 
             // For scene / game: prefer capturing the actual EditorWindow so Overlay Canvas UI & Gizmos are visible;
@@ -298,6 +303,162 @@ namespace HarnessWK.UnityEditor
                     ? "Captured via Camera.Render fallback (" + fallbackDetail + "); Screen Space Overlay Canvas UI is not included."
                     : (view == "scene" ? "Captured via Scene Camera fallback (" + fallbackDetail + "); editor Gizmos are not included." : ""),
             });
+        }
+
+        private static string CaptureMultiAngle(
+            Request request, int totalWidth, int totalHeight, string fullPath, string relativePath)
+        {
+            GameObject target = null;
+            if (!string.IsNullOrEmpty(request.object_id))
+            {
+                if (!string.IsNullOrEmpty(request.scope) && !string.IsNullOrEmpty(request.path))
+                    target = HarnessEditorOperations.ResolveTarget(request, write: false);
+                else if (int.TryParse(request.object_id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var id))
+                    target = EditorUtility.InstanceIDToObject(id) as GameObject;
+            }
+            if (target == null)
+                target = Selection.activeGameObject;
+
+            Bounds bounds;
+            string targetLabel;
+            if (target != null)
+            {
+                targetLabel = HarnessSceneEdit.HierarchyPath(target);
+                bounds = ComputeObjectBounds(target);
+            }
+            else
+            {
+                targetLabel = SceneManager.GetActiveScene().name;
+                bounds = ComputeSceneBounds(SceneManager.GetActiveScene());
+            }
+
+            var w = Math.Max(640, (totalWidth / 2) * 2);
+            var h = Math.Max(480, (totalHeight / 2) * 2);
+            var cellW = w / 2;
+            var cellH = h / 2;
+
+            var radius = Mathf.Max(0.4f, bounds.extents.magnitude);
+            var fov = 38f;
+            var dist = (radius / Mathf.Sin(fov * 0.5f * Mathf.Deg2Rad)) * 1.25f;
+            var center = bounds.center;
+
+            var dirs = new[]
+            {
+                new Vector3(0f, 0.12f, -1f).normalized,
+                new Vector3(1f, 0.12f, 0f).normalized,
+                new Vector3(0f, 0.12f, 1f).normalized,
+                new Vector3(0.65f, 0.8f, -0.65f).normalized,
+            };
+            var offsets = new[]
+            {
+                new Vector2Int(0, cellH),
+                new Vector2Int(cellW, cellH),
+                new Vector2Int(0, 0),
+                new Vector2Int(cellW, 0),
+            };
+
+            var camGo = new GameObject("__HarnessWK_MultiAngleCam") { hideFlags = HideFlags.HideAndDontSave };
+            var rt = new RenderTexture(cellW, cellH, 24, RenderTextureFormat.ARGB32);
+            var cellTex = new Texture2D(cellW, cellH, TextureFormat.RGB24, false);
+            var composite = new Texture2D(w, h, TextureFormat.RGB24, false);
+            var prevActive = RenderTexture.active;
+            try
+            {
+                var cam = camGo.AddComponent<Camera>();
+                cam.enabled = false;
+                cam.fieldOfView = fov;
+                cam.nearClipPlane = Mathf.Max(0.02f, dist * 0.01f);
+                cam.farClipPlane = Mathf.Max(200f, dist * 12f);
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                cam.backgroundColor = new Color(0.16f, 0.19f, 0.24f, 1f);
+                cam.targetTexture = rt;
+
+                for (var i = 0; i < 4; i++)
+                {
+                    cam.transform.position = center + dirs[i] * dist;
+                    cam.transform.LookAt(center, Vector3.up);
+                    cam.Render();
+                    RenderTexture.active = rt;
+                    cellTex.ReadPixels(new Rect(0, 0, cellW, cellH), 0, 0);
+                    cellTex.Apply(false, false);
+                    composite.SetPixels(offsets[i].x, offsets[i].y, cellW, cellH, cellTex.GetPixels());
+                }
+
+                var divider = new Color(0.75f, 0.8f, 0.88f, 1f);
+                for (var y = 0; y < h; y++)
+                {
+                    composite.SetPixel(cellW - 1, y, divider);
+                    composite.SetPixel(cellW, y, divider);
+                }
+                for (var x = 0; x < w; x++)
+                {
+                    composite.SetPixel(x, cellH - 1, divider);
+                    composite.SetPixel(x, cellH, divider);
+                }
+                composite.Apply(false, false);
+                File.WriteAllBytes(fullPath, composite.EncodeToJPG(86));
+            }
+            finally
+            {
+                RenderTexture.active = prevActive;
+                UnityEngine.Object.DestroyImmediate(composite);
+                UnityEngine.Object.DestroyImmediate(cellTex);
+                rt.Release();
+                UnityEngine.Object.DestroyImmediate(rt);
+                UnityEngine.Object.DestroyImmediate(camGo);
+            }
+
+            return JsonUtility.ToJson(new CaptureResult
+            {
+                view = "multi_angle",
+                capture_mode = "multi_angle_4up",
+                path = relativePath,
+                width = w,
+                height = h,
+                camera = "MultiAngleTempCamera",
+                camera_position = center,
+                playing = EditorApplication.isPlaying,
+                note = "2x2 四视角视图（左上=正面，右上=右侧，左下=背面，右下=俯视等轴测），聚焦目标：" + targetLabel,
+            });
+        }
+
+        private static Bounds ComputeObjectBounds(GameObject target)
+        {
+            var renderers = target.GetComponentsInChildren<Renderer>(false);
+            if (renderers != null && renderers.Length > 0)
+            {
+                var b = renderers[0].bounds;
+                for (var i = 1; i < renderers.Length; i++)
+                    b.Encapsulate(renderers[i].bounds);
+                return b;
+            }
+            var colliders = target.GetComponentsInChildren<Collider>(false);
+            if (colliders != null && colliders.Length > 0)
+            {
+                var b = colliders[0].bounds;
+                for (var i = 1; i < colliders.Length; i++)
+                    b.Encapsulate(colliders[i].bounds);
+                return b;
+            }
+            return new Bounds(target.transform.position, Vector3.one * 1.5f);
+        }
+
+        private static Bounds ComputeSceneBounds(Scene scene)
+        {
+            var hasAny = false;
+            var combined = new Bounds(Vector3.zero, Vector3.one * 4f);
+            if (scene.IsValid() && scene.isLoaded)
+            {
+                foreach (var root in scene.GetRootGameObjects())
+                {
+                    foreach (var r in root.GetComponentsInChildren<Renderer>(false))
+                    {
+                        if (!hasAny) { combined = r.bounds; hasAny = true; }
+                        else combined.Encapsulate(r.bounds);
+                    }
+                }
+            }
+            return combined;
         }
 
         private static Camera FindViewCamera(string kind)

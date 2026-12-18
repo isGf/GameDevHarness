@@ -163,7 +163,9 @@ def test_unity_plugin_status_and_inplace_upgrade(tmp_path):
     assert install_unity_plugin(policy) is False
 
     # Simulate removing an added script -> update_available -> upgrades cleanly
-    ops = tmp_path / "Assets" / "HarnessWK" / "Editor" / "HarnessEditorOperations.cs"
+    ops = tmp_path / "Packages" / "com.harnesswk.unity" / "Editor" / "HarnessEditorOperations.cs"
+    assert (tmp_path / "Packages" / "com.harnesswk.unity" / "package.json").is_file()
+    assert (tmp_path / "Packages" / "com.harnesswk.unity" / "Editor" / "HarnessWK.UnityEditor.asmdef").is_file()
     ops.unlink()
     assert unity_plugin_status(policy) == "update_available"
     assert install_unity_plugin(policy) is True
@@ -744,15 +746,15 @@ def test_unity_plugin_install_handles_empty_dir_and_windows_replace_lock(tmp_pat
     (tmp_path / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.62f3c1\n", encoding="utf-8")
     policy = SafetyPolicy(tmp_path)
 
-    # Empty Assets/HarnessWK/Editor should be treated as not_installed and install without directory rename
-    editor_dir = tmp_path / "Assets" / "HarnessWK" / "Editor"
-    editor_dir.mkdir(parents=True)
+    # Empty Packages/com.harnesswk.unity should be treated as not_installed and install without directory rename
+    pkg_dir = tmp_path / "Packages" / "com.harnesswk.unity"
+    pkg_dir.mkdir(parents=True)
     assert unity_project.unity_plugin_status(policy) == "not_installed"
     assert unity_project.install_unity_plugin(policy) is True
     assert unity_project.unity_plugin_status(policy) == "up_to_date"
-    assert not list((tmp_path / "Assets" / "HarnessWK").glob(".harnesswk-install-*"))
 
     # Simulate an older shipped file where Path.replace hits Windows WinError 5 lock
+    editor_dir = pkg_dir / "Editor"
     target = editor_dir / "HarnessEditorConsole.cs"
     old_bytes = b"// old shipped console\n"
     target.write_bytes(old_bytes)
@@ -782,7 +784,7 @@ def test_unity_relay_new_editor_tools_validation_and_dispatch(tmp_path, monkeypa
 
     listed = unity_relay.respond("tools/list", {}, tmp_path)["tools"]
     names = {item["name"] for item in listed}
-    assert len(names) == 28
+    assert len(names) == 31
     for expected in (
         "unity_select_object",
         "unity_project_info",
@@ -792,6 +794,9 @@ def test_unity_relay_new_editor_tools_validation_and_dispatch(tmp_path, monkeypa
         "unity_preview_object_meta",
         "unity_run_tests",
         "unity_menu_item",
+        "unity_material",
+        "unity_prefab",
+        "unity_ui_compose",
     ):
         assert expected in names
 
@@ -883,7 +888,7 @@ def test_unity_relay_new_editor_tools_validation_and_dispatch(tmp_path, monkeypa
     ).get("isError")
 
 
-def test_unity_plugin_upgrade_adds_extras_script(tmp_path):
+def test_unity_plugin_upgrade_adds_extras_and_migrates_legacy_assets(tmp_path):
     from harness.desktop import unity_project
     from harness.safety.policy import SafetyPolicy
 
@@ -892,13 +897,186 @@ def test_unity_plugin_upgrade_adds_extras_script(tmp_path):
     (tmp_path / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2022.3.62f3c1\n", encoding="utf-8")
     policy = SafetyPolicy(tmp_path)
 
-    assert unity_project.install_unity_plugin(policy) is True
-    extras = tmp_path / "Assets" / "HarnessWK" / "Editor" / "HarnessEditorExtras.cs"
-    assert extras.is_file()
-    extras.unlink()
+    # Simulate a legacy v0.1.3 install in Assets/HarnessWK/Editor/
+    legacy_editor = tmp_path / "Assets" / "HarnessWK" / "Editor"
+    legacy_editor.mkdir(parents=True)
+    bundled_pipe = (unity_project.UNITY_PLUGIN / "HarnessEditorPipe.cs").read_bytes()
+    (legacy_editor / "HarnessEditorPipe.cs").write_bytes(bundled_pipe)
+    (legacy_editor / "HarnessEditorPipe.cs.meta").write_text("guid: 1234\n", encoding="utf-8")
+
     assert unity_project.unity_plugin_status(policy) == "update_available"
     assert unity_project.install_unity_plugin(policy) is True
-    assert extras.is_file()
     assert unity_project.unity_plugin_status(policy) == "up_to_date"
+    assert not legacy_editor.exists()
+    assert not (tmp_path / "Assets" / "HarnessWK").exists()
+    pkg_root = tmp_path / "Packages" / "com.harnesswk.unity"
+    assert (pkg_root / "package.json").is_file()
+    assert (pkg_root / "Editor" / "HarnessWK.UnityEditor.asmdef").is_file()
+    assert (pkg_root / "Editor" / "HarnessEditorDomain.cs").is_file()
+    assert (pkg_root / "Editor" / "TestRunner" / "HarnessTestRunnerBridge.cs").is_file()
+
+    # Removing an added script triggers update_available and restores cleanly
+    domain_cs = pkg_root / "Editor" / "HarnessEditorDomain.cs"
+    domain_cs.unlink()
+    assert unity_project.unity_plugin_status(policy) == "update_available"
+    assert unity_project.install_unity_plugin(policy) is True
+    assert domain_cs.is_file()
+    assert unity_project.unity_plugin_status(policy) == "up_to_date"
+
+    # Unknown custom file in legacy Assets/HarnessWK/Editor triggers conflict and is never deleted
+    legacy_editor.mkdir(parents=True)
+    custom = legacy_editor / "MyCustom.cs"
+    custom.write_text("// user custom\n", encoding="utf-8")
+    assert unity_project.unity_plugin_status(policy) == "conflict"
+    with pytest.raises(ValueError):
+        unity_project.install_unity_plugin(policy)
+    assert custom.is_file()
+
+
+@pytest.mark.asyncio
+async def test_unity_v014_domain_tools_console_clear_and_multi_angle(tmp_path, monkeypatch):
+    from harness.desktop.unity_mcp import UnityMcp
+    from harness.mcp.tools import McpArguments
+
+    calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(unity_relay, "exchange", lambda proj, op, args: calls.append((op, dict(args))) or {"ok": True})
+
+    base_target = {"scope": "scene", "path": "Assets/Scenes/Main.unity", "object_id": "42"}
+
+    # unity_console clear=True & unity_capture_view multi_angle
+    assert not unity_relay.respond("tools/call", {"name": "unity_console", "arguments": {"clear": True}}, tmp_path).get("isError")
+    assert calls[-1] == ("unity_console", {"clear": True})
+    assert not unity_relay.respond(
+        "tools/call",
+        {"name": "unity_capture_view", "arguments": {"view": "multi_angle", **base_target}},
+        tmp_path,
+    ).get("isError")
+
+    # unity_material validation
+    assert unity_relay.respond("tools/call", {"name": "unity_material", "arguments": {"action": "create"}}, tmp_path).get("isError")
+    assert not unity_relay.respond(
+        "tools/call",
+        {"name": "unity_material", "arguments": {"action": "create", "asset_path": "Assets/Mat/Screen.mat", "shader": "unlit"}},
+        tmp_path,
+    ).get("isError")
+    assert unity_relay.respond(
+        "tools/call",
+        {"name": "unity_material", "arguments": {"action": "assign", "asset_path": "Assets/Mat/Screen.mat"}},
+        tmp_path,
+    ).get("isError")
+
+    # unity_prefab validation
+    assert unity_relay.respond("tools/call", {"name": "unity_prefab", "arguments": {"action": "create", **base_target}}, tmp_path).get("isError")
+    assert not unity_relay.respond(
+        "tools/call",
+        {"name": "unity_prefab", "arguments": {"action": "create", **base_target, "asset_path": "Assets/Prefabs/New.prefab"}},
+        tmp_path,
+    ).get("isError")
+    assert calls[-1][1]["connect"] is True
+
+    # unity_ui_compose validation
+    assert unity_relay.respond(
+        "tools/call",
+        {"name": "unity_ui_compose", "arguments": {"action": "bind_event", **base_target}},
+        tmp_path,
+    ).get("isError")
+    assert not unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_ui_compose",
+            "arguments": {
+                "action": "create_button",
+                **base_target,
+                "name": "ConfirmBtn",
+                "text": "确认",
+                "size_delta": {"x": 200, "y": 48},
+            },
+        },
+        tmp_path,
+    ).get("isError")
+    assert calls[-1][1]["has_size_delta"] is True
+    assert calls[-1][1]["use_tmp"] is True
+
+    # Hybrid preview handler passes through unity_material read results and stores write previews
+    class FakeClient:
+        async def call_tool(self, name, args):
+            if args.get("action") == "find_shader":
+                return json.dumps({"items": [{"name": "Universal Render Pipeline/Lit"}]})
+            return json.dumps({"preview_id": "a" * 32, "preview": "操作 创建材质资产"})
+
+    unity = UnityMcp()
+    handler = unity._preview_handler(FakeClient(), "unity_material")
+    read_out = json.loads(await handler(McpArguments(action="find_shader")))
+    assert read_out["items"][0]["name"] == "Universal Render Pipeline/Lit"
+    assert unity.approval_preview({"preview_id": "a" * 32}) is None
+
+    write_out = json.loads(await handler(McpArguments(action="create", asset_path="Assets/Test.mat")))
+    assert write_out["preview_id"] == "a" * 32
+    assert unity.approval_preview({"preview_id": "a" * 32}) == "操作 创建材质资产"
+
+
+def test_unity_selection_multi_select_and_reload_resilience(tmp_path, monkeypatch):
+    import io
+    import struct
+    import time
+
+    # 1. Multi-selection & empty-selection formatting in unity_relay.respond
+    monkeypatch.setattr(
+        unity_relay,
+        "exchange",
+        lambda proj, op, args: {
+            "project": str(proj),
+            "scene": "Assets/Scenes/SampleScene.unity",
+            "scope": "scene",
+            "object_id": "101",
+            "target": "Canvas/BtnA",
+            "selection": "",
+            "selected_count": 3,
+            "objects": [
+                {"name": "BtnA", "object_id": "101", "hierarchy_path": "Canvas/BtnA", "scene": "Assets/Scenes/SampleScene.unity", "scope": "scene", "asset_path": ""},
+                {"name": "BtnB", "object_id": "102", "hierarchy_path": "Canvas/BtnB", "scene": "Assets/Scenes/SampleScene.unity", "scope": "scene", "asset_path": ""},
+                {"name": "BtnC", "object_id": "103", "hierarchy_path": "Canvas/BtnC", "scene": "Assets/Scenes/SampleScene.unity", "scope": "scene", "asset_path": ""},
+            ],
+        },
+    )
+    multi = unity_relay.respond("tools/call", {"name": "unity_selection", "arguments": {}}, tmp_path)
+    assert not multi.get("isError")
+    multi_data = json.loads(multi["content"][0]["text"])
+    assert multi_data["selected_count"] == 3
+    assert len(multi_data["objects"]) == 3
+    assert multi_data["object_id"] == "101"
+    assert "同时选中了 3 个对象" in multi_data["note"]
+
+    # 2. Domain reload marker ("RELOADING:<ts>") retries until new pipe appears
+    project = tmp_path / "ReloadProj"
+    for folder in ("Assets", "Packages/com.harnesswk.unity/Editor", "ProjectSettings", "Library"):
+        (project / folder).mkdir(parents=True)
+    (project / "ProjectSettings" / "ProjectVersion.txt").write_text("m_EditorVersion: 2023.2.20f1c1\n", encoding="utf-8")
+    (project / "Packages/com.harnesswk.unity/Editor/HarnessEditorPipe.cs").write_text("// stub", encoding="utf-8")
+    descriptor = project / "Library" / "HarnessWK.UnityEditor.pipe"
+    descriptor.write_text(f"RELOADING:{int(time.time())}", encoding="utf-8")
+
+    # Without retry budget, reloading returns a clear domain-reload message instead of "install plugin"
+    with pytest.raises(ValueError, match="域重载"):
+        unity_relay._connect_pipe(project, retry_seconds=0.0)
+
+    # With retry budget, once descriptor updates to a live pipe name, _connect_pipe connects cleanly
+    sleep_calls = 0
+    expected_pipe = "HarnessWK-Unity-" + ("a" * 32)
+
+    def fake_sleep(_sec):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 2:
+            descriptor.write_text(expected_pipe, encoding="utf-8")
+
+    fake_handle = io.BytesIO()
+    monkeypatch.setattr(unity_relay.time, "sleep", fake_sleep)
+    monkeypatch.setattr(unity_relay, "open_pipe", lambda pipe_name: fake_handle if pipe_name == expected_pipe else (_ for _ in ()).throw(OSError("bad")))
+    opened = unity_relay._connect_pipe(project, retry_seconds=2.0)
+    assert opened is fake_handle
+    assert sleep_calls == 2
+
+
 
 

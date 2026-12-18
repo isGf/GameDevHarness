@@ -1456,6 +1456,9 @@ const TOOL_LABELS = {
   unity_preview_instantiate_prefab: "预览实例化 Prefab",
   unity_preview_remove_component: "预览移除组件",
   unity_preview_delete_object: "预览删除物体",
+  unity_material: "Unity 材质与 Shader",
+  unity_prefab: "预览 Prefab 操作",
+  unity_ui_compose: "预览 UI 组合搭建",
   unity_apply_edit: "应用 Unity 改动",
 };
 
@@ -1475,6 +1478,12 @@ function toolPresentation(data) {
     subject = [args.action || "run", args.mode, args.filter].filter(Boolean).join(" · ");
   } else if (data.name === "unity_menu_item") {
     subject = args.menu_path || "";
+  } else if (data.name === "unity_material") {
+    subject = [args.action, args.asset_path || args.shader || args.filter].filter(Boolean).join(" · ");
+  } else if (data.name === "unity_prefab") {
+    subject = [args.action, args.asset_path || args.object_id].filter(Boolean).join(" · ");
+  } else if (data.name === "unity_ui_compose") {
+    subject = [args.action, args.name || args.method_name].filter(Boolean).join(" · ");
   }
   return { label: data.source || (Object.hasOwn(TOOL_LABELS, data.name) ? TOOL_LABELS[data.name] : data.name), subject: String(subject) };
 }
@@ -2427,6 +2436,30 @@ function handle(data) {
       updateControls();
       syncUnityStatusPill();
       break;
+    case "compact_progress":
+      if (data.conversation_id === sessionId) {
+        const msg = data.stage === "thinking"
+          ? "模型正在梳理历史要点…"
+          : `正在生成交接摘要（已接收 ${data.chars || 0} 字）…`;
+        setCompactStatus(msg, false);
+      }
+      break;
+    case "compact_finished":
+      pending = "";
+      if (data.conversation_id === sessionId) {
+        const before = formatCompactTokens(data.before_tokens || 0);
+        const after = formatCompactTokens(data.after_tokens || 0);
+        setCompactStatus(`已压缩：${before} → ${after} tok`, false);
+      }
+      updateControls();
+      break;
+    case "compact_error":
+      pending = "";
+      if (data.conversation_id === sessionId) {
+        setCompactStatus(data.error || "压缩对话失败，请稍后重试。", true);
+      }
+      updateControls();
+      break;
     case "session_error":
       if (pending === "inspect_agent") budgetSettingsRequested = false;
       if (pending === "save_profile" || pending === "delete_profile") setConfigStatus(data.error, true);
@@ -2689,6 +2722,7 @@ function connect() {
       setLocalStatus(directoryStatusScope, "连接中断，请重试。");
       directoryStatusScope = null;
     }
+    if (pending === "compact_conversation") setCompactStatus("连接中断，压缩未完成，请重试。", true);
     if (pending === "save_agent_mcp") setLocalStatus(byId("agentMcpForm"), "连接中断，请重试。");
     else if (localDialogs[pending]?.open) setLocalStatus(localDialogs[pending], "连接中断，请重试。");
     pending = "";

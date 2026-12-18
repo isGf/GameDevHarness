@@ -36,14 +36,14 @@ namespace HarnessWK.UnityEditor
                 listener = OpenPipe();
                 File.WriteAllText(Descriptor, PipeName, new UTF8Encoding(false));
                 EditorApplication.update += Dispatch;
-                AssemblyReloadEvents.beforeAssemblyReload += Stop;
-                EditorApplication.quitting += Stop;
+                AssemblyReloadEvents.beforeAssemblyReload += StopForReload;
+                EditorApplication.quitting += StopOnQuit;
                 var pipe = listener;
                 _ = Task.Run(() => Listen(pipe));
             }
             catch (Exception error)
             {
-                Stop();
+                StopOnQuit();
                 UnityEngine.Debug.LogWarning("HarnessWK Unity MCP could not start: " + error);
             }
         }
@@ -103,17 +103,37 @@ namespace HarnessWK.UnityEditor
         [DllImport("kernel32")]
         private static extern IntPtr LocalFree(IntPtr memory);
 
-        private static void Stop()
+        private static void StopForReload()
+        {
+            Shutdown(reloading: true);
+        }
+
+        private static void StopOnQuit()
+        {
+            Shutdown(reloading: false);
+        }
+
+        private static void Shutdown(bool reloading)
         {
             EditorApplication.update -= Dispatch;
-            AssemblyReloadEvents.beforeAssemblyReload -= Stop;
-            EditorApplication.quitting -= Stop;
+            AssemblyReloadEvents.beforeAssemblyReload -= StopForReload;
+            EditorApplication.quitting -= StopOnQuit;
             listener?.Dispose();
             listener = null;
             try
             {
-                if (File.Exists(Descriptor) && File.ReadAllText(Descriptor) == PipeName)
-                    File.Delete(Descriptor);
+                if (File.Exists(Descriptor) && File.ReadAllText(Descriptor).Trim() == PipeName)
+                {
+                    if (reloading)
+                    {
+                        var marker = "RELOADING:" + DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                        File.WriteAllText(Descriptor, marker, new UTF8Encoding(false));
+                    }
+                    else
+                    {
+                        File.Delete(Descriptor);
+                    }
+                }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

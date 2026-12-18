@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harnesswk"
-version = "0.1.3"
+version = "0.1.4"
 description = "A transparent, controllable AI Agent Harness for coding, personal assistance, and Unity Editor workflows."
 readme = "README.md"
 license = { text = "Apache-2.0" }
@@ -43,7 +43,16 @@ harness-ui = "harness.desktop.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-"harness.desktop" = ["static/*", "builtin_skills/*/SKILL.md", "builtin_skills/*/references/*.md", "unity_plugin/Editor/*.cs"]
+"harness.desktop" = [
+    "static/*",
+    "builtin_skills/*/SKILL.md",
+    "builtin_skills/*/references/*.md",
+    "unity_plugin/package.json",
+    "unity_plugin/Editor/*.cs",
+    "unity_plugin/Editor/*.asmdef",
+    "unity_plugin/Editor/TestRunner/*.cs",
+    "unity_plugin/Editor/TestRunner/*.asmdef",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

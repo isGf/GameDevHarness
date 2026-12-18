@@ -2346,10 +2346,20 @@ def test_desktop_custom_context_budget_and_manual_compaction(tmp_path: Path, mon
             while ws.receive_json()["type"] != "run_complete":
                 pass
 
-            # Compact conversation manually
+            # Compact conversation manually (runs asynchronously without blocking WS loop)
             ws.send_json({"type": "compact_conversation"})
-            compacted = ws.receive_json()
-            assert compacted["type"] == "session_info"
+            compacted = None
+            finished = None
+            while finished is None:
+                ev = ws.receive_json()
+                if ev["type"] == "session_info":
+                    compacted = ev
+                elif ev["type"] == "compact_finished":
+                    finished = ev
+                else:
+                    assert ev["type"] == "compact_progress"
+            assert compacted is not None
+            assert finished["before_tokens"] > finished["after_tokens"]
             notices = [e for e in compacted["transcript"] if e.get("type") == "context_compacted"]
             assert len(notices) == 1
             assert notices[0]["before_tokens"] > notices[0]["after_tokens"]
@@ -3063,6 +3073,108 @@ def test_auto_compaction_triggers_at_95_percent_threshold(tmp_path, monkeypatch)
     assert compacted_events[0]["after_tokens"] < compacted_events[0]["before_tokens"]
     assert events[-1]["type"] == "run_complete"
     assert provider_calls >= 2
+
+
+@pytest.mark.asyncio
+async def test_read_agent_skill_deduplicates_within_active_session(tmp_path, monkeypatch):
+    from harness.core.types import ToolResult
+    from harness.desktop import server
+    from harness.desktop.agents import SKILL_ALREADY_LOADED_PREFIX, AgentLibrary
+    from harness.desktop.sessions import Session
+
+    library = AgentLibrary(tmp_path / "agents.sqlite3")
+    agent = library.create("UnityBot", tmp_path.resolve())
+    skill_body = "# Unity Dev\n" + ("详细规范内容。" * 40)
+    agent.write_text("skills/unity-development/SKILL.md", skill_body)
+    monkeypatch.setattr(server, "create_provider", lambda **kwargs: MockProvider([]))
+
+    # Fresh session: first read returns full skill text, system prompt asks to load once
+    session = Session(provider="openai", model="test")
+    loop = server.build_session_loop(
+        session, False, None, data_dir=tmp_path, agent=agent, private_roots=(agent.folder,),
+    )
+    assert "load unity-development" in loop.context.system_prompt
+
+    call1 = ToolCall(id="sk1", name="read_agent_skill", arguments={"name": "unity-development"})
+    res1 = await loop.registry.execute(call1)
+    assert not res1.is_error
+    assert res1.content == skill_body
+
+    # Simulate the call/result being recorded in context.messages
+    loop.context.add_assistant("", tool_calls=[call1])
+    loop.context.add_tool_result(ToolResult(tool_call_id="sk1", name="read_agent_skill", content=res1.content))
+
+    # Second read in the same session returns compact stub instead of full skill text
+    call2 = ToolCall(id="sk2", name="read_agent_skill", arguments={"name": "unity-development", "file": "SKILL.md"})
+    res2 = await loop.registry.execute(call2)
+    assert not res2.is_error
+    assert res2.content.startswith(SKILL_ALREADY_LOADED_PREFIX)
+    assert len(res2.content) < len(skill_body)
+
+    # Rebuilding loop on the next turn with skill already in history stops nagging to load again
+    session_next = Session(provider="openai", model="test", messages=list(loop.context.messages))
+    loop_next = server.build_session_loop(
+        session_next, False, None, data_dir=tmp_path, agent=agent, private_roots=(agent.folder,),
+    )
+    assert "load unity-development" not in loop_next.context.system_prompt
+    assert "already loaded earlier" in loop_next.context.system_prompt
+
+    # After compaction replaces older messages, skill can be loaded fresh again
+    compacted_session = Session(
+        provider="openai",
+        model="test",
+        messages=[
+            Message(role="user", content="[历史对话压缩摘要] 概要"),
+            Message(role="assistant", content="已了解。"),
+        ],
+    )
+    loop_after = server.build_session_loop(
+        compacted_session, False, None, data_dir=tmp_path, agent=agent, private_roots=(agent.folder,),
+    )
+    assert "load unity-development" in loop_after.context.system_prompt
+    res3 = await loop_after.registry.execute(ToolCall(id="sk3", name="read_agent_skill", arguments={"name": "unity-development"}))
+    assert res3.content == skill_body
+
+
+@pytest.mark.asyncio
+async def test_fs_tools_handle_gbk_files_and_single_file_search(tmp_path):
+    from harness.safety.policy import SafetyPolicy
+    from harness.tools.fs import register_fs_tools
+    from harness.tools.registry import ToolRegistry
+
+    gbk_script = tmp_path / "ChineseScript.cs"
+    original_text = "// 中文注释：危险品表单\r\npublic class ChineseScript { public int count = 1; }\r\n"
+    gbk_script.write_bytes(original_text.encode("gb18030"))
+
+    registry = ToolRegistry()
+    register_fs_tools(registry, SafetyPolicy(workspace_root=tmp_path, auto_approve_write=True))
+
+    # read_file decodes GB18030 cleanly
+    read_res = await registry.execute(ToolCall(id="r1", name="read_file", arguments={"path": "ChineseScript.cs"}))
+    assert not read_res.is_error
+    assert "危险品表单" in read_res.content
+
+    # edit_file succeeds on GB18030 and preserves GB18030 encoding + CRLF line endings
+    edit_res = await registry.execute(ToolCall(
+        id="e1",
+        name="edit_file",
+        arguments={"path": "ChineseScript.cs", "target": "count = 1;", "replacement": "count = 2; // 已更新"},
+    ))
+    assert not edit_res.is_error
+    raw_after = gbk_script.read_bytes()
+    assert b"\r\n" in raw_after
+    assert raw_after.decode("gb18030") == "// 中文注释：危险品表单\r\npublic class ChineseScript { public int count = 2; // 已更新 }\r\n"
+
+    # search_files works when given a single file path (and matches GBK Chinese text)
+    search_res = await registry.execute(ToolCall(
+        id="s1",
+        name="search_files",
+        arguments={"pattern": "危险品表单|已更新", "path": "ChineseScript.cs"},
+    ))
+    assert not search_res.is_error
+    assert "ChineseScript.cs:1:" in search_res.content
+    assert "ChineseScript.cs:2:" in search_res.content
+
 
 
 

@@ -45,6 +45,13 @@ OBJECT_REF = {
         "clear": {"type": "boolean"},
     },
 }
+MATERIAL_PROP = object_schema(
+    {
+        "name": STRING,
+        "type": {"type": "string", "enum": ["texture", "color", "float", "int", "vector"]},
+        "value": STRING,
+    },
+)
 PREVIEW_TOOLS = {
     "unity_preview_add_component",
     "unity_preview_set_field",
@@ -58,11 +65,15 @@ PREVIEW_TOOLS = {
     "unity_preview_instantiate_prefab",
     "unity_preview_remove_component",
     "unity_preview_delete_object",
+    "unity_material",
+    "unity_prefab",
+    "unity_ui_compose",
 }
 TOOLS = {
     "unity_selection": (
-        "读取当前会话项目的 Unity 选中对象，返回层级路径和预览所需的 selection 标识。"
-        "层级路径中的 [数字] 是从 0 开始的同级序号。回复用户时报告对象和场景即可。",
+        "读取当前会话项目的 Unity 选中对象（支持单选、多选和 Project 资产选中）。"
+        "返回 selected_count、objects 列表（含每个对象的 object_id、hierarchy_path、scene、scope）；"
+        "单选场景物体时还会返回预览所需的 selection 标识。层级路径中的 [数字] 是从 0 开始的同级序号。",
         object_schema({}),
     ),
     "unity_select_object": (
@@ -117,8 +128,9 @@ TOOLS = {
     ),
     "unity_console": (
         "读取插件运行期间记录的 Unity Console 和编译状态。首次读取可省略 offset，"
-        "后续将 next_cursor 作为 offset 获取新日志。修改 C# 前先记录游标，编译期间等待再查。",
-        object_schema({"offset": OFFSET}, optional=("offset",)),
+        "后续将 next_cursor 作为 offset 获取新日志。修改 C# 前先记录游标，编译期间等待再查。"
+        "传 clear=true 可在读取前清空 Console 与日志缓存。",
+        object_schema({"offset": OFFSET, "clear": {"type": "boolean"}}, optional=("offset", "clear")),
     ),
     "unity_refresh": (
         "在 Edit Mode 下主动触发 Unity AssetDatabase.Refresh()，让后台窗口中的 Unity 立即导入新修改的 C# 脚本或资产并返回最新编译状态。",
@@ -153,15 +165,20 @@ TOOLS = {
         "截取 Unity 编辑器画面（JPEG，保存到项目 Temp/HarnessWK_Captures/ 并自动在对话流里展示给用户）。"
         "view 可选：scene（Scene View 含 Gizmos）、game（Game View 含 Screen Space Overlay UI 叠加层）、"
         "editor（整个 Unity 编辑器主窗口）、window（按 window 参数截取指定已打开窗口，如 Inspector / Hierarchy / Console / Project / Animator，传空或 list 返回所有已打开窗口名）、"
-        "camera（强制离屏 3D 相机渲染，窗口最小化时也可用）。若当前模型已启用识图，截图还会自动附带到下一轮对话供模型直接核对画面。",
+        "camera（强制离屏 3D 相机渲染，窗口最小化时也可用）、"
+        "multi_angle（围绕指定 object_id 或当前选中 3D 对象自动渲染 2x2 正/侧/背/俯视等轴测四视角拼图，便于核对朝向和穿模）。"
+        "若当前模型已启用识图，截图还会自动附带到下一轮对话供模型直接核对画面。",
         object_schema(
             {
-                "view": {"type": "string", "enum": ["scene", "game", "editor", "window", "camera"]},
+                "view": {"type": "string", "enum": ["scene", "game", "editor", "window", "camera", "multi_angle"]},
                 "window": {"type": "string", "minLength": 1},
+                "scope": SCOPE,
+                "path": STRING,
+                "object_id": STRING,
                 "width": {"type": "integer", "minimum": 320, "maximum": 1920},
                 "height": {"type": "integer", "minimum": 240, "maximum": 1200},
             },
-            optional=("view", "window", "width", "height"),
+            optional=("view", "window", "scope", "path", "object_id", "width", "height"),
         ),
     ),
     "unity_playmode": (
@@ -332,6 +349,89 @@ TOOLS = {
         "退出编辑器与删除资产等高危菜单项默认拦截。",
         object_schema({"menu_path": STRING}),
     ),
+    "unity_material": (
+        "查询或编辑 Unity 材质与 Shader（按 action 路由）。"
+        "只读查询直接返回结果：find_shader（按 filter 搜索可用 Shader 并返回当前管线默认 Lit/Unlit）、get_shader_properties（查 Shader 或材质的全部属性名与类型）、info（读材质当前 Shader 与属性值）。"
+        "写入操作返回 preview_id，需再调用 unity_apply_edit 审批执行：create（创建 .mat，shader 可填全名或简写 lit/unlit，可顺带传 properties 设贴图/颜色/浮点/整数/向量）、"
+        "set_property（修改已有 .mat 的 shader 或 properties）、assign（将 .mat 赋给指定对象的 Renderer 材质槽 slot 或 UI Graphic）。",
+        object_schema(
+            {
+                "action": {
+                    "type": "string",
+                    "enum": ["find_shader", "get_shader_properties", "info", "create", "set_property", "assign"],
+                },
+                "filter": STRING,
+                "max_results": {"type": "integer", "minimum": 1, "maximum": 100},
+                "shader": STRING,
+                "asset_path": STRING,
+                "properties": {"type": "array", "maxItems": 32, "items": MATERIAL_PROP},
+                "scope": SCOPE,
+                "path": STRING,
+                "object_id": STRING,
+                "slot": OFFSET,
+            },
+            optional=("filter", "max_results", "shader", "asset_path", "properties", "scope", "path", "object_id", "slot"),
+        ),
+    ),
+    "unity_prefab": (
+        "管理 Prefab 资产与场景 Prefab 实例（全部返回 preview_id，需调用 unity_apply_edit 审批执行）。"
+        "action 可选：create（把场景对象保存为 Assets/...prefab，connect 默认 true，overwrite 默认 false）、"
+        "apply（将场景 Prefab 实例覆盖写回源 Prefab 资产）、revert（还原实例全部覆盖）、"
+        "unpack（解包实例，completely=true 完全解包，默认 false 仅解包最外层）。",
+        object_schema(
+            {
+                "action": {"type": "string", "enum": ["create", "apply", "revert", "unpack"]},
+                **TARGET,
+                "asset_path": STRING,
+                "connect": {"type": "boolean"},
+                "overwrite": {"type": "boolean"},
+                "completely": {"type": "boolean"},
+            },
+            optional=("asset_path", "connect", "overwrite", "completely"),
+        ),
+    ),
+    "unity_ui_compose": (
+        "一键组合搭建常用 uGUI/TMP 界面元素或绑定持久化 UI 事件（全部返回 preview_id，需调用 unity_apply_edit 审批执行，支持一次 Undo）。"
+        "action 可选：setup_canvas（创建 Canvas + CanvasScaler + GraphicRaycaster + EventSystem，size_delta 为参考分辨率默认 1920x1080，mode 可选 overlay/camera/world）、"
+        "create_panel（全屏或指定尺寸背景面板）、create_image（图片，可传 asset_path 指向 Sprite 和 preserve_aspect）、"
+        "create_text（文本，默认优先 TMP，use_tmp=false 用传统 UI.Text）、create_button（带 Image 与子 Label 的完整按钮）、"
+        "bind_event（给 Button/Toggle 等控件的 event_field 如 onClick 绑定目标对象 target_object_id 上 target_component 的公开无参 void 方法 method_name）。",
+        object_schema(
+            {
+                "action": {
+                    "type": "string",
+                    "enum": ["setup_canvas", "create_panel", "create_image", "create_text", "create_button", "bind_event"],
+                },
+                "scope": SCOPE,
+                "path": STRING,
+                "object_id": STRING,
+                "name": STRING,
+                "mode": {"type": "string", "enum": ["overlay", "camera", "world"]},
+                "text": STRING,
+                "color": STRING,
+                "text_color": STRING,
+                "font_size": {"type": "number", "minimum": 4, "maximum": 256},
+                "use_tmp": {"type": "boolean"},
+                "asset_path": STRING,
+                "preserve_aspect": {"type": "boolean"},
+                "anchored_position": VEC2,
+                "size_delta": VEC2,
+                "anchor_min": VEC2,
+                "anchor_max": VEC2,
+                "pivot": VEC2,
+                "target_object_id": STRING,
+                "target_component": STRING,
+                "method_name": STRING,
+                "event_field": STRING,
+            },
+            optional=(
+                "object_id", "name", "mode", "text", "color", "text_color", "font_size",
+                "use_tmp", "asset_path", "preserve_aspect", "anchored_position", "size_delta",
+                "anchor_min", "anchor_max", "pivot", "target_object_id", "target_component",
+                "method_name", "event_field",
+            ),
+        ),
+    ),
     "unity_apply_edit": (
         "申请执行刚刚生成的 Unity 场景或 Prefab 改动。参数必须是工具返回的 preview_id。"
         "如果用户拒绝，停止这项改动。如果连接中断或结果不明，先让用户确认编辑器状态。",
@@ -350,6 +450,23 @@ def read_exact(pipe: BinaryIO, size: int) -> bytes:
     return bytes(result)
 
 
+def _plugin_installed_in_project(project: Path) -> bool:
+    return (
+        (project / "Packages" / "com.harnesswk.unity" / "Editor" / "HarnessEditorPipe.cs").is_file()
+        or (project / "Assets" / "HarnessWK" / "Editor" / "HarnessEditorPipe.cs").is_file()
+    )
+
+
+def _is_reloading_marker(raw: str) -> bool:
+    if not raw.startswith("RELOADING:"):
+        return False
+    ts_part = raw.split(":", 1)[1].strip()
+    if not ts_part.isdigit():
+        return True
+    age = time.time() - int(ts_part)
+    return -30 <= age <= 120
+
+
 def open_pipe(name: str) -> BinaryIO:
     path = "\\\\.\\pipe\\" + name
     deadline = time.monotonic() + 1
@@ -363,24 +480,78 @@ def open_pipe(name: str) -> BinaryIO:
             time.sleep(0.025)
 
 
-def exchange(project: Path, name: str, arguments: dict) -> dict:
+def _connect_pipe(project: Path, *, retry_seconds: float = 0.0) -> BinaryIO:
+    descriptor = project / "Library" / "HarnessWK.UnityEditor.pipe"
+    deadline = time.monotonic() + max(0.0, retry_seconds)
+    saw_reloading = False
+    plugin_present = _plugin_installed_in_project(project)
+
+    while True:
+        try:
+            with descriptor.open(encoding="utf-8") as stream:
+                raw_text = stream.read(128).strip()
+        except OSError as exc:
+            if (saw_reloading or plugin_present) and time.monotonic() < deadline:
+                time.sleep(0.25)
+                continue
+            if saw_reloading:
+                raise ValueError("Unity 正在编译或执行域重载（Domain Reload），请等待 2~3 秒后重试。") from exc
+            if plugin_present:
+                raise ValueError(
+                    "当前未检测到活跃的 Unity 编辑器连接（可能未打开项目，或正在编译/域重载中），请确认 Unity 已打开且编译完成后重试。"
+                ) from exc
+            raise ValueError("请打开这个 Unity 项目，安装 HarnessWK 编辑器插件并等待编译完成。") from exc
+
+        if _is_reloading_marker(raw_text):
+            saw_reloading = True
+            if time.monotonic() < deadline:
+                time.sleep(0.25)
+                continue
+            raise ValueError("Unity 正在编译或执行域重载（Domain Reload），请等待 2~3 秒后重试。")
+
+        if raw_text.startswith("RELOADING:"):
+            raise ValueError("当前未检测到活跃的 Unity 编辑器连接（上次域重载可能未完成或编辑器已关闭），请确认 Unity 已打开且无编译错误。")
+
+        if not re.fullmatch(r"HarnessWK-Unity-[0-9a-f]{32}", raw_text):
+            raise ValueError("Unity 编辑器连接信息无效，请重新打开这个 Unity 项目。")
+
+        try:
+            return open_pipe(raw_text)
+        except OSError as exc:
+            if time.monotonic() < deadline:
+                time.sleep(0.25)
+                continue
+            if saw_reloading:
+                raise ValueError("Unity 正在编译或执行域重载（Domain Reload），请等待 2~3 秒后重试。") from exc
+            raise ValueError("无法连接对应的 Unity 编辑器，请确认项目已打开并等待编译完成。") from exc
+
+
+def exchange(
+    project: Path,
+    name: str,
+    arguments: dict,
+    *,
+    retry_seconds: float | None = None,
+) -> dict:
     if not (project / "ProjectSettings" / "ProjectVersion.txt").is_file():
         raise ValueError("请在对话上方选择 Unity 项目根目录。")
-    try:
-        descriptor = (project / "Library" / "HarnessWK.UnityEditor.pipe")
-        with descriptor.open(encoding="utf-8") as stream:
-            pipe_name = stream.read(128).strip()
-    except OSError as exc:
-        raise ValueError("请打开这个 Unity 项目，安装 HarnessWK 编辑器插件并等待编译完成。") from exc
-    if not re.fullmatch(r"HarnessWK-Unity-[0-9a-f]{32}", pipe_name):
-        raise ValueError("Unity 编辑器连接信息无效，请重新打开这个 Unity 项目。")
     payload = json.dumps({
         **arguments, "project": str(project), "operation": name,
     }, ensure_ascii=False).encode("utf-8")
     if len(payload) > MAX_FRAME:
         raise ValueError("Unity 请求过大。")
+    if retry_seconds is None:
+        if name == LIVE_STATUS_REQUEST:
+            wait_budget = 0.0
+        elif name == STATUS_REQUEST:
+            wait_budget = 1.5
+        else:
+            wait_budget = 6.0
+    else:
+        wait_budget = retry_seconds
+    pipe = _connect_pipe(project, retry_seconds=wait_budget)
     try:
-        with open_pipe(pipe_name) as pipe:
+        with pipe:
             frame = struct.pack("<I", len(payload)) + payload
             if pipe.write(frame) != len(frame):
                 raise OSError("Incomplete pipe write")
@@ -663,6 +834,51 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                 elif name == "unity_menu_item":
                     if not (isinstance(arguments.get("menu_path"), str) and arguments["menu_path"].strip()):
                         raise ValueError("请提供非空的 menu_path。")
+                elif name == "unity_material":
+                    arguments = dict(arguments)
+                    action = arguments.get("action")
+                    if action not in {"find_shader", "get_shader_properties", "info", "create", "set_property", "assign"}:
+                        raise ValueError("action 必须是 find_shader、get_shader_properties、info、create、set_property 或 assign。")
+                    if action in {"info", "create", "set_property", "assign"} and not (
+                        isinstance(arguments.get("asset_path"), str) and arguments["asset_path"].strip()
+                    ):
+                        raise ValueError(f"执行 {action} 时必须提供材质路径 asset_path（Assets/...mat）。")
+                    if action == "assign" and not all(
+                        isinstance(arguments.get(k), str) and arguments[k].strip()
+                        for k in ("scope", "path", "object_id")
+                    ):
+                        raise ValueError("分配材质（assign）时必须提供目标对象的 scope、path 和 object_id。")
+                elif name == "unity_prefab":
+                    arguments = dict(arguments)
+                    action = arguments.get("action")
+                    if action not in {"create", "apply", "revert", "unpack"}:
+                        raise ValueError("action 必须是 create、apply、revert 或 unpack。")
+                    if action == "create":
+                        if not (isinstance(arguments.get("asset_path"), str) and arguments["asset_path"].strip()):
+                            raise ValueError("创建 Prefab（create）时必须提供目标 asset_path（Assets/...prefab）。")
+                        if "connect" not in arguments:
+                            arguments["connect"] = True
+                elif name == "unity_ui_compose":
+                    arguments = dict(arguments)
+                    action = arguments.get("action")
+                    if action not in {"setup_canvas", "create_panel", "create_image", "create_text", "create_button", "bind_event"}:
+                        raise ValueError("action 必须是 setup_canvas、create_panel、create_image、create_text、create_button 或 bind_event。")
+                    if "use_tmp" not in arguments:
+                        arguments["use_tmp"] = True
+                    for key, label in (
+                        ("anchored_position", "anchoredPosition"),
+                        ("size_delta", "sizeDelta"),
+                        ("anchor_min", "anchorMin"),
+                        ("anchor_max", "anchorMax"),
+                        ("pivot", "pivot"),
+                    ):
+                        if key in arguments and arguments[key] is not None:
+                            _validate_vec2(arguments[key], label)
+                            arguments[f"has_{key}"] = True
+                    if action == "bind_event":
+                        for req_key in ("object_id", "target_object_id", "target_component", "method_name"):
+                            if not (isinstance(arguments.get(req_key), str) and arguments[req_key].strip()):
+                                raise ValueError(f"绑定事件（bind_event）时必须提供 {req_key}。")
                 elif name in {"unity_preview_move_object", "unity_preview_create_object"}:
                     _validate_vec3(arguments.get("position"), "局部坐标")
                 elif name == "unity_preview_set_field":
@@ -704,13 +920,30 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                     raise ValueError("请在对话工作目录重新安装 Unity MCP，并等待 Unity 编译。") from exc
                 raise
         if name == "unity_selection":
-            result = {
+            objects = result.get("objects")
+            selected_count = result.get("selected_count")
+            if selected_count is None:
+                selected_count = 1 if result.get("target") else 0
+            formatted = {
                 "project": result.get("project"),
+                "selected_count": selected_count,
                 "scene": result.get("scene"),
+                "scope": result.get("scope"),
+                "object_id": result.get("object_id"),
                 "hierarchy_path": result.get("target"),
                 "hierarchy_path_index_meaning": "方括号中的数字表示从 0 开始的同级序号。",
                 "selection": result.get("selection"),
             }
+            if isinstance(objects, list):
+                formatted["objects"] = objects
+            if selected_count > 1:
+                formatted["note"] = (
+                    f"当前在 Unity 中同时选中了 {selected_count} 个对象；"
+                    "可直接用 objects 中各自的 object_id、scope 和 scene 路径进行后续查询或编辑。"
+                )
+            elif selected_count == 0:
+                formatted["note"] = "当前 Unity 编辑器未选中任何对象或资产。"
+            result = formatted
         return {"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}]}
     except (ValueError, TypeError) as exc:
         return {"isError": True, "content": [{"type": "text", "text": str(exc)}]}

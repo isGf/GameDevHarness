@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -34,6 +35,9 @@ namespace HarnessWK.UnityEditor
                     case "unity_preview_object_meta": return JsonUtility.ToJson(HarnessEditorExtras.PreviewObjectMeta(request, StorePreview));
                     case "unity_run_tests": return HarnessEditorExtras.RunTests(request);
                     case "unity_menu_item": return HarnessEditorExtras.ExecuteMenuItem(request);
+                    case "unity_material": return HarnessEditorDomain.MaterialAction(request, StorePreview);
+                    case "unity_prefab": return HarnessEditorDomain.PrefabAction(request, StorePreview);
+                    case "unity_ui_compose": return HarnessEditorDomain.UiComposeAction(request, StorePreview);
                     case "unity_preview_add_component": return JsonUtility.ToJson(Prepare(root, request));
                     case "unity_apply_edit": return JsonUtility.ToJson(Apply(request.preview_id));
                     case "unity_audit_missing": return HarnessEditorAudit.AuditMissing(request);
@@ -59,19 +63,112 @@ namespace HarnessWK.UnityEditor
 
         private static Response Inspect(string root)
         {
-            if (Selection.gameObjects.Length != 1)
-                throw new InvalidOperationException("Select one GameObject in Unity.");
-            var target = Selection.activeGameObject;
-            if (target == null)
-                throw new InvalidOperationException("Select one GameObject in Unity.");
-            var selection = RegisterSelection(target);
-            var stage = PrefabStageUtility.GetPrefabStage(target);
+            const int maxItems = 64;
+            var rawGameObjects = Selection.gameObjects;
+            if (rawGameObjects != null && rawGameObjects.Length > 0)
+            {
+                var ordered = new List<GameObject>(Math.Min(rawGameObjects.Length, maxItems));
+                var active = Selection.activeGameObject;
+                if (active != null && Array.IndexOf(rawGameObjects, active) >= 0)
+                    ordered.Add(active);
+                foreach (var go in rawGameObjects)
+                {
+                    if (go == null || go == active)
+                        continue;
+                    if (ordered.Count >= maxItems)
+                        break;
+                    ordered.Add(go);
+                }
+
+                var items = new SelectedObject[ordered.Count];
+                for (var i = 0; i < ordered.Count; i++)
+                {
+                    var go = ordered[i];
+                    var isAsset = EditorUtility.IsPersistent(go);
+                    var stage = isAsset ? null : PrefabStageUtility.GetPrefabStage(go);
+                    var assetPath = isAsset ? AssetDatabase.GetAssetPath(go) : "";
+                    var scope = (isAsset || stage != null) ? "prefab_asset" : "scene";
+                    var scenePath = isAsset ? assetPath : (stage != null ? stage.assetPath : go.scene.path);
+                    var hierarchyPath = isAsset ? go.name : HarnessSceneEdit.HierarchyPath(go);
+                    items[i] = new SelectedObject
+                    {
+                        name = go.name,
+                        object_id = go.GetInstanceID().ToString(CultureInfo.InvariantCulture),
+                        hierarchy_path = hierarchyPath,
+                        scene = scenePath,
+                        scope = scope,
+                        asset_path = assetPath,
+                    };
+                }
+
+                var first = items[0];
+                var selection = "";
+                if (rawGameObjects.Length == 1 && !EditorUtility.IsPersistent(ordered[0]))
+                    selection = RegisterSelection(ordered[0]);
+                return new Response
+                {
+                    project = root,
+                    scene = first.scene,
+                    scope = first.scope,
+                    object_id = first.object_id,
+                    target = first.hierarchy_path,
+                    selection = selection,
+                    selected_count = rawGameObjects.Length,
+                    objects = items,
+                };
+            }
+
+            var rawObjects = Selection.objects;
+            var assetItems = new List<SelectedObject>();
+            if (rawObjects != null)
+            {
+                foreach (var obj in rawObjects)
+                {
+                    if (obj == null)
+                        continue;
+                    var assetPath = AssetDatabase.GetAssetPath(obj);
+                    if (string.IsNullOrEmpty(assetPath))
+                        continue;
+                    assetItems.Add(new SelectedObject
+                    {
+                        name = obj.name,
+                        object_id = obj.GetInstanceID().ToString(CultureInfo.InvariantCulture),
+                        hierarchy_path = obj.name,
+                        scene = assetPath,
+                        scope = "asset",
+                        asset_path = assetPath,
+                    });
+                    if (assetItems.Count >= maxItems)
+                        break;
+                }
+            }
+
+            if (assetItems.Count > 0)
+            {
+                var firstAsset = assetItems[0];
+                return new Response
+                {
+                    project = root,
+                    scene = firstAsset.asset_path,
+                    scope = "asset",
+                    object_id = firstAsset.object_id,
+                    target = firstAsset.name,
+                    selection = "",
+                    selected_count = rawObjects.Length,
+                    objects = assetItems.ToArray(),
+                };
+            }
+
             return new Response
             {
                 project = root,
-                scene = stage != null ? stage.assetPath : target.scene.path,
-                target = HarnessSceneEdit.HierarchyPath(target),
-                selection = selection,
+                scene = "",
+                scope = "",
+                object_id = "",
+                target = "",
+                selection = "",
+                selected_count = 0,
+                objects = Array.Empty<SelectedObject>(),
             };
         }
 
@@ -279,7 +376,31 @@ namespace HarnessWK.UnityEditor
             public bool focus_scene_view = false;
             public bool ping = true;
             public string menu_path = null;
+            public string shader = null;
+            public MaterialProp[] properties = null;
+            public int slot = 0;
+            public bool overwrite = false;
+            public bool connect = true;
+            public bool completely = false;
+            public string color = null;
+            public string text = null;
+            public string text_color = null;
+            public float font_size = 0f;
+            public bool use_tmp = true;
+            public bool preserve_aspect = false;
+            public string target_object_id = null;
+            public string target_component = null;
+            public string method_name = null;
+            public string event_field = null;
             public int offset = -1;
+        }
+
+        [Serializable]
+        internal sealed class MaterialProp
+        {
+            public string name = null;
+            public string type = null;
+            public string value = null;
         }
 
         [Serializable]
@@ -310,13 +431,28 @@ namespace HarnessWK.UnityEditor
         }
 
         [Serializable]
+        internal sealed class SelectedObject
+        {
+            public string name;
+            public string object_id;
+            public string hierarchy_path;
+            public string scene;
+            public string scope;
+            public string asset_path;
+        }
+
+        [Serializable]
         internal sealed class Response
         {
             public string error;
             public string project;
             public string scene;
+            public string scope;
+            public string object_id;
             public string target;
             public string selection;
+            public int selected_count;
+            public SelectedObject[] objects;
             public string preview_id;
             public string preview;
             public bool applied;

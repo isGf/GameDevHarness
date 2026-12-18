@@ -91,8 +91,36 @@ class ListDirArgs(BaseModel):
 
 class SearchFilesArgs(BaseModel):
     pattern: str = Field(description="Regex or substring pattern to search for.")
-    path: str = Field(default=".", description="Root directory to search.")
-    file_glob: str = Field(default="*", description="Filename glob filter, e.g. '*.py'.")
+    path: str = Field(default=".", description="Directory or single file path to search.")
+    file_glob: str = Field(default="*", description="Filename glob filter when path is a directory, e.g. '*.py'.")
+
+
+def _decode_text_strict(raw: bytes) -> tuple[str, str]:
+    """Decode text bytes using UTF-8 (with/without BOM), UTF-16 BOM, or GB18030/GBK."""
+    if raw.startswith(b"\xef\xbb\xbf"):
+        try:
+            return raw.decode("utf-8-sig"), "utf-8-sig"
+        except UnicodeDecodeError:
+            pass
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            return raw.decode("utf-16"), "utf-16"
+        except UnicodeDecodeError:
+            pass
+    for encoding in ("utf-8", "gb18030"):
+        try:
+            return raw.decode(encoding), encoding
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("无法识别文件文本编码（支持 UTF-8、UTF-8 BOM、GB18030/GBK、UTF-16），请检查是否为二进制文件。")
+
+
+def _decode_text_lossy(raw: bytes) -> str:
+    try:
+        text, _ = _decode_text_strict(raw)
+        return text
+    except ValueError:
+        return raw.decode("utf-8", errors="replace")
 
 
 def _apply_patch(text: str, target: str, replacement: str, label: str = "") -> str:
@@ -124,8 +152,17 @@ def register_fs_tools(
 ) -> None:
     """Register workspace filesystem tools."""
 
-    def write_text(target: Path, text: str, before: FileVersion | None) -> None:
-        target.write_text(text, encoding="utf-8")
+    def write_text(
+        target: Path,
+        text: str,
+        before: FileVersion | None,
+        *,
+        encoding: str = "utf-8",
+        crlf: bool = False,
+    ) -> None:
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        payload = normalized.replace("\n", "\r\n") if crlf else normalized
+        target.write_bytes(payload.encode(encoding))
         if record_write is not None and before is not None:
             record_write(before, FileVersion.capture(target))
 
@@ -140,7 +177,7 @@ def register_fs_tools(
         if not target.is_file():
             raise FileNotFoundError(f"File not found: {args.path}")
 
-        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = _decode_text_lossy(target.read_bytes()).splitlines()
         start_idx = args.start_line - 1
         end_idx = args.end_line if args.end_line is not None else len(lines)
         selected = lines[start_idx:end_idx]
@@ -176,12 +213,12 @@ def register_fs_tools(
             raise FileNotFoundError(f"File not found: {args.path}")
 
         before = FileVersion.capture(target) if record_write is not None else None
-        if before is not None and before.content is not None:
-            text = before.content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-        else:
-            text = target.read_text(encoding="utf-8")
+        raw = before.content if (before is not None and before.content is not None) else target.read_bytes()
+        decoded, encoding = _decode_text_strict(raw)
+        crlf = "\r\n" in decoded
+        text = decoded.replace("\r\n", "\n").replace("\r", "\n")
         updated = replace_file_text(text, args)
-        write_text(target, updated, before)
+        write_text(target, updated, before, encoding=encoding, crlf=crlf)
         if args.edits:
             return f"Edited {target} successfully ({len(args.edits)} edits)."
         return f"Edited {target} successfully."
@@ -209,26 +246,30 @@ def register_fs_tools(
 
     @registry.register(
         name="search_files",
-        description="Search for a regex pattern in files under a directory.",
+        description="Search for a regex pattern in files under a directory or inside a single file.",
         args_model=SearchFilesArgs,
         risk_level="read",
     )
     def search_files(args: SearchFilesArgs) -> str:
         root = policy.resolve_path(args.path)
-        if not root.is_dir():
-            raise NotADirectoryError(f"Not a directory: {args.path}")
+        if not root.exists():
+            raise FileNotFoundError(f"Path not found: {args.path}")
+        if not root.is_dir() and not root.is_file():
+            raise NotADirectoryError(f"Not a file or directory: {args.path}")
 
         regex = re.compile(args.pattern)
         matches: list[str] = []
         max_matches = 100
 
-        for file_path in root.rglob(args.file_glob):
-            if any(part in _SKIP_DIRS for part in file_path.parts):
+        candidates = [root] if root.is_file() else root.rglob(args.file_glob)
+        for file_path in candidates:
+            if root.is_dir() and any(part in _SKIP_DIRS for part in file_path.parts):
                 continue
             if not file_path.is_file():
                 continue
             try:
-                content = policy.resolve_path(str(file_path)).read_text(encoding="utf-8", errors="ignore")
+                resolved_file = policy.resolve_path(str(file_path))
+                content = _decode_text_lossy(resolved_file.read_bytes())
             except (OSError, ValueError):
                 continue
 

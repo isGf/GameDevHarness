@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
 from shutil import copyfile, copytree, rmtree
@@ -23,6 +24,14 @@ AGENT_MEMORY_FILE = "memory/notes.md"
 AGENT_MEMORY_LIMIT = 65536
 MAX_ATTACHED_SKILLS = 5
 SKILL_TEXT_LIMIT = 65536
+SKILL_ALREADY_LOADED_PREFIX = "[Skill 已在当前对话上下文中加载]"
+
+
+def normalize_skill_file(filename: str) -> str:
+    cleaned = filename.strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned or "SKILL.md"
 
 
 def list_skills(root: Path) -> dict[str, Path]:
@@ -292,6 +301,7 @@ class Agent(BaseModel):
         *,
         session_id: str = "",
         session_title: str = "",
+        is_skill_loaded: Callable[[str, str], bool] | None = None,
     ) -> None:
         if not skills:
             return
@@ -301,6 +311,17 @@ class Agent(BaseModel):
             root = skills.get(args.name)
             if root is None:
                 raise ValueError("此 Agent 没有该 Skill。")
+            target = (root / args.file).resolve()
+            if not target.is_relative_to(root) or not target.is_relative_to(self.file("skills")):
+                raise PermissionError("只能读取当前 Skill 目录中的文件。")
+            if not target.is_file():
+                raise FileNotFoundError(f"Skill 文件不存在：{args.file}")
+            norm_file = normalize_skill_file(args.file)
+            if is_skill_loaded is not None and is_skill_loaded(args.name, norm_file):
+                return (
+                    f"{SKILL_ALREADY_LOADED_PREFIX} {args.name} ({norm_file}) 已在本会话前文中加载，"
+                    "请直接沿用前文已读取的技能内容执行，无需重复读取。"
+                )
             return self.read_skill(root, args.file)
 
         if AGENT_MEMORY_SKILL in skills:

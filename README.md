@@ -39,32 +39,36 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 - **运行记录与用量看板**：右侧「运行记录」按轮展示工具参数与输出；「对话详情」查看上下文窗口占用和缓存命中率变化。
 - **通用 MCP 客户端**：支持 STDIO 和 Streamable HTTP 两种外部 MCP 服务，按 Agent 单独勾选授权工具。
 
-### Unity 编辑器联动（Windows，内置 28 个 MCP 工具）
+### Unity 编辑器联动（Windows，内置 31 个 MCP 工具）
 当会话工作目录设为 Unity 项目根目录时，右上角选项卡栏会自动出现 **「Unity」**（点开即「Unity 工具」面板）：
+- **独立嵌入式包（不污染 `Assets/`）**：插件以独立 `.asmdef` 程序集安装在 `Packages/com.harnesswk.unity/`，与业务代码 `Assembly-CSharp` 编译隔离——即使业务脚本报错，插件仍能保持连接并读取 Console 报错（旧版 `Assets/HarnessWK/Editor/` 点击「更新 Unity MCP」会自动迁移清理）。
 - **状态与刷新**：查看 Unity 版本、当前场景、编译/播放状态，支持一键触发 `AssetDatabase.Refresh()`。
 - **本地体检（不消耗模型 Token）**：扫描场景或 Prefab 中的 Missing Script 与断链引用；按 `.meta` GUID 反查任意资产在项目里的引用位置。
-- **先预览后审批的编辑器操作**：读取项目环境信息（Tags/Layers/渲染管线/Build Settings）、AssetDatabase 检索资产、Console、层级树、Inspector（含 `RectTransform` 与 Tag/Layer）；支持程序化选中对象并聚焦 Scene View / 刷新 Inspector、切换/保存场景与进出 Prefab Mode；挂载自定义脚本或内置组件、改标量/枚举/对象引用字段、调整 Transform 与 UI `RectTransform`、改名/Tag/Layer、实例化 Prefab、切换显隐与父级、进出 Play Mode、运行 EditMode/PlayMode 单元测试、执行 `[MenuItem]` 菜单命令，以及截取 Scene / Game / 编辑器 / 任意子窗口画面。所有场景编辑类操作都会先生成预览，审批通过后再执行，并支持 Unity `Ctrl+Z` 一步撤销。
+- **先预览后审批的编辑器操作**：读取项目环境信息（Tags/Layers/渲染管线/Build Settings）、AssetDatabase 检索资产、Console（支持清空）、层级树、Inspector（含 `RectTransform` 与 Tag/Layer）；支持程序化选中对象并聚焦 Scene View / 刷新 Inspector、切换/保存场景与进出 Prefab Mode；挂载自定义脚本或内置组件、材质与 Shader 查改分配、Prefab 保存/应用/还原/解包、uGUI/TMP 组合搭建与按钮事件绑定、改字段/Transform/RectTransform/名称 Tag Layer、进出 Play Mode、运行 EditMode/PlayMode 单元测试、执行 `[MenuItem]` 菜单命令，以及截取 Scene / Game / 编辑器 / 子窗口 / 3D 四视角拼图画面。所有场景编辑类操作都会先生成预览，审批通过后再执行，并支持 Unity `Ctrl+Z` 一步撤销。
 - **自动开发日志**：代码或场景改动完成后，自动将变更摘要写入项目根目录的 `HarnessWK_WorkLog.md`。
 
-#### 内置 28 个 Unity MCP 工具清单
+#### 内置 31 个 Unity MCP 工具清单
 
 | 分类 | 工具名 | 审批方式 | 说明 |
 | --- | --- | --- | --- |
-| 查询与定位 | `unity_selection` | 自动放行 | 读取当前 Unity 选中对象及层级路径 |
+| 查询与定位 | `unity_selection` | 自动放行 | 读取当前 Unity 选中对象（支持单选、多选及 Project 资产）与层级路径 |
 | 查询与定位 | `unity_select_object` | 自动放行 | 按对象 ID、名称或资源路径选中对象/资产，自动刷新 Inspector，可选 Scene View 聚焦（F）与 Ping 高亮 |
 | 查询与定位 | `unity_project_info` | 自动放行 | 读取 Unity 版本、Build Target、渲染管线（Built-in/URP/HDRP）、已加载场景、Build Settings、Tags 与 Layers |
 | 查询与定位 | `unity_find_assets` | 自动放行 | 通过 `AssetDatabase` 按类型/关键词搜索项目资产（如 `t:Prefab`、`t:Material`、`t:Scene`） |
-| 查询与定位 | `unity_console` | 自动放行 | 读取 Console 日志与编译状态（支持游标增量拉取） |
+| 查询与定位 | `unity_console` | 自动放行 | 读取 Console 日志与编译状态（支持游标增量拉取与 `clear=true` 清空日志） |
 | 查询与定位 | `unity_hierarchy` | 自动放行 | 查询已加载场景或 Prefab 层级（支持父级展开与关键词搜索） |
 | 查询与定位 | `unity_inspector` | 自动放行 | 查看组件、局部/世界 Transform、UI `RectTransform`、Tag/Layer/Static、激活状态、渲染包围盒及序列化字段 |
 | 查询与定位 | `unity_audit_missing` | 自动放行 | 扫描场景或 Prefab 中的 Missing Script 与断链引用 |
 | 查询与定位 | `unity_find_references` | 自动放行 | 按 `.meta` GUID 反查资产在全项目中的引用位置 |
-| 查询与定位 | `unity_capture_view` | 自动放行 | 截取 Scene / Game（含 Overlay UI）/ 整个 Unity 编辑器 / 任意已打开子窗口（Inspector、Hierarchy、Console 等）或离屏相机，并自动在对话流展示 |
+| 查询与定位 | `unity_capture_view` | 自动放行 | 截取 Scene / Game（含 Overlay UI）/ 编辑器主窗 / 任意已打开子窗口 / 离屏相机 / 3D 四视角拼图（`multi_angle`），并自动在对话流展示 |
 | 编译与运行 | `unity_refresh` | 自动放行 | 触发 `AssetDatabase.Refresh()` 立即导入并编译新改动 |
 | 编译与运行 | `unity_scene` | 逐次审批 | 列出/切换/保存场景（默认拦截未保存脏改动防丢失），以及直接打开或退出 Prefab Mode |
 | 编译与运行 | `unity_playmode` | 逐次审批 | 查询、进入或退出 Play Mode，便于捕获运行时报错 |
 | 编译与运行 | `unity_run_tests` | 逐次审批 | 运行或查询 Unity Test Runner 的 EditMode / PlayMode 单元测试（支持按过滤词筛选并返回失败堆栈） |
 | 编译与运行 | `unity_menu_item` | 逐次审批 | 执行 Unity 编辑器菜单命令（支持项目自定义 `[MenuItem]`，自动拦截退出/删除等高危菜单） |
+| 领域组合工具 | `unity_material` | 查询自动 / 写入预览 | 查 Shader 与材质属性（`find_shader`/`get_shader_properties`/`info`），以及预览创建材质球、改属性、分配到材质槽（`create`/`set_property`/`assign`） |
+| 领域组合工具 | `unity_prefab` | 仅预览 | 预览将场景物体保存为 Prefab（`create`），或对实例执行应用覆盖/还原/解包（`apply`/`revert`/`unpack`） |
+| 领域组合工具 | `unity_ui_compose` | 仅预览 | 预览一键创建 Canvas / Panel / Image / Text(TMP) / Button 及绑定持久化 UI 事件（`bind_event`） |
 | 场景编辑预览 | `unity_preview_add_component` | 仅预览 | 预览给选中对象或指定 `object_id` 挂载自定义 MonoBehaviour 脚本或 Unity 内置组件（如 `BoxCollider`、`CanvasGroup`、`AudioSource` 等）并绑定引用 |
 | 场景编辑预览 | `unity_preview_set_field` | 仅预览 | 预览修改组件标量、枚举或 `ObjectReference` 对象/资产引用 |
 | 场景编辑预览 | `unity_preview_move_object` | 仅预览 | 预览修改对象局部位置 |
@@ -129,7 +133,7 @@ harness
 
 2. **新建并切换到 Unity Agent（推荐用内置模板）**
    在左侧顶部点 **「+ 新建」**，模板选择 **「Unity 开发助手」**，确认名称和存放目录后点 **「创建」**。
-   这一步会自动装好 `unity-development` 技能，并帮你注册且预授权本机 `Unity Editor（本机）` 的 28 个 MCP 工具（所有场景写入仍需先预览再审批）。
+   这一步会自动装好 `unity-development` 技能，并帮你注册且预授权本机 `Unity Editor（本机）` 的 31 个 MCP 工具（所有场景写入仍需先预览再审批）。
    > 默认的 `Ha..wk Agent` 仅用于基础对话和普通文件操作，不支持挂载 MCP 工具；调用 Unity MCP 必须使用自建 Agent。
 
 3. **按需微调提示词与权限（可选）**
@@ -142,16 +146,15 @@ harness
    在对话顶部点 **「选择工作目录」**，选择 Unity 项目根目录（即同时包含 `Assets`、`Packages`、`ProjectSettings` 的文件夹）并应用。识别成功后，右上角选项卡栏会出现 **「Unity」**。
 
 5. **安装 Unity 编辑器插件到项目**
-   点击右上角 **「Unity」** 选项卡 → 点 **「安装 Unity MCP」**，将编辑器脚本安装到 Unity 项目的 `Assets/HarnessWK/Editor/` 目录（如果你前面创建的是「空白 Agent」，这一步也会顺带替你注册本机 Unity MCP 连接并授权全部 28 个工具）。
+   点击右上角 **「Unity」** 选项卡 → 点 **「安装 Unity MCP」**，将独立的嵌入式编辑器包安装到 Unity 项目的 `Packages/com.harnesswk.unity/` 目录（不污染 `Assets/`；如果你前面创建的是「空白 Agent」，这一步也会顺带替你注册本机 Unity MCP 连接并授权全部 31 个工具）。
 
 6. **切回 Unity 编译并检测连接**
-   用 Unity Editor 打开同一个项目，切到 Unity 窗口等待它导入并编译 `Assets/HarnessWK/Editor/` 下的脚本（确认 Console 没有编译报错）。再回到 HarnessWK，在 **「Unity」** 选项卡点 **「检测连接」**，顶部状态变为 **「Unity 已连接」** 即可开始协作。
+   用 Unity Editor 打开同一个项目，切到 Unity 窗口等待它导入并编译插件包（独立 `.asmdef` 程序集与业务脚本隔离）。再回到 HarnessWK，在 **「Unity」** 选项卡点 **「检测连接」**，顶部状态变为 **「Unity 已连接」** 即可开始协作。
 
 7. **插件更新与团队 `.gitignore`**
-   后续升级 HarnessWK 后，如果插件有新版，右上角 **「Unity」** 选项卡会显示更新提示，点 **「更新 Unity MCP」** 即可原地覆盖更新。团队协作建议把插件目录和个人开发日志加入 `.gitignore`：
+   后续升级 HarnessWK 后，如果插件有新版，右上角 **「Unity」** 选项卡会显示更新提示，点 **「更新 Unity MCP」** 即可自动同步更新（旧版位于 `Assets/HarnessWK/Editor/` 的工程也会自动迁移到 `Packages/com.harnesswk.unity/` 并清理旧目录）。团队协作建议把插件包和个人开发日志加入 `.gitignore`：
    ```gitignore
-   Assets/HarnessWK/
-   Assets/HarnessWK.meta
+   Packages/com.harnesswk.unity/
    HarnessWK_WorkLog.md
    ```
 

@@ -44,8 +44,10 @@ namespace HarnessWK.UnityEditor
             return JsonUtility.ToJson(status);
         }
 
-        internal static string Read(int after)
+        internal static string Read(int after, bool clear = false)
         {
+            if (clear)
+                Clear();
             var status = new Snapshot
             {
                 compiling = EditorApplication.isCompiling || State.compilation == "compiling",
@@ -80,6 +82,20 @@ namespace HarnessWK.UnityEditor
             }
             status.entries = messages.ToArray();
             return JsonUtility.ToJson(status);
+        }
+
+        internal static void Clear()
+        {
+            State.entries.Clear();
+            Save();
+            try
+            {
+                var logEntries = typeof(Editor).Assembly.GetType("UnityEditor.LogEntries")
+                    ?? typeof(Editor).Assembly.GetType("UnityEditorInternal.LogEntries");
+                logEntries?.GetMethod("Clear", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+                    ?.Invoke(null, null);
+            }
+            catch { }
         }
 
         private static void OnLog(string message, string stack, LogType type)

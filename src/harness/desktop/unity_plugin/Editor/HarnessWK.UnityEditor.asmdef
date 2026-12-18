@@ -1,0 +1,16 @@
+{
+  "name": "HarnessWK.UnityEditor",
+  "rootNamespace": "HarnessWK.UnityEditor",
+  "references": [],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

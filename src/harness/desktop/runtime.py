@@ -33,9 +33,11 @@ from harness.desktop.agents import (
     AGENT_MEMORY_FILE,
     AGENT_MEMORY_SKILL,
     MAX_ATTACHED_SKILLS,
+    SKILL_ALREADY_LOADED_PREFIX,
     SKILL_TEXT_LIMIT,
     Agent,
     AgentLibrary,
+    normalize_skill_file,
 )
 from harness.desktop.model_catalog import api_key_for
 from harness.desktop.model_checks import check_model
@@ -408,6 +410,7 @@ async def compact_session_messages(
     messages: list[Message],
     *,
     provider: Any,
+    on_progress: Callable[[int, str], Awaitable[None] | None] | None = None,
 ) -> tuple[list[Message], str]:
     """Summarize older conversation history into a concise handoff prefix while preserving the latest exchange."""
     if len(messages) < 4:
@@ -440,11 +443,46 @@ async def compact_session_messages(
         raise ValueError("当前对话暂无可压缩的早期历史。")
 
     digest = _format_messages_for_compaction(to_compact)
-    response = await provider.generate(
-        messages=[Message(role="user", content="请压缩整理以下历史开发对话：\n\n" + digest)],
-        tools=None,
-        system_prompt=_COMPACT_SYSTEM_PROMPT,
-    )
+    gen_kwargs: dict[str, Any] = {
+        "messages": [Message(role="user", content="请压缩整理以下历史开发对话：\n\n" + digest)],
+        "tools": None,
+        "system_prompt": _COMPACT_SYSTEM_PROMPT,
+    }
+    if on_progress is not None:
+        import time as _time
+
+        received_chars = 0
+        last_stage = ""
+        last_sent_at = 0.0
+
+        async def _notify(stage: str, *, force: bool = False) -> None:
+            nonlocal last_stage, last_sent_at
+            now = _time.monotonic()
+            if not force and stage == last_stage and (now - last_sent_at) < 0.45:
+                return
+            last_stage = stage
+            last_sent_at = now
+            res = on_progress(received_chars, stage)
+            if asyncio.iscoroutine(res):
+                await res
+
+        async def _on_text(delta: str) -> None:
+            nonlocal received_chars
+            received_chars += len(delta)
+            await _notify("writing")
+
+        async def _on_thinking(_delta: str) -> None:
+            await _notify("thinking")
+
+        import inspect as _inspect
+
+        params = _inspect.signature(provider.generate).parameters
+        if "stream_callback" in params:
+            gen_kwargs["stream_callback"] = _on_text
+        if "thinking_callback" in params:
+            gen_kwargs["thinking_callback"] = _on_thinking
+
+    response = await provider.generate(**gen_kwargs)
     summary = (response.content or "").strip()
     if not summary:
         raise ValueError("模型未返回有效的压缩摘要，请稍后重试。")
@@ -745,6 +783,37 @@ def save_display_image(
     }
 
 
+def skill_loaded_in_messages(
+    messages: list[Message],
+    name: str,
+    filename: str = "SKILL.md",
+) -> bool:
+    """Return True if the full text of (name, filename) is already present in active conversation messages."""
+    norm_file = normalize_skill_file(filename)
+    requested: dict[str, tuple[str, str]] = {}
+    for message in messages:
+        if message.role == "assistant" and message.tool_calls:
+            for call in message.tool_calls:
+                if call.name != "read_agent_skill":
+                    continue
+                req_name = str(call.arguments.get("name", ""))
+                req_file = normalize_skill_file(str(call.arguments.get("file", "SKILL.md")))
+                requested[call.id] = (req_name, req_file)
+        elif message.role == "tool" and message.tool_result is not None:
+            result = message.tool_result
+            if result.is_error or result.name != "read_agent_skill":
+                continue
+            if requested.get(result.tool_call_id) != (name, norm_file):
+                continue
+            content = result.content or ""
+            if not content.strip():
+                continue
+            if content.startswith(SKILL_ALREADY_LOADED_PREFIX) or "[… output compacted …]" in content:
+                continue
+            return True
+    return False
+
+
 def build_session_loop(
     session: Session, auto_approve: bool, approval_callback: ApprovalCallback,
     *, data_dir: Path, agent: Agent | None, private_roots: tuple[Path, ...],
@@ -865,6 +934,11 @@ def build_session_loop(
             skills,
             session_id=session.id,
             session_title=(session_title if session_title is not None else session.title),
+            is_skill_loaded=lambda skill_name, filename: skill_loaded_in_messages(
+                context_holder[0].messages if context_holder else list(session.messages),
+                skill_name,
+                filename,
+            ),
         )
         if instructions.strip():
             prompt.append("Agent instructions:\n" + instructions)
@@ -873,10 +947,16 @@ def build_session_loop(
         if skills:
             prompt.append("Installed Agent Skills (use read_agent_skill to load one when relevant):\n" + "\n".join(skills))
         if BUILTIN_UNITY_SKILL.name in skills and BUILTIN_UNITY_SKILL.name not in (attached_skills or {}):
-            prompt.append(
-                "For Unity development and editor tasks, load unity-development "
-                "with read_agent_skill before modifying files or editor state."
-            )
+            if skill_loaded_in_messages(session.messages, BUILTIN_UNITY_SKILL.name, "SKILL.md"):
+                prompt.append(
+                    "The unity-development skill is already loaded earlier in this conversation; "
+                    "follow its instructions directly without calling read_agent_skill for it again."
+                )
+            else:
+                prompt.append(
+                    "For Unity development and editor tasks, load unity-development "
+                    "with read_agent_skill once in this conversation before modifying files or editor state."
+                )
         if AGENT_MEMORY_SKILL in skills:
             prompt.append(
                 "Load the agent-memory skill when the user asks you to remember something or gives a clear, "

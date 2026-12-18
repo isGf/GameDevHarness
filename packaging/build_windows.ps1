@@ -37,10 +37,17 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if (-not $SkipTests) {
-    Write-Host "[2/6] Running pytest..."
+    Write-Host "[2/6] Running pytest and offline Unity C# compile check..."
     & $Python -m pytest -q
     if ($LASTEXITCODE -ne 0) {
         throw "Unit tests failed; aborting build."
+    }
+    $CsCheck = Join-Path $PSScriptRoot "check_unity_csharp.py"
+    if (Test-Path $CsCheck) {
+        & $Python $CsCheck --all-installed
+        if ($LASTEXITCODE -ne 0) {
+            throw "Unity C# compile check failed; aborting build."
+        }
     }
 } else {
     Write-Host "[2/6] Skipping pytest (-SkipTests)."

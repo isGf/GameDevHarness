@@ -99,6 +99,7 @@ class DesktopWebSocketSession:
         self.session: Session = ctx.new_session()
         self.auto_approve = False
         self.runs: dict[str, DesktopRun] = {}
+        self._compact_tasks: set[asyncio.Task[None]] = set()
         self._handlers = {
             "create_agent": self._handle_create_or_select_agent,
             "select_agent": self._handle_create_or_select_agent,
@@ -433,18 +434,25 @@ class DesktopWebSocketSession:
                         {"type": "run_status", "message": f"上下文已达 {pct}% 上限，正在自动压缩早期对话…"},
                     )
                     try:
-                        compact_provider = self.ctx.provider_factory(
-                            provider_name=current.provider,
-                            model=current.model,
-                            base_url=current.base_url or None,
-                            api_key=api_key_for(current),
-                        )
+                        compact_kwargs: dict[str, Any] = {
+                            "provider_name": current.provider,
+                            "model": current.model,
+                            "base_url": current.base_url or None,
+                            "api_key": api_key_for(current),
+                        }
+                        if current.reasoning_effort:
+                            compact_kwargs["reasoning_effort"] = "low"
+                        compact_provider = self.ctx.provider_factory(**compact_kwargs)
                         new_messages, summary = await compact_session_messages(
                             clean_messages,
                             provider=compact_provider,
                         )
-                    except Exception:
+                    except Exception as exc:
                         new_messages, summary = None, ""
+                        await self.send_run(
+                            run,
+                            {"type": "run_status", "message": f"自动压缩失败（{exc}），已改用本地裁剪继续本轮…"},
+                        )
                     if new_messages is not None:
                         updated_draft = current.model_copy(update={"messages": new_messages, "checkpoint": None})
                         after_status = estimate_session_context(updated_draft, run.agent, running=False)
@@ -775,11 +783,16 @@ class DesktopWebSocketSession:
             for run in remaining:
                 if run.task:
                     run.task.cancel()
+            for task in list(self._compact_tasks):
+                task.cancel()
             for run in remaining:
                 with suppress(asyncio.CancelledError, WebSocketDisconnect, OSError):
                     if run.task:
                         await run.task
                 self.finish_run(run)
+            for task in list(self._compact_tasks):
+                with suppress(asyncio.CancelledError, WebSocketDisconnect, OSError):
+                    await task
 
     # -- Fast-path handlers --
 
@@ -1102,38 +1115,83 @@ class DesktopWebSocketSession:
         if len(clean_messages) < 4:
             raise ValueError("当前对话内容较少，暂不需要压缩。")
 
-        before_status = estimate_session_context(self.session, self.agent, running=False)
-        provider = self.ctx.provider_factory(
-            provider_name=self.session.provider,
-            model=self.session.model,
-            base_url=self.session.base_url or None,
-            api_key=api_key_for(self.session),
-        )
-        try:
-            new_messages, summary = await compact_session_messages(clean_messages, provider=provider)
-        except Exception as exc:
-            if isinstance(exc, ValueError):
-                raise
-            raise ValueError(f"压缩对话失败：{exc}") from exc
+        target_session = self.session
+        target_store = self.session_store
+        target_agent = self.agent
+        target_id = target_session.id
+        before_status = estimate_session_context(target_session, target_agent, running=False)
+        self.ctx.active_sessions.add(target_id)
 
-        updated_draft = self.session.model_copy(update={"messages": new_messages, "checkpoint": None})
-        after_status = estimate_session_context(updated_draft, self.agent, running=False)
-        notice = {
-            "type": "context_compacted",
-            "before_tokens": before_status["used_tokens"],
-            "after_tokens": after_status["used_tokens"],
-            "before_messages": len(clean_messages),
-            "after_messages": len(new_messages),
-            "summary": summary,
-        }
-        updated_transcript = [*self.session.transcript, notice]
-        updated = self.session.model_copy(update={
-            "messages": new_messages,
-            "transcript": updated_transcript,
-            "checkpoint": None,
-        })
-        self.session = self.session_store.save(updated) if updated.revision else updated
-        await self.send_session(show_history=True)
+        async def _run_compact() -> None:
+            try:
+                provider_kwargs: dict[str, Any] = {
+                    "provider_name": target_session.provider,
+                    "model": target_session.model,
+                    "base_url": target_session.base_url or None,
+                    "api_key": api_key_for(target_session),
+                }
+                if target_session.reasoning_effort:
+                    provider_kwargs["reasoning_effort"] = "low"
+                provider = self.ctx.provider_factory(**provider_kwargs)
+
+                async def _on_progress(chars: int, stage: str) -> None:
+                    with suppress(WebSocketDisconnect, OSError, RuntimeError):
+                        await self.ws.send_json({
+                            "type": "compact_progress",
+                            "conversation_id": target_id,
+                            "stage": stage,
+                            "chars": chars,
+                        })
+
+                new_messages, summary = await compact_session_messages(
+                    clean_messages,
+                    provider=provider,
+                    on_progress=_on_progress,
+                )
+                updated_draft = target_session.model_copy(update={"messages": new_messages, "checkpoint": None})
+                after_status = estimate_session_context(updated_draft, target_agent, running=False)
+                notice = {
+                    "type": "context_compacted",
+                    "before_tokens": before_status["used_tokens"],
+                    "after_tokens": after_status["used_tokens"],
+                    "before_messages": len(clean_messages),
+                    "after_messages": len(new_messages),
+                    "summary": summary,
+                }
+                updated_transcript = [*target_session.transcript, notice]
+                updated = target_session.model_copy(update={
+                    "messages": new_messages,
+                    "transcript": updated_transcript,
+                    "checkpoint": None,
+                })
+                saved = target_store.save(updated) if updated.revision else updated
+                self.ctx.active_sessions.discard(target_id)
+                if self.session.id == target_id:
+                    self.session = saved
+                    await self.send_session(show_history=True)
+                with suppress(WebSocketDisconnect, OSError, RuntimeError):
+                    await self.ws.send_json({
+                        "type": "compact_finished",
+                        "conversation_id": target_id,
+                        "before_tokens": before_status["used_tokens"],
+                        "after_tokens": after_status["used_tokens"],
+                    })
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                err_msg = str(exc) if isinstance(exc, ValueError) else f"压缩对话失败：{exc}"
+                with suppress(WebSocketDisconnect, OSError, RuntimeError):
+                    await self.ws.send_json({
+                        "type": "compact_error",
+                        "conversation_id": target_id,
+                        "error": err_msg,
+                    })
+            finally:
+                self.ctx.active_sessions.discard(target_id)
+
+        task = asyncio.create_task(_run_compact())
+        self._compact_tasks.add(task)
+        task.add_done_callback(self._compact_tasks.discard)
 
     # -- Memory handlers --
 

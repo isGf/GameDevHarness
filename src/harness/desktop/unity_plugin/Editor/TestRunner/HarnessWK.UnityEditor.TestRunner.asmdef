@@ -1,0 +1,28 @@
+{
+  "name": "HarnessWK.UnityEditor.TestRunner",
+  "rootNamespace": "HarnessWK.UnityEditor",
+  "references": [
+    "HarnessWK.UnityEditor",
+    "UnityEditor.TestRunner",
+    "UnityEngine.TestRunner"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "HARNESSWK_TEST_RUNNER"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.test-framework",
+      "expression": "1.1.0",
+      "define": "HARNESSWK_TEST_RUNNER"
+    }
+  ],
+  "noEngineReferences": false
+}

@@ -22,7 +22,7 @@ namespace HarnessWK.UnityEditor
         {
             switch (request.operation)
             {
-                case "unity_console": return HarnessEditorConsole.Read(request.offset);
+                case "unity_console": return HarnessEditorConsole.Read(request.offset, request.clear);
                 case "unity_refresh": return Refresh();
                 case "unity_hierarchy": return JsonUtility.ToJson(Hierarchy(request));
                 case "unity_inspector": return JsonUtility.ToJson(Inspector(request));

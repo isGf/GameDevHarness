@@ -230,6 +230,7 @@ class UnityMcp:
                         "window": f"Unity {win_name or '窗口'}",
                         "game": "Unity Game View",
                         "camera": "Unity 相机渲染",
+                        "multi_angle": "Unity 四视角视图",
                         "scene": "Unity Scene View",
                     }.get(view_kind, f"Unity {view_kind}")
                     width = int(data.get("width") or 0)
@@ -282,6 +283,8 @@ class UnityMcp:
         async def preview(args: McpArguments) -> str:
             result = await client.call_tool(name, args.model_dump())
             data = json.loads(result)
+            if name == "unity_material" and "preview_id" not in data:
+                return result
             change = ApplyPreview.model_validate({"preview_id": data["preview_id"]})
             if not isinstance(data["preview"], str) or not data["preview"].strip():
                 raise ValueError("Unity 没有返回改动预览。")
