@@ -8,7 +8,7 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
 DESKTOP = SRC / "harness" / "desktop"
-ICON = Path(SPECPATH) / "HarnessWK.ico"
+ICON = Path(SPECPATH) / "GameDevHarness.ico"
 CONDA_BIN = Path(sys.prefix) / "Library" / "bin"
 
 datas = [
@@ -93,7 +93,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="HarnessWK",
+    name="GameDevHarness",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -114,5 +114,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="HarnessWK",
+    name="GameDevHarness",
 )

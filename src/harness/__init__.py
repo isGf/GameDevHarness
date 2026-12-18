@@ -1,3 +1,3 @@
-"""HarnessWK: A transparent, controllable AI Agent Harness."""
+"""GameDevHarness: A transparent, controllable AI Agent desktop workbench."""
 
-__version__ = "0.1.5"
+__version__ = "0.2.0"

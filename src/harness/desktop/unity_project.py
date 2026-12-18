@@ -233,7 +233,7 @@ def _cleanup_legacy_assets_dir(policy: SafetyPolicy, cs_files: list[Path]) -> No
 
 
 def install_unity_plugin(policy: SafetyPolicy) -> bool:
-    """Install or upgrade HarnessWK's Unity Editor plugin as an embedded UPM package under Packages/com.harnesswk.unity/."""
+    """Install or upgrade GameDevHarness's Unity Editor plugin as an embedded UPM package under Packages/com.harnesswk.unity/."""
     if not unity_project_context(policy):
         raise ValueError("请选择 Unity 项目根目录，也就是包含 Assets、Packages 和 ProjectSettings 的文件夹。")
     root = policy.workspace_root
@@ -244,7 +244,7 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
 
     files = _bundled_package_files()
     if not files:
-        raise ValueError("HarnessWK 缺少内置 Unity 插件文件。")
+        raise ValueError("GameDevHarness 缺少内置 Unity 插件文件。")
     current_by_name = {Path(rel).name: raw for rel, raw in files.items()}
 
     conflict = (

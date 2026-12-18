@@ -407,7 +407,7 @@ class AgentLibrary:
 
     def list(self) -> list[dict[str, str]]:
         locations = self.locations()
-        result = [{"id": "", "name": "Ha..wk Agent"}]
+        result = [{"id": "", "name": "默认 Agent"}]
         for id, folder in locations.items():
             try:
                 name = self.load(id, locations).name

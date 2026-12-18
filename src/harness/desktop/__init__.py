@@ -1,1 +1,1 @@
-"""Desktop UI and local FastAPI server for HarnessWK."""
+"""Desktop UI and local FastAPI server for GameDevHarness."""

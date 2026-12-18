@@ -1,10 +1,10 @@
 {
   "name": "com.harnesswk.unity",
-  "version": "0.1.5",
-  "displayName": "HarnessWK Unity MCP",
-  "description": "Local Windows Named Pipe editor bridge for HarnessWK with preview-and-approve Unity scene, prefab, material, UI, and test tools.",
+  "version": "0.2.0",
+  "displayName": "GameDevHarness Unity MCP",
+  "description": "Local Windows Named Pipe editor bridge for GameDevHarness with preview-and-approve Unity scene, prefab, material, UI, and test tools.",
   "unity": "2020.3",
   "author": {
-    "name": "HarnessWK"
+    "name": "GameDevHarness"
   }
 }

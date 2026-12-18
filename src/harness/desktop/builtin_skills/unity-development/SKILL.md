@@ -33,7 +33,7 @@ description: Unity 项目开发与编辑器操作。用于修改 C# 脚本、定
 
 - 先说明要修改的脚本、场景、对象或组件。脚本修改用内置文件工具，让实际写入进入「文件改动」审阅。保留现有程序集边界、序列化字段及资产引用。
 - 场景、Prefab、材质和其他序列化资产必须优先通过 Unity 编辑器 MCP 工具操作；**禁止**在 Unity 打开的情况下用 `edit_file` / `write_file` 直接手改 `.unity` 场景或 `.prefab` YAML 文件，以免导致磁盘与编辑器内存不同步或损坏引用。实验性或可能破坏原资产的变更先在副本验证。删除资产、应用 Prefab Override、批量移动资产或修改项目设置前，明确说明目标和影响并取得用户确认。移动资产时保留对应的 `.meta`。
-- 使用 HarnessWK 内置的 Unity MCP 挂载组件时：
+- 使用 GameDevHarness 内置的 Unity MCP 挂载组件时：
   - 既支持自定义 MonoBehaviour（传 `script="Assets/...cs"`），也支持 Unity 内置或程序集组件（传 `component_type`，如 `BoxCollider`、`CanvasGroup`、`AudioSource`、`UnityEngine.UI.Image`、`TMPro.TextMeshProUGUI`）；
   - 若用户指明操作“当前选中对象”，依次调用 `unity_selection`（或先 `unity_select_object`）、`unity_preview_add_component(selection=...)`、`unity_apply_edit`；
   - 若用户指明场景或 Prefab Mode 中的对象名称且无需手动点选，先用 `unity_hierarchy(name_contains=...)` 找到 `object_id`，再直接调用 `unity_preview_add_component(scope, path, object_id, script/component_type, bindings)` 和 `unity_apply_edit`。
@@ -52,11 +52,11 @@ description: Unity 项目开发与编辑器操作。用于修改 C# 脚本、定
   - 场景 Prefab 实例只产生该实例的覆盖。
 - **场景切换、保存与 Prefab Mode**：使用 `unity_scene`（需用户审批）切换/保存场景（`action="open"|"save"`；有未保存改动时默认拒绝切换，防止误丢）或直接进入/退出 Prefab Mode（`action="open_prefab"|"close_prefab"`）。编辑 Prefab 资源前可先用 `unity_scene(action="open_prefab", path=...)` 打开 Prefab Mode，再查询和修改对象。需要调用项目自定义的 `[MenuItem]` 编辑器命令时，使用 `unity_menu_item(menu_path=...)`（需用户审批）。
 - **临时批量 Editor 脚本规范**：常规材质、Prefab 和少量 UI 搭建优先直接使用 `unity_material`、`unity_prefab`、`unity_ui_compose` 等内置 MCP 工具；只有一次性批量生成或绑定几十上百个复杂对象、逐个调 MCP 效率过低时，才编写临时 `[MenuItem]` Editor 脚本。确需编写时，优先复用同一个临时工具脚本文件并收敛菜单入口，避免连续新建多个一次性脚本污染项目 `Tools/` 菜单；批量执行并验证通过后，主动询问用户是否清理该临时脚本（或按用户要求移除）。
-- 沿用 HarnessWK 的文件权限与工具审批。缺少工具时，完成可用的文件工作，并说明剩下哪一步需要编辑器。用户拒绝操作时，停在该操作并说明影响。
+- 沿用 GameDevHarness 的文件权限与工具审批。缺少工具时，完成可用的文件工作，并说明剩下哪一步需要编辑器。用户拒绝操作时，停在该操作并说明影响。
 
 ## 验证
 
 1. 修改前用可用的 Console 查询记录相关已有错误。改完后等待 Unity 导入和编译结束，再查看新增错误及其文件和行号。
 2. 按任务核对组件引用和序列化值，必要时运行相关的 Edit Mode 或 Play Mode 测试。只汇报实际观测到的结果。
 3. Unity MCP 不可用时，明确区分「文件已修改」和「Unity 编译或场景行为仍待验证」，给出用户可在编辑器中执行的最短验证步骤。
-4. 完成代码或场景改动后，HarnessWK 会自动把改动摘要写入项目根目录的 `HarnessWK_WorkLog.md`。最终回复请简洁说明：**核心实现思路、关键脚本/字段用途、挂在哪个对象上以及开发人员接手时需要注意的事项**，方便 Unity 团队直接阅读。
+4. 完成代码或场景改动后，GameDevHarness 会自动把改动摘要写入项目根目录的 `HarnessWK_WorkLog.md`。最终回复请简洁说明：**核心实现思路、关键脚本/字段用途、挂在哪个对象上以及开发人员接手时需要注意的事项**，方便 Unity 团队直接阅读。

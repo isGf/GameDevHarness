@@ -151,7 +151,7 @@ def create_app(
         updater=DesktopUpdater(storage_root=storage_root),
     )
 
-    app = FastAPI(title="HarnessWK Desktop API", version=__version__)
+    app = FastAPI(title="GameDevHarness Desktop API", version=__version__)
     app.state.updater = ctx.updater
     register_http_routes(app, ctx)
 

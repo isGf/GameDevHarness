@@ -419,13 +419,13 @@ function renderWorkspace(path) {
 }
 
 function agentInitial(name) {
-  const clean = String(name || "H").trim();
-  return Array.from(clean)[0]?.toUpperCase() || "H";
+  const clean = String(name || "G").trim();
+  return Array.from(clean)[0]?.toUpperCase() || "G";
 }
 
 function renderAgents(data) {
   const active = data.agents.find(item => item.id === data.agent_id) || data.agents[0];
-  agentPickerName.textContent = active ? active.name : "Ha..wk Agent";
+  agentPickerName.textContent = active ? active.name : "默认 Agent";
   agentPickerAvatar.textContent = agentInitial(active?.name);
   agentSelect.title = active ? active.name : "";
 
@@ -889,7 +889,7 @@ byId("historyActionForm").onsubmit = event => {
 function assistantEntry() {
   if (!assistant) {
     const parts = [];
-    assistant = { article: entry("assistant", "HarnessWK", () => {
+    assistant = { article: entry("assistant", "GameDevHarness", () => {
       flushText();
       return parts.map(part => part.text).join("\n\n");
     }), parts };
@@ -4992,7 +4992,7 @@ function renderUpdateCard(errorText = "") {
     notesWrap.hidden = true;
     actions.hidden = false;
     installBtn.hidden = true;
-    openBtn.dataset.url = updateCheckInfo?.release_url || "https://github.com/isGf/HarnessWK/releases";
+    openBtn.dataset.url = updateCheckInfo?.release_url || "https://github.com/isGf/GameDevHarness/releases";
     return;
   }
 
@@ -5008,7 +5008,7 @@ function renderUpdateCard(errorText = "") {
     bar.style.width = Math.max(0, Math.min(100, Number(updateRuntimeState.percent) || 0)) + "%";
     pct.textContent = (Number(updateRuntimeState.percent) || 0) + "%";
     actions.hidden = false;
-    openBtn.dataset.url = updateCheckInfo?.release_url || "https://github.com/isGf/HarnessWK/releases";
+    openBtn.dataset.url = updateCheckInfo?.release_url || "https://github.com/isGf/GameDevHarness/releases";
     if (st === "ready_to_restart") {
       installBtn.hidden = false;
       installBtn.disabled = false;
@@ -5034,7 +5034,7 @@ function renderUpdateCard(errorText = "") {
     return;
   }
 
-  openBtn.dataset.url = updateCheckInfo.release_url || "https://github.com/isGf/HarnessWK/releases";
+  openBtn.dataset.url = updateCheckInfo.release_url || "https://github.com/isGf/GameDevHarness/releases";
   if (hasUpdate) {
     badge.hidden = false;
     badge.classList.add("is-new");
@@ -5128,7 +5128,7 @@ byId("installUpdateBtn").onclick = async () => {
   }
 };
 byId("openReleaseBtn").onclick = async event => {
-  const url = event.currentTarget.dataset.url || "https://github.com/isGf/HarnessWK/releases";
+  const url = event.currentTarget.dataset.url || "https://github.com/isGf/GameDevHarness/releases";
   try {
     await fetch("/api/update/open-release", {
       method: "POST",
@@ -5174,7 +5174,7 @@ byId("copyAboutInfoBtn").onclick = event => {
   const info = modelState?.app_info;
   if (!info) return;
   const lines = [
-    `${info.name || "HarnessWK"} v${info.version || "0.1.0"}`,
+    `${info.name || "GameDevHarness"} v${info.version || "0.1.0"}`,
     `运行方式: ${info.runtime || "—"}`,
     `操作系统: ${info.platform || "—"}`,
     `Python: ${info.python || "—"}`,

@@ -177,7 +177,7 @@ def test_desktop_server_endpoints(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     res_index = client.get("/")
     assert res_index.status_code == 200
-    assert "HarnessWK" in res_index.text
+    assert "GameDevHarness" in res_index.text
 
     with pytest.raises(WebSocketDisconnect) as rejected:
         with client.websocket_connect("/ws", headers={"origin": "https://example.com"}):
@@ -1338,7 +1338,7 @@ def test_desktop_agents_isolate_runtime_and_restore_local_sessions(tmp_path, mon
             assert initial["workspace"] == ""
             assert initial["skill_pool"] == ["harnesswk-support", "unity-development"]
             support_description = initial["skill_pool_descriptions"]["harnesswk-support"]
-            assert "HarnessWK" in support_description
+            assert "GameDevHarness" in support_description
             unity_description = initial["skill_pool_descriptions"]["unity-development"]
             assert "Unity" in unity_description
             pool_names = ["agent-only", "harnesswk-support", "unity-development"]
@@ -1489,19 +1489,19 @@ def test_desktop_builtin_support_skill_installs_and_loads_its_guide(tmp_path, mo
             tool_names = {tool.name for tool in tools}
             if "read_harnesswk_support" in tool_names:
                 assert tool_names == {"read_harnesswk_support"}
-                assert "For questions about using or troubleshooting the HarnessWK desktop app" in system_prompt
+                assert "For questions about using or troubleshooting the GameDevHarness desktop app" in system_prompt
                 if messages[-1].content == "你好":
                     return ModelResponse(content="你好")
                 if messages[-1].role == "user":
                     return ModelResponse(tool_calls=[ToolCall(
                         id="builtin-guide", name="read_harnesswk_support", arguments={},
                     )])
-                assert "# HarnessWK 产品客服" in messages[-1].content
+                assert "# GameDevHarness 产品客服" in messages[-1].content
                 assert "添加所选模型" in messages[-1].content
                 return ModelResponse(content="一个配置档案可以保存多个模型。")
 
             assert tool_names == {"read_agent_skill"}
-            assert "# HarnessWK 产品客服" in system_prompt
+            assert "# GameDevHarness 产品客服" in system_prompt
             if messages[-1].role == "user":
                 return ModelResponse(tool_calls=[ToolCall(
                     id="guide", name="read_agent_skill",
@@ -1513,7 +1513,7 @@ def test_desktop_builtin_support_skill_installs_and_loads_its_guide(tmp_path, mo
     with TestClient(server.create_app(default_workspace=tmp_path)) as client:
         with client.websocket_connect("/ws") as ws:
             initial = ws.receive_json()
-            assert initial["agents"][0] == {"id": "", "name": "Ha..wk Agent"}
+            assert initial["agents"][0] == {"id": "", "name": "默认 Agent"}
             ws.send_json({"type": "user_message", "text": "你好"})
             assert ws.receive_json()["text"] == "你好"
             assert ws.receive_json()["type"] == "run_complete"
@@ -1521,7 +1521,7 @@ def test_desktop_builtin_support_skill_installs_and_loads_its_guide(tmp_path, mo
             assert ws.receive_json()["type"] == "tool_call"
             guide = ws.receive_json()["content"]
             assert "添加所选模型" in guide
-            assert "**Ha..wk Agent** 使用会话权限" in guide
+            assert "**默认 Agent** 使用会话权限" in guide
             assert "「设置 → 权限」" in guide
             assert "**自建 Agent** 可从侧栏的「配置 → 运行权限」" in guide
             assert "多个模型" in ws.receive_json()["text"]
@@ -1543,7 +1543,7 @@ def test_desktop_builtin_support_skill_installs_and_loads_its_guide(tmp_path, mo
     server.create_app(default_workspace=tmp_path)
     assert manifest.read_text(encoding="utf-8") == "用户自己的客服技能"
     agent_manifest = Path(agent["folder"]) / "skills" / "harnesswk-support" / "SKILL.md"
-    assert "# HarnessWK 产品客服" in agent_manifest.read_text(encoding="utf-8")
+    assert "# GameDevHarness 产品客服" in agent_manifest.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
@@ -2040,28 +2040,38 @@ def test_desktop_launcher_frozen_defaults_and_relay_args(tmp_path: Path, monkeyp
     assert desktop_app.resolve_default_workspace(str(tmp_path)) == tmp_path.resolve()
     assert unity_connection().args != ["--unity-relay"]
 
-    # Frozen mode: LOCALAPPDATA default, HARNESSWK_DATA_DIR override, portable mode next to exe
+    # Frozen mode: LOCALAPPDATA default, legacy HarnessWK data preservation, env overrides, portable mode
     fake_exe_dir = tmp_path / "app"
     fake_exe_dir.mkdir()
-    fake_exe = fake_exe_dir / "HarnessWK.exe"
+    fake_exe = fake_exe_dir / "GameDevHarness.exe"
     fake_local = tmp_path / "localappdata"
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(fake_exe))
     monkeypatch.setenv("LOCALAPPDATA", str(fake_local))
+    monkeypatch.delenv("GAMEDEVHARNESS_DATA_DIR", raising=False)
     monkeypatch.delenv("HARNESSWK_DATA_DIR", raising=False)
 
     assert unity_connection().args == ["--unity-relay"]
-    assert desktop_app.resolve_default_workspace(None) == (fake_local / "HarnessWK").resolve()
-    assert (fake_local / "HarnessWK").is_dir()
+    assert desktop_app.resolve_default_workspace(None) == (fake_local / "GameDevHarness").resolve()
+    assert (fake_local / "GameDevHarness").is_dir()
+
+    # Upgrading user with existing %LOCALAPPDATA%\HarnessWK\.harnesswk reuses legacy data directory automatically
+    legacy_local = tmp_path / "localappdata_legacy"
+    (legacy_local / "HarnessWK" / ".harnesswk").mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(legacy_local))
+    assert desktop_app.resolve_default_workspace(None) == (legacy_local / "HarnessWK").resolve()
 
     # Portable mode if .harnesswk exists beside exe
     (fake_exe_dir / ".harnesswk").mkdir()
     assert desktop_app.resolve_default_workspace(None) == fake_exe_dir.resolve()
 
-    # Explicit env override wins over portable/default
+    # Explicit env overrides (legacy HARNESSWK_DATA_DIR and new GAMEDEVHARNESS_DATA_DIR) win over portable/default
     override = tmp_path / "custom-data"
     monkeypatch.setenv("HARNESSWK_DATA_DIR", str(override))
     assert desktop_app.resolve_default_workspace(None) == override.resolve()
+    override_new = tmp_path / "custom-data-new"
+    monkeypatch.setenv("GAMEDEVHARNESS_DATA_DIR", str(override_new))
+    assert desktop_app.resolve_default_workspace(None) == override_new.resolve()
 
 
 def test_desktop_about_info_and_open_storage_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2077,7 +2087,7 @@ def test_desktop_about_info_and_open_storage_directory(tmp_path: Path, monkeypat
         with client.websocket_connect("/ws") as ws:
             info = ws.receive_json()
             app_info = info["app_info"]
-            assert app_info["name"] == "HarnessWK"
+            assert app_info["name"] == "GameDevHarness"
             assert app_info["version"] == __version__
             assert app_info["runtime"] == "源码模式"
             assert app_info["storage_root"] == str((tmp_path / ".harnesswk").resolve())
@@ -2526,24 +2536,31 @@ def test_updater_version_url_and_zip_validation(tmp_path: Path) -> None:
     assert is_newer_version("0.1.0", "0.1.0") is False
     assert is_newer_version("0.0.9", "0.1.0") is False
 
-    assert validate_download_url("https://github.com/isGf/HarnessWK/releases/download/v0.1.1/app.zip").startswith("https://")
+    assert validate_download_url("https://github.com/isGf/GameDevHarness/releases/download/v0.1.6/app.zip").startswith("https://")
     with pytest.raises(ValueError):
-        validate_download_url("http://github.com/isGf/HarnessWK/releases/download/v0.1.1/app.zip")
+        validate_download_url("http://github.com/isGf/GameDevHarness/releases/download/v0.1.6/app.zip")
     with pytest.raises(ValueError):
         validate_download_url("https://evil.example.com/app.zip")
 
     asset = select_windows_asset([
         {"name": "notes.txt", "browser_download_url": "https://github.com/a/b/notes.txt"},
-        {"name": "HarnessWK-v0.1.1-win64.zip", "browser_download_url": "https://github.com/a/b/app.zip", "size": 123},
+        {"name": "GameDevHarness-v0.1.6-win64.zip", "browser_download_url": "https://github.com/a/b/app.zip", "size": 123},
     ])
-    assert asset is not None and asset["name"] == "HarnessWK-v0.1.1-win64.zip"
+    assert asset is not None and asset["name"] == "GameDevHarness-v0.1.6-win64.zip"
 
     good_zip = tmp_path / "good.zip"
     with zipfile.ZipFile(good_zip, "w") as zf:
-        zf.writestr("HarnessWK/HarnessWK.exe", b"MZ-fake")
-        zf.writestr("HarnessWK/_internal/base.dll", b"dll")
+        zf.writestr("GameDevHarness/GameDevHarness.exe", b"MZ-fake")
+        zf.writestr("GameDevHarness/_internal/base.dll", b"dll")
     payload = safe_extract_zip(good_zip, tmp_path / "out_good")
-    assert (payload / "HarnessWK.exe").is_file()
+    assert (payload / "GameDevHarness.exe").is_file()
+
+    legacy_zip = tmp_path / "legacy.zip"
+    with zipfile.ZipFile(legacy_zip, "w") as zf:
+        zf.writestr("HarnessWK/HarnessWK.exe", b"MZ-legacy")
+        zf.writestr("HarnessWK/_internal/base.dll", b"dll")
+    legacy_payload = safe_extract_zip(legacy_zip, tmp_path / "out_legacy")
+    assert (legacy_payload / "HarnessWK.exe").is_file()
 
     bad_zip = tmp_path / "slip.zip"
     with zipfile.ZipFile(bad_zip, "w") as zf:
@@ -2562,27 +2579,27 @@ async def test_updater_api_check_and_download_flow(tmp_path: Path, monkeypatch: 
 
     fake_install = tmp_path / "install"
     fake_install.mkdir()
-    fake_exe = fake_install / "HarnessWK.exe"
+    fake_exe = fake_install / "GameDevHarness.exe"
     fake_exe.write_bytes(b"old-exe")
 
     def fake_release():
         return {
-            "tag_name": "v0.2.0",
-            "html_url": "https://github.com/isGf/HarnessWK/releases/tag/v0.2.0",
+            "tag_name": "v9.9.0",
+            "html_url": "https://github.com/isGf/GameDevHarness/releases/tag/v9.9.0",
             "body": "Bug fixes and improvements",
             "assets": [
                 {
-                    "name": "HarnessWK-v0.2.0-win64.zip",
+                    "name": "GameDevHarness-v9.9.0-win64.zip",
                     "size": 1024,
-                    "browser_download_url": "https://github.com/isGf/HarnessWK/releases/download/v0.2.0/HarnessWK-v0.2.0-win64.zip",
+                    "browser_download_url": "https://github.com/isGf/GameDevHarness/releases/download/v9.9.0/GameDevHarness-v9.9.0-win64.zip",
                 }
             ],
         }
 
     def fake_download(_url: str, dest: Path, on_progress) -> None:
         with zipfile.ZipFile(dest, "w") as zf:
-            zf.writestr("HarnessWK/HarnessWK.exe", b"new-exe")
-            zf.writestr("HarnessWK/_internal/mod.pyd", b"pyd")
+            zf.writestr("GameDevHarness/GameDevHarness.exe", b"new-exe")
+            zf.writestr("GameDevHarness/_internal/mod.pyd", b"pyd")
         size = dest.stat().st_size
         on_progress(size, size)
 
@@ -2598,7 +2615,7 @@ async def test_updater_api_check_and_download_flow(tmp_path: Path, monkeypatch: 
         assert res.status_code == 200
         data = res.json()
         assert data["has_update"] is True
-        assert data["latest_version"] == "0.2.0"
+        assert data["latest_version"] == "9.9.0"
         assert data["can_self_update"] is True
 
         # Cross-origin POST must be rejected
@@ -2617,7 +2634,7 @@ async def test_updater_api_check_and_download_flow(tmp_path: Path, monkeypatch: 
                 break
             await asyncio.sleep(0.05)
         assert final_state["state"] == "ready_to_restart"
-        assert final_state["version"] == "0.2.0"
+        assert final_state["version"] == "9.9.0"
 
 
 def test_updater_windows_powershell_swap_preserves_portable_data(tmp_path: Path) -> None:
@@ -2631,17 +2648,18 @@ def test_updater_windows_powershell_swap_preserves_portable_data(tmp_path: Path)
 
     from harness.desktop.updater import _apply_script_source
 
-    install_dir = tmp_path / "HarnessWK"
+    # Simulate upgrading cleanly from legacy HarnessWK.exe to GameDevHarness.exe while keeping portable .harnesswk
+    install_dir = tmp_path / "GameDevHarness"
     (install_dir / "_internal").mkdir(parents=True)
-    (install_dir / "HarnessWK.exe").write_bytes(b"OLD_EXE_V010")
+    (install_dir / "HarnessWK.exe").write_bytes(b"OLD_EXE_V015")
     (install_dir / "_internal" / "old.dll").write_bytes(b"OLD_DLL")
     (install_dir / ".harnesswk").mkdir()
     (install_dir / ".harnesswk" / "sessions.sqlite3").write_bytes(b"KEEP_ME")
 
     temp_root = tmp_path / "staging"
-    payload_dir = temp_root / "extracted" / "HarnessWK"
+    payload_dir = temp_root / "extracted" / "GameDevHarness"
     (payload_dir / "_internal").mkdir(parents=True)
-    (payload_dir / "HarnessWK.exe").write_bytes(b"NEW_EXE_V011")
+    (payload_dir / "GameDevHarness.exe").write_bytes(b"NEW_EXE_V016")
     (payload_dir / "_internal" / "new.dll").write_bytes(b"NEW_DLL")
 
     log_file = tmp_path / "update.log"
@@ -2653,6 +2671,8 @@ def test_updater_windows_powershell_swap_preserves_portable_data(tmp_path: Path)
         "payload_dir": str(payload_dir),
         "temp_root": str(temp_root),
         "log_file": str(log_file),
+        "new_exe_name": "GameDevHarness.exe",
+        "old_exe_name": "HarnessWK.exe",
         "skip_launch": True,
     }), encoding="utf-8")
     script_path.write_text(_apply_script_source(), encoding="utf-8-sig")
@@ -2667,7 +2687,8 @@ def test_updater_windows_powershell_swap_preserves_portable_data(tmp_path: Path)
         close_fds=True, creationflags=flags,
     )
     assert proc.wait(timeout=20) == 0
-    assert (install_dir / "HarnessWK.exe").read_bytes() == b"NEW_EXE_V011"
+    assert (install_dir / "GameDevHarness.exe").read_bytes() == b"NEW_EXE_V016"
+    assert not (install_dir / "HarnessWK.exe").exists()
     assert (install_dir / "_internal" / "new.dll").read_bytes() == b"NEW_DLL"
     assert not (install_dir / "_internal" / "old.dll").exists()
     assert (install_dir / ".harnesswk" / "sessions.sqlite3").read_bytes() == b"KEEP_ME"
@@ -2853,10 +2874,10 @@ def test_chat_link_api_open_reveal_and_security(tmp_path: Path, monkeypatch: pyt
 
         # External http/https link allowed, javascript: rejected
         r6 = client.post("/api/chat/link", headers=headers, json={
-            "action": "external", "href": "https://github.com/isGf/HarnessWK",
+            "action": "external", "href": "https://github.com/isGf/GameDevHarness",
         })
         assert r6.status_code == 200
-        assert urls == ["https://github.com/isGf/HarnessWK"]
+        assert urls == ["https://github.com/isGf/GameDevHarness"]
         r7 = client.post("/api/chat/link", headers=headers, json={
             "action": "external", "href": "javascript:alert(1)",
         })

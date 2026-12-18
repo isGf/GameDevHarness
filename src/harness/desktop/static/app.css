@@ -181,13 +181,20 @@ button:disabled { cursor: default; opacity: .55; }
   gap: 10px;
   margin: 0 7px 25px;
   color: var(--ink);
-  font-size: 1.0667rem;
+  font-size: 1rem;
   font-weight: 700;
   letter-spacing: -.035em;
+  white-space: nowrap;
+  min-width: 0;
+}
+.brand > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .brand-mark {
   display: grid;
   place-items: center;
+  flex: none;
   width: 26px;
   height: 26px;
   background: var(--action);

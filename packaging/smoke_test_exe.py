@@ -94,7 +94,7 @@ def test_server_and_assets(exe: Path) -> None:
                 if proc.poll() is not None:
                     log_path = Path(tmp) / ".harnesswk" / "desktop.log"
                     log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
-                    raise AssertionError(f"HarnessWK.exe exited early ({proc.returncode}). Log:\n{log_text}")
+                    raise AssertionError(f"GameDevHarness.exe exited early ({proc.returncode}). Log:\n{log_text}")
                 try:
                     with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1) as resp:
                         health = json.loads(resp.read().decode("utf-8"))
@@ -105,7 +105,7 @@ def test_server_and_assets(exe: Path) -> None:
 
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=2) as resp:
                 html = resp.read().decode("utf-8")
-                assert "HarnessWK" in html and "/static/app.js" in html
+                assert "GameDevHarness" in html and "/static/app.js" in html
 
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/static/app.js", timeout=2) as resp:
                 assert len(resp.read()) > 10_000
@@ -124,7 +124,7 @@ def test_server_and_assets(exe: Path) -> None:
 
 def main() -> None:
     if len(sys.argv) != 2:
-        raise SystemExit("Usage: smoke_test_exe.py <path-to-HarnessWK.exe>")
+        raise SystemExit("Usage: smoke_test_exe.py <path-to-GameDevHarness.exe>")
     exe = Path(sys.argv[1]).resolve()
     assert exe.is_file(), f"Not found: {exe}"
     tool_count = test_unity_relay(exe)

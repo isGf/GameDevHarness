@@ -11,9 +11,9 @@ FORBIDDEN_NAMES = {".harnesswk", ".env", "sessions.sqlite3", "desktop.log", "mcp
 
 def main() -> None:
     if len(sys.argv) < 2:
-        raise SystemExit("Usage: make_release_zip.py <dist/HarnessWK>")
+        raise SystemExit("Usage: make_release_zip.py <dist/GameDevHarness>")
     dist_dir = Path(sys.argv[1]).resolve()
-    if not dist_dir.is_dir() or not (dist_dir / "HarnessWK.exe").is_file():
+    if not dist_dir.is_dir() or not (dist_dir / "GameDevHarness.exe").is_file():
         raise SystemExit(f"Invalid dist directory: {dist_dir}")
 
     for path in dist_dir.rglob("*"):
@@ -23,7 +23,7 @@ def main() -> None:
     repo_root = Path(__file__).resolve().parent.parent
     version = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     stamp = datetime.date.today().strftime("%Y%m%d")
-    zip_path = dist_dir.parent / f"HarnessWK-v{version}-{stamp}-win64.zip"
+    zip_path = dist_dir.parent / f"GameDevHarness-v{version}-{stamp}-win64.zip"
     if zip_path.exists():
         zip_path.unlink()
 

@@ -1,12 +1,12 @@
-# HarnessWK
+# GameDevHarness
 
 **简体中文** | [English](README.en.md)
 
-HarnessWK 是一个本地运行的 AI Agent 桌面工具，搭配 VS、Rider 和 Unity 编辑器使用，主要面向日常任务级开发、多角色隔离和 Windows 下的 Unity 编辑器协同。
+GameDevHarness（原名 HarnessWK）是一个本地运行的 AI Agent 桌面工作台，搭配 VS、Rider、Unity 编辑器（以及后续计划扩展的 Blender 等 DCC 工具）使用，主要面向游戏与日常代码开发、多角色隔离以及 Windows 下的 Unity 编辑器协同。
 
 写这个工具的初衷很直接：把模型请求、工具调用、文件修改和上下文消耗都摊在明面上。改代码前能看 Diff，调 Unity 改场景前能看改动预览并点确认，跑久了或出错时也能回查每一轮到底发了什么、花了多少 Token、缓存有没有命中。它专注桌面端 Agent 编排和编辑器联动，不负责 IDE 内的行内代码补全或断点调试；适合已有 API 渠道、公司中转或本地模型，希望把上下文预算、提示词和审批权限握在自己手里的开发者。
 
-![HarnessWK 主界面与 Unity 工具面板](docs/images/overview-unity.jpg)
+![GameDevHarness 主界面与 Unity 工具面板](docs/images/overview-unity.jpg)
 
 ---
 
@@ -17,8 +17,8 @@ HarnessWK 是一个本地运行的 AI Agent 桌面工具，搭配 VS、Rider 和
 举个实际遇到的例子：
 > 手头有两个文件夹，一个是「写作」，一个是「开发」。之前为了写文章装了一个“去 AI 味”的 Skill，描述写着“用清晰、通俗、人性化的方式输出内容”。后来切到「开发」目录，只是问了一句“这段代码我看不懂，能不能用通俗易懂的方式讲一下”，模型就很可能把写作的 Skill 误加载进来。
 
-HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
-- **Agent 是人**：每个自建 Agent 代表一个具体角色（如“Unity 开发”“写作助手”），独立管理自己的系统提示词、Skill 副本、MCP 工具授权和长期记忆，互不干扰。
+GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
+- **Agent 是人**：每个自建 Agent 代表一个具体角色（如“Unity 开发”“Blender 资产”“写作助手”），独立管理自己的系统提示词、Skill 副本、MCP 工具授权和长期记忆，互不干扰。
 - **文件夹是工地**：项目目录本身只承载代码、资产状态和工作记录（如 `HarnessWK_WorkLog.md`）。
 
 使用过程就是**指派某个人去某个工地干活**——切到开发 Agent 进代码仓库，它只会带着开发的工具和技能工作，不会把写作或其他角色的 Skill 混进来。
@@ -100,14 +100,14 @@ HarnessWK 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路：
 ## 快速开始
 
 ### 方式一：使用 Windows 独立包（免装 Python）
-1. 从 [Releases](https://github.com/isGf/HarnessWK/releases) 下载最新的 `HarnessWK-v*-win64.zip` 并完整解压到本地目录。
-2. 双击 `HarnessWK.exe` 启动（首次运行如遇 Windows SmartScreen 拦截，点「更多信息」→「仍要运行」）。
+1. 从 [Releases](https://github.com/isGf/GameDevHarness/releases) 下载最新的 `GameDevHarness-v*-win64.zip` 并完整解压到本地目录。
+2. 双击 `GameDevHarness.exe` 启动（首次运行如遇 Windows SmartScreen 拦截，点「更多信息」→「仍要运行」）。
 3. 点击左下角 **「设置 → 模型」**：
    - 选择服务商，填好接口地址和 API Key（也支持填环境变量名）；
    - 点 **「获取模型列表」** 勾选添加（如果渠道不支持拉取列表，直接手动输入模型 ID 点「添加」）；
    - 选中模型点 **「测试连通性」**，如需传图或让模型看 Unity 视口截图，再点一次 **「测试识图」**；
-   - 按需设置思考强度和上下文预算，点 **「保存并应用」**。
-4. 后续可在 **「设置 → 关于」** 一键检查并从 GitHub Releases 自动下载更新（也支持手动覆盖程序文件夹）。用户数据默认存放在 `%LOCALAPPDATA%\HarnessWK\.harnesswk`（如需便携模式，在 `HarnessWK.exe` 同级新建一个空的 `.harnesswk` 文件夹即可）。
+   - 按需设置上下文预算，点 **「保存并应用」**（思考强度可在对话底部模型卡片内随时按模型切换）。
+4. 后续可在 **「设置 → 关于」** 一键检查并从 GitHub Releases 自动下载更新（也支持手动覆盖程序文件夹）。新安装默认把数据存放在 `%LOCALAPPDATA%\GameDevHarness\.harnesswk`；如果本机已有旧版 HarnessWK 数据（`%LOCALAPPDATA%\HarnessWK\.harnesswk`），启动后会自动沿用，无需迁移（如需便携模式，在 `GameDevHarness.exe` 同级新建一个空的 `.harnesswk` 文件夹即可）。
 
 ### 方式二：从源码运行（Python 3.11+）
 ```bash
@@ -128,7 +128,7 @@ harness
 
 ## 首次接入 Unity 项目（完整步骤）
 
-以下为从零开始把一个 Unity 项目接入 HarnessWK 的完整流程（目前支持 Windows）：
+以下为从零开始把一个 Unity 项目接入 GameDevHarness 的完整流程（目前支持 Windows）：
 
 1. **配置好模型**
    先在左下角 **「设置 → 模型」** 配好渠道并保存。如果打算用视口截图功能（`unity_capture_view`）让模型自己核对画面，记得对该模型点一次 **「测试识图」** 并保存。
@@ -136,7 +136,7 @@ harness
 2. **新建并切换到 Unity Agent（推荐用内置模板）**
    在左侧顶部点 **「+ 新建」**，模板选择 **「Unity 开发助手」**，确认名称和存放目录后点 **「创建」**。
    这一步会自动装好 `unity-development` 技能，并帮你注册且预授权本机 `Unity Editor（本机）` 的 31 个 MCP 工具（所有场景写入仍需先预览再审批）。
-   > 默认的 `Ha..wk Agent` 仅用于基础对话和普通文件操作，不支持挂载 MCP 工具；调用 Unity MCP 必须使用自建 Agent。
+   > 内置的 `默认 Agent` 仅用于基础对话和普通文件操作，不支持挂载 MCP 工具；调用 Unity MCP 必须使用自建 Agent。
 
 3. **按需微调提示词与权限（可选）**
    点左侧当前 Agent 下拉框右侧的齿轮图标打开 **「Agent 配置」**：
@@ -151,10 +151,10 @@ harness
    点击右上角 **「Unity」** 选项卡 → 点 **「安装 Unity MCP」**，将独立的嵌入式编辑器包安装到 Unity 项目的 `Packages/com.harnesswk.unity/` 目录（不污染 `Assets/`；如果你前面创建的是「空白 Agent」，这一步也会顺带替你注册本机 Unity MCP 连接并授权全部 31 个工具）。
 
 6. **切回 Unity 编译并检测连接**
-   用 Unity Editor 打开同一个项目，切到 Unity 窗口等待它导入并编译插件包（独立 `.asmdef` 程序集与业务脚本隔离）。再回到 HarnessWK，在 **「Unity」** 选项卡点 **「检测连接」**，顶部状态变为 **「Unity 已连接」** 即可开始协作。
+   用 Unity Editor 打开同一个项目，切到 Unity 窗口等待它导入并编译插件包（独立 `.asmdef` 程序集与业务脚本隔离）。再回到 GameDevHarness，在 **「Unity」** 选项卡点 **「检测连接」**，顶部状态变为 **「Unity 已连接」** 即可开始协作。
 
 7. **插件更新与团队 `.gitignore`**
-   后续升级 HarnessWK 后，如果插件有新版，右上角 **「Unity」** 选项卡会显示更新提示，点 **「更新 Unity MCP」** 即可自动同步更新（旧版位于 `Assets/HarnessWK/Editor/` 的工程也会自动迁移到 `Packages/com.harnesswk.unity/` 并清理旧目录）。团队协作建议把插件包和个人开发日志加入 `.gitignore`：
+   后续升级 GameDevHarness 后，如果插件有新版，右上角 **「Unity」** 选项卡会显示更新提示，点 **「更新 Unity MCP」** 即可自动同步更新（旧版位于 `Assets/HarnessWK/Editor/` 的工程也会自动迁移到 `Packages/com.harnesswk.unity/` 并清理旧目录）。团队协作建议把插件包和个人开发日志加入 `.gitignore`：
    ```gitignore
    Packages/com.harnesswk.unity/
    HarnessWK_WorkLog.md

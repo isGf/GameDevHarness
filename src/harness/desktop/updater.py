@@ -1,4 +1,4 @@
-"""Self-contained GitHub Releases updater for HarnessWK Windows standalone builds."""
+"""Self-contained GitHub Releases updater for GameDevHarness Windows standalone builds."""
 
 from __future__ import annotations
 
@@ -20,7 +20,9 @@ import httpx
 
 from harness import __version__
 
-GITHUB_REPO = "isGf/HarnessWK"
+GITHUB_REPO = "isGf/GameDevHarness"
+EXECUTABLE_NAMES = ("GameDevHarness.exe", "HarnessWK.exe")
+_EXECUTABLE_NAMES_LOWER = {name.lower() for name in EXECUTABLE_NAMES}
 RELEASES_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE_URL = f"https://github.com/{GITHUB_REPO}/releases"
 _ALLOWED_EXACT_HOSTS = {
@@ -81,14 +83,22 @@ def select_windows_asset(assets: list[dict[str, Any]]) -> dict[str, Any] | None:
     return zips[0]
 
 
+def _payload_executable(payload_dir: Path) -> Path | None:
+    for name in EXECUTABLE_NAMES:
+        candidate = payload_dir / name
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def can_self_update() -> tuple[bool, str]:
     if os.name != "nt":
         return False, "一键自动更新目前仅支持 Windows 独立包。"
     if not getattr(sys, "frozen", False):
         return False, "当前为源码运行模式，请使用 git pull 更新，或前往 GitHub Releases 下载独立包。"
     exe = Path(sys.executable).resolve()
-    if exe.name.lower() != "harnesswk.exe":
-        return False, "当前运行入口不是 HarnessWK.exe，暂不支持自动替换。"
+    if exe.name.lower() not in _EXECUTABLE_NAMES_LOWER:
+        return False, "当前运行入口不是 GameDevHarness.exe，暂不支持自动替换。"
     return True, ""
 
 
@@ -99,7 +109,7 @@ def _check_install_dir_writable(install_dir: Path) -> None:
         probe.unlink(missing_ok=True)
     except OSError as exc:
         raise ValueError(
-            f"程序目录没有写入权限（{install_dir}），请将 HarnessWK 解压到普通目录或以管理员身份运行。"
+            f"程序目录没有写入权限（{install_dir}），请将 GameDevHarness 解压到普通目录或以管理员身份运行。"
         ) from exc
 
 
@@ -116,13 +126,13 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path) -> Path:
                 raise ValueError(f"更新压缩包包含非法路径：{info.filename}")
         archive.extractall(dest_root)
 
-    candidates = [dest_root / "HarnessWK", dest_root]
+    candidates = [dest_root / "GameDevHarness", dest_root / "HarnessWK", dest_root]
     for candidate in candidates:
-        exe = candidate / "HarnessWK.exe"
+        exe = _payload_executable(candidate)
         internal = candidate / "_internal"
-        if exe.is_file() and internal.is_dir():
+        if exe is not None and internal.is_dir():
             return candidate
-    raise ValueError("更新压缩包结构不完整（缺少 HarnessWK.exe 或 _internal 目录）。")
+    raise ValueError("更新压缩包结构不完整（缺少 GameDevHarness.exe 或 _internal 目录）。")
 
 
 def _apply_script_source() -> str:
@@ -137,6 +147,8 @@ $payloadDir = [string]$plan.payload_dir
 $tempRoot = [string]$plan.temp_root
 $logFile = [string]$plan.log_file
 $skipLaunch = [bool]$plan.skip_launch
+$newExeName = if ($plan.PSObject.Properties['new_exe_name'] -and $plan.new_exe_name) { [string]$plan.new_exe_name } else { 'GameDevHarness.exe' }
+$oldExeName = if ($plan.PSObject.Properties['old_exe_name'] -and $plan.old_exe_name) { [string]$plan.old_exe_name } else { 'GameDevHarness.exe' }
 $backupDir = Join-Path (Split-Path -Parent $installDir) ('.harnesswk-update-backup-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 
 function Write-Log([string]$msg) {
@@ -185,7 +197,7 @@ if ($oldPid -gt 0 -and -not (Wait-Exit $oldPid 30000)) {
 # Wait briefly for any helper child processes (e.g. --unity-relay) launched from the same directory
 $normInstall = $installDir.TrimEnd('\').ToLowerInvariant()
 for ($w = 0; $w -lt 20; $w++) {
-    $others = Get-Process -Name 'HarnessWK' -ErrorAction SilentlyContinue | Where-Object {
+    $others = Get-Process -Name 'GameDevHarness','HarnessWK' -ErrorAction SilentlyContinue | Where-Object {
         try { $_.Path -and $_.Path.ToLowerInvariant().StartsWith($normInstall + '\') } catch { $false }
     }
     if (-not $others) { break }
@@ -211,7 +223,11 @@ try {
     }
     Write-Log "Update applied successfully."
     if (-not $skipLaunch) {
-        $newExe = Join-Path $installDir 'HarnessWK.exe'
+        $newExe = Join-Path $installDir $newExeName
+        if (-not (Test-Path -LiteralPath $newExe)) {
+            $fallbackExe = Join-Path $installDir 'HarnessWK.exe'
+            if (Test-Path -LiteralPath $fallbackExe) { $newExe = $fallbackExe }
+        }
         Write-Log "Launching new executable: $newExe"
         Start-Process -FilePath $newExe -WorkingDirectory $installDir
     }
@@ -233,7 +249,11 @@ try {
     try { Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue } catch {}
     Write-Log "Rollback complete."
     if (-not $skipLaunch) {
-        $oldExe = Join-Path $installDir 'HarnessWK.exe'
+        $oldExe = Join-Path $installDir $oldExeName
+        if (-not (Test-Path -LiteralPath $oldExe)) {
+            $fallbackOld = Join-Path $installDir 'HarnessWK.exe'
+            if (Test-Path -LiteralPath $fallbackOld) { $oldExe = $fallbackOld }
+        }
         if (Test-Path -LiteralPath $oldExe) {
             try { Start-Process -FilePath $oldExe -WorkingDirectory $installDir } catch {}
         }
@@ -278,7 +298,7 @@ class DesktopUpdater:
         latest_url = f"https://github.com/{self.repo}/releases/latest"
         response = await client.get(
             latest_url,
-            headers={"Accept": "application/json", "User-Agent": f"HarnessWK/{self.current_version}"},
+            headers={"Accept": "application/json", "User-Agent": f"GameDevHarness/{self.current_version}"},
         )
         if response.status_code == 404:
             return {}
@@ -299,7 +319,7 @@ class DesktopUpdater:
 
         assets: list[dict[str, Any]] = []
         assets_url = f"https://github.com/{self.repo}/releases/expanded_assets/{tag}"
-        assets_resp = await client.get(assets_url, headers={"User-Agent": f"HarnessWK/{self.current_version}"})
+        assets_resp = await client.get(assets_url, headers={"User-Agent": f"GameDevHarness/{self.current_version}"})
         if assets_resp.status_code == 200:
             hrefs = re.findall(r'href="([^"]*/releases/download/[^"]*\.zip)"', assets_resp.text)
             seen: set[str] = set()
@@ -328,7 +348,7 @@ class DesktopUpdater:
         url = f"https://api.github.com/repos/{self.repo}/releases/latest"
         headers = {
             "Accept": "application/vnd.github+json",
-            "User-Agent": f"HarnessWK/{self.current_version}",
+            "User-Agent": f"GameDevHarness/{self.current_version}",
         }
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True, trust_env=True) as client:
             response = await client.get(url, headers=headers)
@@ -444,7 +464,7 @@ class DesktopUpdater:
                 if asyncio.iscoroutine(result):
                     await result
             else:
-                headers = {"User-Agent": f"HarnessWK/{self.current_version}"}
+                headers = {"User-Agent": f"GameDevHarness/{self.current_version}"}
                 async with httpx.AsyncClient(
                     timeout=httpx.Timeout(connect=20.0, read=60.0, write=20.0, pool=20.0),
                     follow_redirects=True,
@@ -503,10 +523,12 @@ class DesktopUpdater:
             raise ValueError(reason)
         if self._state.get("state") != "ready_to_restart" or self._payload_dir is None or self._temp_root is None:
             raise ValueError("更新包尚未准备就绪，请先下载更新。")
-        if not (self._payload_dir / "HarnessWK.exe").is_file():
+        new_exe = _payload_executable(self._payload_dir)
+        if new_exe is None:
             raise ValueError("临时更新包已失效，请重新下载。")
 
-        install_dir = Path(sys.executable).resolve().parent
+        current_exe = Path(sys.executable).resolve()
+        install_dir = current_exe.parent
         _check_install_dir_writable(install_dir)
 
         plan_path = self._temp_root / "update_plan.json"
@@ -517,6 +539,8 @@ class DesktopUpdater:
             "payload_dir": str(self._payload_dir),
             "temp_root": str(self._temp_root),
             "log_file": str(self.storage_root / "update.log"),
+            "new_exe_name": new_exe.name,
+            "old_exe_name": current_exe.name,
             "skip_launch": False,
         }
         plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2), encoding="utf-8")

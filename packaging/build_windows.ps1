@@ -53,9 +53,9 @@ if (-not $SkipTests) {
     Write-Host "[2/6] Skipping pytest (-SkipTests)."
 }
 
-$IconPath = Join-Path $PSScriptRoot "HarnessWK.ico"
+$IconPath = Join-Path $PSScriptRoot "GameDevHarness.ico"
 if (-not (Test-Path $IconPath)) {
-    Write-Host "[3/6] Generating HarnessWK.ico..."
+    Write-Host "[3/6] Generating GameDevHarness.ico..."
     & $Python (Join-Path $PSScriptRoot "generate_icon.py")
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to generate icon."
@@ -64,25 +64,25 @@ if (-not (Test-Path $IconPath)) {
     Write-Host "[3/6] Icon exists: $IconPath"
 }
 
-Write-Host "[4/6] Building dist\HarnessWK\HarnessWK.exe..."
-& $Python -m PyInstaller --noconfirm --clean (Join-Path $PSScriptRoot "HarnessWK.spec")
+Write-Host "[4/6] Building dist\GameDevHarness\GameDevHarness.exe..."
+& $Python -m PyInstaller --noconfirm --clean (Join-Path $PSScriptRoot "GameDevHarness.spec")
 if ($LASTEXITCODE -ne 0) {
     throw "PyInstaller build failed."
 }
 
-$DistDir = Join-Path $RepoRoot "dist\HarnessWK"
-$ExePath = Join-Path $DistDir "HarnessWK.exe"
+$DistDir = Join-Path $RepoRoot "dist\GameDevHarness"
+$ExePath = Join-Path $DistDir "GameDevHarness.exe"
 if (-not (Test-Path $ExePath)) {
     throw "Expected executable not found: $ExePath"
 }
 
-Write-Host "[5/6] Running post-build smoke tests on HarnessWK.exe..."
+Write-Host "[5/6] Running post-build smoke tests on GameDevHarness.exe..."
 & $Python (Join-Path $PSScriptRoot "smoke_test_exe.py") $ExePath
 if ($LASTEXITCODE -ne 0) {
     throw "Post-build smoke test failed."
 }
 
-# Add user-facing quickstart guide beside HarnessWK.exe (UTF-8 with BOM for Windows Notepad)
+# Add user-facing quickstart guide beside GameDevHarness.exe (UTF-8 with BOM for Windows Notepad)
 $ReadmeSrc = Join-Path $PSScriptRoot "release_readme.txt"
 if (Test-Path $ReadmeSrc) {
     $ReadmeDst = Join-Path $DistDir "使用说明.txt"

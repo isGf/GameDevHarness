@@ -10,7 +10,7 @@ Transports:
 
 Deliberately dependency-free apart from httpx (already a project
 dependency): MCP is just JSON-RPC, and a small client keeps the
-harness transparent — the same design goal as the rest of HarnessWK.
+harness transparent — the same design goal as the rest of GameDevHarness.
 
 Implements initialization, tool discovery and tool calls.
 """
@@ -26,12 +26,13 @@ from typing import Any
 
 import httpx
 
+from harness import __version__
 from harness.mcp.config import McpServerConfig, expand_command_value
 
 PROTOCOL_VERSION = "2025-11-25"
 SUPPORTED_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", PROTOCOL_VERSION}
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-CLIENT_INFO = {"name": "HarnessWK", "version": "0.1.0"}
+CLIENT_INFO = {"name": "GameDevHarness", "version": __version__}
 
 
 @dataclass

@@ -41,7 +41,7 @@ class SafetyPolicy:
                     f"Path '{raw_path}' resolves outside workspace '{self.workspace_root}'"
                 ) from exc
         if any(resolved.is_relative_to(root) for root in self.excluded_roots):
-            raise PermissionError(f"Path '{raw_path}' is in private HarnessWK storage")
+            raise PermissionError(f"Path '{raw_path}' is in private GameDevHarness storage")
         return resolved
 
     def requires_approval(

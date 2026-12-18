@@ -1,4 +1,4 @@
-"""Built-in Unity STDIO relay. The project root is supplied by HarnessWK."""
+"""Built-in Unity STDIO relay. The project root is supplied by GameDevHarness."""
 
 from __future__ import annotations
 
@@ -520,7 +520,7 @@ def _connect_pipe(project: Path, *, retry_seconds: float = 0.0) -> BinaryIO:
                 raise ValueError(
                     "当前未检测到活跃的 Unity 编辑器连接（可能未打开项目，或正在编译/域重载中），请确认 Unity 已打开且编译完成后重试。"
                 ) from exc
-            raise ValueError("请打开这个 Unity 项目，安装 HarnessWK 编辑器插件并等待编译完成。") from exc
+            raise ValueError("请打开这个 Unity 项目，安装 GameDevHarness 编辑器插件并等待编译完成。") from exc
 
         if _is_reloading_marker(raw_text):
             saw_reloading = True

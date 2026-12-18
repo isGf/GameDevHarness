@@ -234,7 +234,7 @@ class DesktopWebSocketSession:
             ),
             "data_path": str(self.session_store.path),
             "app_info": {
-                "name": "HarnessWK",
+                "name": "GameDevHarness",
                 "version": __version__,
                 "runtime": "Windows 独立包" if getattr(sys, "frozen", False) else "源码模式",
                 "python": platform.python_version(),
@@ -683,7 +683,7 @@ class DesktopWebSocketSession:
                                     user_task=task_text,
                                     assistant_reply=event.final_text,
                                     model=current.model,
-                                    agent_name=run.agent.name if run.agent else "Ha..wk Agent",
+                                    agent_name=run.agent.name if run.agent else "默认 Agent",
                                     session_title=title,
                                     run_events=task_events,
                                 )

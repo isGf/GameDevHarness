@@ -51,7 +51,10 @@ def resolve_default_workspace(explicit: str | None) -> Path:
         return Path(explicit).resolve()
     if not _is_frozen():
         return Path(".").resolve()
-    env_override = os.environ.get("HARNESSWK_DATA_DIR", "").strip()
+    env_override = (
+        os.environ.get("GAMEDEVHARNESS_DATA_DIR", "").strip()
+        or os.environ.get("HARNESSWK_DATA_DIR", "").strip()
+    )
     if env_override:
         root = Path(env_override).expanduser().resolve()
         root.mkdir(parents=True, exist_ok=True)
@@ -60,9 +63,12 @@ def resolve_default_workspace(explicit: str | None) -> Path:
     if (exe_dir / ".harnesswk").is_dir():
         return exe_dir
     base = Path(os.environ.get("LOCALAPPDATA") or Path.home())
-    root = (base / "HarnessWK").resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+    preferred = (base / "GameDevHarness").resolve()
+    legacy = (base / "HarnessWK").resolve()
+    if not (preferred / ".harnesswk").is_dir() and (legacy / ".harnesswk").is_dir():
+        return legacy
+    preferred.mkdir(parents=True, exist_ok=True)
+    return preferred
 
 
 def _configure_windowed_streams(workspace_root: Path) -> None:
@@ -112,7 +118,7 @@ def main() -> None:
     if _dispatch_internal_subcommand(sys.argv):
         return
 
-    parser = argparse.ArgumentParser(description="HarnessWK Desktop App")
+    parser = argparse.ArgumentParser(description="GameDevHarness Desktop App")
     parser.add_argument("--workspace", default=None, help="Workspace / data root directory path")
     parser.add_argument(
         "--provider",
@@ -156,7 +162,7 @@ def main() -> None:
     url = f"http://{host}:{port}"
 
     if args.no_window:
-        print(f"HarnessWK server running at {url}", flush=True)
+        print(f"GameDevHarness server running at {url}", flush=True)
         try:
             while True:
                 time.sleep(1)
@@ -164,7 +170,7 @@ def main() -> None:
             return
 
     if args.browser:
-        print(f"HarnessWK Web UI running at {url}")
+        print(f"GameDevHarness Web UI running at {url}")
         webbrowser.open(url)
         try:
             while True:
@@ -175,7 +181,7 @@ def main() -> None:
     try:
         import webview
 
-        window = webview.create_window("HarnessWK", url, width=1200, height=820, min_size=(780, 580))
+        window = webview.create_window("GameDevHarness", url, width=1200, height=820, min_size=(780, 580))
 
         def choose_folder() -> str:
             if window.get_current_url() not in {url, url + "/"}:

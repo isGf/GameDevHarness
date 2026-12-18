@@ -29,7 +29,7 @@ from harness.tools.registry import ToolRegistry
 from harness.tools.shell import register_shell_tools
 
 DEFAULT_SYSTEM_PROMPT = (
-    "You are HarnessWK, a precise, transparent AI coding and personal assistant. "
+    "You are GameDevHarness, a precise, transparent AI coding and game development assistant. "
     "Use the provided tools to inspect files, edit code, and run commands when needed. "
     "Never fabricate file contents or command results. Keep responses concise and accurate."
 )
@@ -87,7 +87,7 @@ async def interactive_chat(loop: AgentLoop, trace: TraceLogger) -> None:
     console = Console()
     console.print(
         Panel(
-            f"[bold green]HarnessWK[/] ready.\n"
+            f"[bold green]GameDevHarness[/] ready.\n"
             f"Model: [cyan]{loop.provider.model}[/] | Workspace: [cyan]{loop.policy.workspace_root}[/]\n"
             f"Trace: [dim]{trace.file_path}[/]\n"
             f"Commands: [bold]/clear[/], [bold]/trace[/], [bold]/exit[/]",
@@ -146,7 +146,7 @@ async def interactive_chat(loop: AgentLoop, trace: TraceLogger) -> None:
 
 def main() -> None:
     load_dotenv()
-    parser = argparse.ArgumentParser(description="HarnessWK CLI")
+    parser = argparse.ArgumentParser(description="GameDevHarness CLI")
     parser.add_argument(
         "--provider",
         default=os.getenv("HARNESS_PROVIDER", "openai"),

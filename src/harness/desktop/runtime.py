@@ -103,7 +103,7 @@ def parse_attachments(raw: Any) -> list[Attachment]:
                 if exc.name != "PIL":
                     raise
                 raise ValueError(
-                    "图片附件需要 Pillow。请在运行 HarnessWK 的 Python 环境中执行 python -m pip install Pillow。"
+                    "图片附件需要 Pillow。请在运行 GameDevHarness 的 Python 环境中执行 python -m pip install Pillow。"
                 ) from exc
             if len(part.data) > 4 * ((remaining + 2) // 3):
                 raise ValueError("每条消息的附件合计最多 4 MiB。")
@@ -986,7 +986,7 @@ def build_session_loop(
     else:
         @registry.register(
             "read_harnesswk_support",
-            "Load the built-in HarnessWK desktop product support skill and usage guide.",
+            "Load the built-in GameDevHarness desktop product support skill and usage guide.",
             ProductSupportRequest,
         )
         def read_harnesswk_support(_args: ProductSupportRequest) -> str:
@@ -995,10 +995,10 @@ def build_session_loop(
             return manifest + "\n\n" + guide
 
         prompt.append(
-            "The current session uses the built-in Ha..wk Agent. Its permission controls are per session "
+            "The current session uses the built-in default Agent (默认 Agent). Its permission controls are per session "
             "under Settings > Permissions. The sidebar Agent configuration and its Runtime Permissions tab "
             "are available only for user-created Agents. "
-            "For questions about using or troubleshooting the HarnessWK desktop app, call "
+            "For questions about using or troubleshooting the GameDevHarness desktop app, call "
             "read_harnesswk_support before answering. It returns both the built-in skill and its usage guide. "
             "Use the guide directly without making a second skill call. For ordinary tasks such as creating "
             "a local file, do not load the guide unless the user also asks a question about the app itself."

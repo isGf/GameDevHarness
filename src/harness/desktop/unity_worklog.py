@@ -8,8 +8,8 @@ from typing import Any
 
 WORKLOG_FILENAME = "HarnessWK_WorkLog.md"
 _WORKLOG_HEADER = (
-    "# HarnessWK Unity 开发工作日志\n\n"
-    "> 本文件由 HarnessWK 在完成 Unity 代码或场景改动后自动维护（最新记录在最上方），"
+    "# GameDevHarness Unity 开发工作日志\n\n"
+    "> 本文件由 GameDevHarness 在完成 Unity 代码或场景改动后自动维护（最新记录在最上方），"
     "用于帮助 Unity 开发人员快速理解 AI 做了什么、改动了哪些脚本与场景对象，以及如何核对和接手。\n"
 )
 
@@ -153,7 +153,7 @@ def record_unity_worklog(
     entry_lines = [
         f"## [{now}] {heading}",
         "",
-        f"- **执行 Agent**：{agent_name or 'Ha..wk Agent'}（模型：`{model}`）",
+        f"- **执行 Agent**：{agent_name or '默认 Agent'}（模型：`{model}`）",
         f"- **任务需求**：{task_clean}",
     ]
 
@@ -204,7 +204,7 @@ def record_unity_worklog(
         idx = raw.find(marker)
         if idx != -1:
             existing_body = raw[idx + 1 :]
-        elif not raw.startswith("# HarnessWK Unity"):
+        elif not (raw.startswith("# GameDevHarness Unity") or raw.startswith("# HarnessWK Unity")):
             existing_body = raw
 
     full_text = _WORKLOG_HEADER + "\n" + block + existing_body

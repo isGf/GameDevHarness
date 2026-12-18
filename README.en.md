@@ -1,12 +1,12 @@
-# HarnessWK
+# GameDevHarness
 
 [简体中文](README.md) | **English**
 
-HarnessWK is a local AI Agent desktop workbench designed to run alongside Visual Studio, Rider, and the Unity Editor. It focuses on task-level development, role-based Agent isolation, and Windows Unity Editor collaboration.
+GameDevHarness (formerly *HarnessWK*) is a local AI Agent desktop workbench designed to run alongside Visual Studio, Rider, the Unity Editor (and future DCC workflows such as Blender). It focuses on game and software development, role-based Agent isolation, and Windows Unity Editor collaboration.
 
-The goal is straightforward: keep every model request, tool call, file edit, and token cost transparent. You can review diffs before code edits are written, inspect a live preview and approve changes before anything touches a Unity scene, and trace every turn afterward—including exact prompts, token usage, and prompt-cache hit rates. HarnessWK focuses on desktop Agent orchestration and editor integration alongside your IDE (which continues to handle inline completion and breakpoint debugging). It is built for developers who already have API keys, team gateways, or local models and want direct control over context budgets, prompts, and tool permissions.
+The goal is straightforward: keep every model request, tool call, file edit, and token cost transparent. You can review diffs before code edits are written, inspect a live preview and approve changes before anything touches a Unity scene, and trace every turn afterward—including exact prompts, token usage, and prompt-cache hit rates. GameDevHarness focuses on desktop Agent orchestration and editor integration alongside your IDE (which continues to handle inline completion and breakpoint debugging). It is built for developers who already have API keys, team gateways, or local models and want direct control over context budgets, prompts, and tool permissions.
 
-![HarnessWK Main Workbench and Unity Tools Panel](docs/images/overview-unity.jpg)
+![GameDevHarness Main Workbench and Unity Tools Panel](docs/images/overview-unity.jpg)
 
 ---
 
@@ -17,15 +17,15 @@ Most project-centric AI workbenches (such as Codex, WorkBuddy, or Qoder) share i
 A concrete example:
 > Suppose you have two folders: **Writing** and **Development**. For writing tasks, you installed a "de-AI prose" skill whose description says *"produce clear, natural, human-friendly explanations"*. Later, while working inside the **Development** folder, you ask *"I don't understand this code—can you explain it in plain terms?"* The model can easily trigger the writing skill in the middle of a coding session.
 
-Inspired by QwenPaw's **Agent-first** model, HarnessWK separates the worker from the workspace:
-- **An Agent is a role**: Each custom Agent represents a distinct role (for example, *Unity Developer* or *Technical Writer*) with its own system instructions, local copy of Skills, MCP tool grants, and long-term memory.
+Inspired by QwenPaw's **Agent-first** model, GameDevHarness separates the worker from the workspace:
+- **An Agent is a role**: Each custom Agent represents a distinct role (for example, *Unity Developer*, *Blender Artist*, or *Technical Writer*) with its own system instructions, local copy of Skills, MCP tool grants, and long-term memory.
 - **A folder is a job site**: The project directory holds source code, assets, and project work logs (such as `HarnessWK_WorkLog.md`).
 
-Working with HarnessWK means assigning a specific Agent to a specific directory—when you point your Unity Agent at a codebase, it only brings development tools and skills with it.
+Working with GameDevHarness means assigning a specific Agent to a specific directory—when you point your Unity Agent at a codebase, it only brings development tools and skills with it.
 
 ![Per-Agent MCP Tools and Runtime Permissions](docs/images/agent-mcp-config.jpg)
 
-The same isolation principle applies to Unity integration. HarnessWK's built-in Unity MCP uses a **STDIO relay + Windows Named Pipe bound to each Unity project path**, served natively inside Unity via .NET `NamedPipeServerStream`:
+The same isolation principle applies to Unity integration. GameDevHarness's built-in Unity MCP uses a **STDIO relay + Windows Named Pipe bound to each Unity project path**, served natively inside Unity via .NET `NamedPipeServerStream`:
 - **No port conflicts across multiple Unity projects**: Each open Unity Editor binds its own pipe automatically—no manual port numbers and no risk of sending Project A's edits to Project B.
 - **Zero external runtime dependencies**: No Node.js, `uv`, or separate daemon is required for Unity communication. External shared services remain supported via Streamable HTTP MCP.
 
@@ -102,14 +102,14 @@ When the session workspace is set to a Unity project root, a **Unity** tab appea
 > Note: The desktop UI labels are currently in Chinese; English translations are shown alongside the UI labels below.
 
 ### Option 1: Windows Standalone Package (No Python Required)
-1. Download the latest `HarnessWK-v*-win64.zip` from [GitHub Releases](https://github.com/isGf/HarnessWK/releases) and extract it to a local folder.
-2. Launch `HarnessWK.exe` (if Windows SmartScreen prompts on first run, choose **More info** → **Run anyway**).
+1. Download the latest `GameDevHarness-v*-win64.zip` from [GitHub Releases](https://github.com/isGf/GameDevHarness/releases) and extract it to a local folder.
+2. Launch `GameDevHarness.exe` (if Windows SmartScreen prompts on first run, choose **More info** → **Run anyway**).
 3. Open **Settings → Models** (`设置 → 模型`) in the bottom-left corner:
    - Choose a provider, enter the API base URL and API key (or an environment variable name);
    - Click **Fetch Models** (`获取模型列表`) to select models (or manually enter a model ID and click **Add**);
    - Click **Test Connection** (`测试连通性`), and if you plan to send images or inspect Unity viewport captures, also click **Test Vision** (`测试识图`);
-   - Adjust reasoning effort and context budget as needed, then click **Save & Apply** (`保存并应用`).
-4. Future releases can be downloaded and applied in one click from **Settings → About** (`设置 → 关于`). User data is stored under `%LOCALAPPDATA%\HarnessWK\.harnesswk` by default (for portable mode, create an empty `.harnesswk` folder next to `HarnessWK.exe`).
+   - Adjust context budget as needed, then click **Save & Apply** (`保存并应用`). Reasoning effort can be switched anytime per model inside the composer model card.
+4. Future releases can be downloaded and applied in one click from **Settings → About** (`设置 → 关于`). Fresh installs store user data under `%LOCALAPPDATA%\GameDevHarness\.harnesswk`; existing HarnessWK installs (`%LOCALAPPDATA%\HarnessWK\.harnesswk`) are automatically reused without manual migration (for portable mode, create an empty `.harnesswk` folder next to `GameDevHarness.exe`).
 
 ### Option 2: Run from Source (Python 3.11+)
 ```bash
@@ -136,7 +136,7 @@ harness
 2. **Create and switch to a Unity Agent**
    Click **+ New** (`+ 新建`) at the top-left, choose the **Unity Development Assistant** (`Unity 开发助手`) template, confirm the name and storage folder, and click **Create** (`创建`).
    This automatically installs the `unity-development` skill and pre-authorizes all 31 built-in `Unity Editor（本机）` MCP tools (all scene writes still require preview + approval).
-   > The built-in `Ha..wk Agent` is intended for general chat and ordinary file work and does not attach MCP servers. Always use a custom Agent for Unity MCP.
+   > The built-in **Default Agent** (`默认 Agent`) is intended for general chat and ordinary file work and does not attach MCP servers. Always use a custom Agent for Unity MCP.
 
 3. **Tune instructions and permissions (Optional)**
    Click the gear icon next to the Agent selector to open **Agent Configuration** (`Agent 配置`):
@@ -151,10 +151,10 @@ harness
    Open the **Unity** tab and click **Install Unity MCP** (`安装 Unity MCP`). This installs the embedded UPM package into `Packages/com.harnesswk.unity/` without touching `Assets/`.
 
 6. **Compile in Unity and verify the connection**
-   Open the same project in the Unity Editor and wait for script compilation to finish. Return to HarnessWK and click **Test Connection** (`检测连接`) in the **Unity** tab—the header badge will switch to **Unity Connected** (`Unity 已连接`).
+   Open the same project in the Unity Editor and wait for script compilation to finish. Return to GameDevHarness and click **Test Connection** (`检测连接`) in the **Unity** tab—the header badge will switch to **Unity Connected** (`Unity 已连接`).
 
 7. **Plugin updates & `.gitignore`**
-   After upgrading HarnessWK, if a newer editor plugin is bundled, click **Update Unity MCP** (`更新 Unity MCP`) in the **Unity** tab (legacy `Assets/HarnessWK/Editor/` installs are migrated and cleaned automatically). For team repositories, add the embedded plugin and local work log to `.gitignore`:
+   After upgrading GameDevHarness, if a newer editor plugin is bundled, click **Update Unity MCP** (`更新 Unity MCP`) in the **Unity** tab (legacy `Assets/HarnessWK/Editor/` installs are migrated and cleaned automatically). For team repositories, add the embedded plugin and local work log to `.gitignore`:
    ```gitignore
    Packages/com.harnesswk.unity/
    HarnessWK_WorkLog.md

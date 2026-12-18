@@ -59,7 +59,7 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
     @app.post("/api/mcp")
     async def configure_mcp(request: Request, payload: dict[str, Any]) -> JSONResponse:
         if request.url.hostname not in {"127.0.0.1", "localhost", "::1"} or not valid_local_origin(request):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+            return JSONResponse({"error": "此操作仅限本地 GameDevHarness 界面。"}, status_code=403)
         try:
             configs = load_mcp_config(ctx.mcp_path)
             action = payload.get("action")
@@ -227,7 +227,7 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
     @app.get("/api/media/{filename}", response_model=None)
     async def get_media(request: Request, filename: str, agent: str = "") -> FileResponse | JSONResponse:
         if not _is_local_request(request):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+            return JSONResponse({"error": "此操作仅限本地 GameDevHarness 界面。"}, status_code=403)
         if not _MEDIA_FILE_RE.fullmatch(filename):
             return JSONResponse({"error": "无效的媒体文件名。"}, status_code=400)
         if agent:
@@ -250,7 +250,7 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
     @app.post("/api/chat/link")
     async def handle_chat_link(request: Request, payload: dict[str, Any]) -> JSONResponse:
         if not _is_local_request(request, require_origin=True):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+            return JSONResponse({"error": "此操作仅限本地 GameDevHarness 界面。"}, status_code=403)
         action = str(payload.get("action") or "").strip().lower()
         href = str(payload.get("href") or "").strip()
         if action == "external":
@@ -282,7 +282,7 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
     @app.get("/api/update/check")
     async def check_update(request: Request) -> JSONResponse:
         if not _is_local_request(request):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+            return JSONResponse({"error": "此操作仅限本地 GameDevHarness 界面。"}, status_code=403)
         if ctx.updater is None:
             return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
         try:
@@ -300,7 +300,7 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
     @app.get("/api/update/status")
     async def update_status(request: Request) -> JSONResponse:
         if not _is_local_request(request):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+            return JSONResponse({"error": "此操作仅限本地 GameDevHarness 界面。"}, status_code=403)
         if ctx.updater is None:
             return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
         return JSONResponse(ctx.updater.status())
@@ -308,7 +308,7 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
     @app.post("/api/update/start")
     async def start_update(request: Request) -> JSONResponse:
         if not _is_local_request(request, require_origin=True):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+            return JSONResponse({"error": "此操作仅限本地 GameDevHarness 界面。"}, status_code=403)
         if ctx.updater is None:
             return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
         try:
@@ -324,7 +324,7 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
     @app.post("/api/update/apply")
     async def apply_update(request: Request) -> JSONResponse:
         if not _is_local_request(request, require_origin=True):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+            return JSONResponse({"error": "此操作仅限本地 GameDevHarness 界面。"}, status_code=403)
         if ctx.updater is None:
             return JSONResponse({"error": "更新模块未初始化。"}, status_code=500)
         try:
@@ -336,7 +336,7 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
     @app.post("/api/update/open-release")
     async def open_release_page(request: Request, payload: dict[str, Any]) -> JSONResponse:
         if not _is_local_request(request, require_origin=True):
-            return JSONResponse({"error": "此操作仅限本地 HarnessWK 界面。"}, status_code=403)
+            return JSONResponse({"error": "此操作仅限本地 GameDevHarness 界面。"}, status_code=403)
         raw_url = str(payload.get("url") or "").strip()
         parsed = urlsplit(raw_url)
         if parsed.scheme != "https" or (parsed.hostname or "").lower() != "github.com":
