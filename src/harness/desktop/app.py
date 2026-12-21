@@ -11,7 +11,7 @@ import webbrowser
 from pathlib import Path
 
 
-from harness.storage import DATA_DIRECTORY_NAME, LEGACY_DATA_DIRECTORY_NAMES
+from harness.storage import DATA_DIRECTORY_NAME, LEGACY_DATA_DIRECTORY_NAMES, data_directory
 
 
 def _is_frozen() -> bool:
@@ -89,7 +89,7 @@ def _configure_windowed_streams(workspace_root: Path) -> None:
     if sys.stdout is not None and sys.stderr is not None:
         return
     try:
-        log_dir = workspace_root / DATA_DIRECTORY_NAME
+        log_dir = data_directory(workspace_root)
         log_dir.mkdir(parents=True, exist_ok=True)
         log_file = log_dir / "desktop.log"
         if log_file.is_file() and log_file.stat().st_size > 2 * 1024 * 1024:

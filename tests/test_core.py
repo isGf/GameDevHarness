@@ -1619,6 +1619,71 @@ def test_desktop_storage_rename_restores_nested_and_external_agents(tmp_path):
     assert (renamed / "sessions.sqlite3").is_file()
 
 
+def test_windowed_upgrade_from_harnesswk_localappdata_migrates_cleanly(tmp_path, monkeypatch):
+    import sys
+
+    from fastapi.testclient import TestClient
+    from harness.desktop import app as desktop_app
+    from harness.desktop.agents import AgentLibrary
+    from harness.desktop.server import create_app
+    from harness.desktop.sessions import Session, SessionStore
+
+    fake_local = tmp_path / "localappdata"
+    legacy_root = fake_local / "HarnessWK" / ".harnesswk"
+    legacy_root.mkdir(parents=True)
+    store = SessionStore(legacy_root / "sessions.sqlite3")
+    store.initialize()
+    library = AgentLibrary(store.path)
+    nested_parent = legacy_root / "agents"
+    nested_parent.mkdir()
+    unity_agent = library.create("UnityAgent", nested_parent)
+    library.activate(unity_agent.id)
+    saved = unity_agent.session_store.save(Session(provider="openai", model="gpt-5", title="old-session"))
+
+    # Case 1: Fresh windowed launch (sys.stdout/stderr are None like PyInstaller console=False)
+    fake_exe_dir = tmp_path / "dist"
+    fake_exe_dir.mkdir()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(fake_exe_dir / "GameDevHarness.exe"))
+    monkeypatch.setenv("LOCALAPPDATA", str(fake_local))
+    monkeypatch.delenv("GAMEDEVHARNESS_DATA_DIR", raising=False)
+    monkeypatch.delenv("HARNESSWK_DATA_DIR", raising=False)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    workspace_root = desktop_app.resolve_default_workspace(None)
+    assert workspace_root == (fake_local / "GameDevHarness").resolve()
+    desktop_app._configure_windowed_streams(workspace_root)
+    try:
+        with TestClient(create_app(default_workspace=workspace_root)) as client:
+            with client.websocket_connect("/ws") as ws:
+                info = ws.receive_json()
+                assert info["agent_id"] == unity_agent.id
+                assert Path(info["agent"]["folder"]) == workspace_root / ".gamedevharness" / "agents" / "UnityAgent"
+                assert info["sessions"][0]["id"] == saved.id
+    finally:
+        if sys.stdout is not None:
+            sys.stdout.close()
+
+    assert (workspace_root / ".gamedevharness" / "desktop.log").is_file()
+    assert not (workspace_root / ".harnesswk").exists()
+
+    # Case 2: Self-heal if a stray desktop.log-only .gamedevharness already exists beside .harnesswk
+    broken_ws = tmp_path / "stray_ws"
+    stray_legacy = broken_ws / ".harnesswk"
+    stray_legacy.mkdir(parents=True)
+    SessionStore(stray_legacy / "sessions.sqlite3").initialize()
+    stray_new = broken_ws / ".gamedevharness"
+    stray_new.mkdir()
+    (stray_new / "desktop.log").write_text("earlier log\n", encoding="utf-8")
+
+    with TestClient(create_app(default_workspace=broken_ws)) as client:
+        assert client.get("/api/health").status_code == 200
+    assert (broken_ws / ".gamedevharness" / "sessions.sqlite3").is_file()
+    assert "earlier log" in (broken_ws / ".gamedevharness" / "desktop.log").read_text(encoding="utf-8")
+    assert not stray_legacy.exists()
+
+
 @pytest.mark.asyncio
 async def test_trace_review_records_skills_approvals_latency_and_error(tmp_path: Path) -> None:
     from harness.desktop.trace_review import trace_review
