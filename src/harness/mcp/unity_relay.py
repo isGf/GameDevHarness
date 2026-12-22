@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import BinaryIO
 
-MAX_FRAME = 64 * 1024
+MAX_FRAME = 512 * 1024
 NAME = "Unity Editor（本机）"
 STATUS_REQUEST = "harness_unity_status"
 LIVE_STATUS_REQUEST = "harness_unity_live_status"
@@ -40,6 +40,8 @@ OBJECT_REF = {
     "additionalProperties": False,
     "properties": {
         "asset_path": STRING,
+        "object_id": STRING,
+        "hierarchy_path": STRING,
         "scene_object": STRING,
         "component": STRING,
         "clear": {"type": "boolean"},
@@ -65,7 +67,6 @@ FIELD_CHANGE = object_schema(
 PREVIEW_TOOLS = {
     "unity_preview_add_component",
     "unity_preview_set_field",
-    "unity_preview_move_object",
     "unity_preview_transform",
     "unity_preview_rect_transform",
     "unity_preview_object_meta",
@@ -78,6 +79,7 @@ PREVIEW_TOOLS = {
     "unity_material",
     "unity_prefab",
     "unity_ui_compose",
+    "unity_asset_import",
 }
 TOOLS = {
     "unity_selection": (
@@ -199,8 +201,8 @@ TOOLS = {
     "unity_hierarchy": (
         "查询已加载场景或 Prefab 资源的对象及 ID。scope=scene 且 path 为空时列出已保存的已加载场景；"
         "指定场景或 Prefab 路径时，默认只返回根级对象（direct_children=true），每个对象附带 child_count。"
-        "传 parent_id 可只列该父对象的直接子物体；传 name_contains 可在整个层级中按名称或路径关键词搜索（不区分大小写）。"
-        "返回 total_count 与 next_offset（-1 表示读完）。",
+        "传 parent_id 可只列该父对象的直接子物体；传 name_contains 可在整个层级中按名称或路径关键词搜索（不区分大小写，中文对象名也必须用本工具而非 search_files 搜 .unity YAML）。"
+        "每页最多返回 30 项，返回 total_count 与 next_offset（-1 表示读完）。",
         object_schema(
             {
                 "scope": SCOPE,
@@ -216,13 +218,16 @@ TOOLS = {
     "unity_inspector": (
         "从层级返回的对象 ID 查询组件、完整局部与世界 Transform（位置/旋转/缩放）、UI RectTransform（如存在）、"
         "激活状态、Tag、Layer、Static 标记、父级信息、渲染包围盒（has_bounds/bounds_center/bounds_size）及来源 Prefab。"
-        "传 component_index 查看该组件的可见序列化字段，传 next_offset 翻页。",
-        object_schema({**TARGET, "component_index": OFFSET, "offset": OFFSET},
-                      optional=("component_index", "offset")),
+        "传 component_index 查看该组件的可见序列化字段（每页 24 项，传 next_offset 翻页）；"
+        "当字段显示为数组或结构体（如 (5 items)）时，可传 field_prefix（如 buttons、m_Colors、m_Padding）展开查看其内部子字段和精确 propertyPath。",
+        object_schema({**TARGET, "component_index": OFFSET, "field_prefix": STRING, "offset": OFFSET},
+                      optional=("component_index", "field_prefix", "offset")),
     ),
     "unity_preview_set_field": (
-        "预览修改组件的可编辑标量、枚举或对象引用（ObjectReference）字段。支持单处修改（传 object_id + component_index + field + value/object_ref），"
-        "也支持批量修改同一场景或 Prefab 内多个对象/组件的多个字段（传 changes 列表，最多 32 项，每项含 object_id、component_index、field 与 value 或 object_ref；省略 object_id 或 component_index 时继承顶层参数）。"
+        "预览修改组件的可编辑序列化字段（支持标量 int/float/bool/string、枚举、Color、Vector2/3/4、Vector2Int/3Int、LayerMask、嵌套结构体/数组元素如 buttons.Array.data[0] 与 Array.size，以及 ObjectReference 引用）。"
+        "ObjectReference 支持通过 object_id、hierarchy_path（如 Canvas/Panel/SubmitBtn）、scene_object、asset_path 或 clear=true 绑定；"
+        "当字段期望组件类型（如 RectTransform/Image/Button/MonoBehaviour）而未写 component 时，会自动匹配该 GameObject 上唯一的兼容组件；指向贴图 .png 给 Sprite 字段赋值时也会自动匹配子资源。"
+        "支持单处修改（传 object_id + component_index + field + value/object_ref），也支持批量修改同一场景或 Prefab 内多个对象/组件的多个字段（传 changes 列表，最多 32 项，每项含 object_id、component_index、field 与 value 或 object_ref；省略 object_id 或 component_index 时继承顶层参数）。"
         "多处字段修改请优先合并到一次 changes 批量调用中，生成单张预览卡片供用户一次审批并支持一步 Ctrl+Z 撤销。"
         "场景实例只产生覆盖；编辑 Prefab 资源时必须先在 Unity 打开该 Prefab 的 Prefab Mode 并重新读取目标。预览后调用 unity_apply_edit 请求审批。",
         object_schema(
@@ -238,11 +243,6 @@ TOOLS = {
             },
             optional=("object_id", "component_index", "field", "value", "object_ref", "changes"),
         ),
-    ),
-    "unity_preview_move_object": (
-        "预览修改对象的局部位置（相对于父级），之后调用 unity_apply_edit 请求审批。"
-        "编辑 Prefab 资源时先在 Prefab Mode 查询子对象。RectTransform 使用 Unity 编辑器手动操作。",
-        object_schema({**TARGET, "position": POSITION}),
     ),
     "unity_preview_transform": (
         "预览同时或分别修改对象的局部位置（position）、局部欧拉角旋转（euler）和局部缩放（scale），至少传其中一项。"
@@ -344,7 +344,7 @@ TOOLS = {
                     "items": {
                         "type": "object", "additionalProperties": False,
                         "required": ["field"],
-                        "properties": dict.fromkeys(("field", "scene_object", "component", "asset_path"), STRING),
+                        "properties": dict.fromkeys(("field", "object_id", "hierarchy_path", "scene_object", "component", "asset_path"), STRING),
                     },
                 },
             },
@@ -449,6 +449,46 @@ TOOLS = {
                 "use_tmp", "asset_path", "preserve_aspect", "anchored_position", "size_delta",
                 "anchor_min", "anchor_max", "pivot", "target_object_id", "target_component",
                 "method_name", "event_field",
+            ),
+        ),
+    ),
+    "unity_asset_import": (
+        "查询或修改 Unity 资产导入设置（TextureImporter / ModelImporter）以及安全移动/重命名资产（自动保留 .meta 与 GUID 引用）。"
+        "action=info 只读直接返回资产 GUID、子资源列表（如 Sprite/Mesh）及导入器参数；"
+        "action=set_texture（改贴图类型为 Sprite/NormalMap/Default、sprite_mode、pixels_per_unit、alpha_is_transparency、srgb、mipmap_enabled、is_readable、filter_mode、wrap_mode、max_size）、"
+        "action=set_model（改 FBX/OBJ/GLB 的 global_scale、use_file_scale、bake_axis_conversion、add_collider、is_readable、import_cameras、import_lights、mesh_compression、animation_type、material_import_mode）、"
+        "action=move（将 asset_path 安全移动或重命名到 destination_path，自动创建目标文件夹并同步 .meta）均先返回 preview_id，再调用 unity_apply_edit 审批执行。",
+        object_schema(
+            {
+                "action": {"type": "string", "enum": ["info", "set_texture", "set_model", "move"]},
+                "asset_path": STRING,
+                "destination_path": STRING,
+                "texture_type": STRING,
+                "sprite_mode": STRING,
+                "pixels_per_unit": {"type": "number"},
+                "alpha_is_transparency": {"type": "boolean"},
+                "srgb": {"type": "boolean"},
+                "mipmap_enabled": {"type": "boolean"},
+                "is_readable": {"type": "boolean"},
+                "filter_mode": STRING,
+                "wrap_mode": STRING,
+                "max_size": {"type": "integer", "minimum": 32, "maximum": 8192},
+                "global_scale": {"type": "number"},
+                "use_file_scale": {"type": "boolean"},
+                "bake_axis_conversion": {"type": "boolean"},
+                "add_collider": {"type": "boolean"},
+                "import_cameras": {"type": "boolean"},
+                "import_lights": {"type": "boolean"},
+                "mesh_compression": STRING,
+                "animation_type": STRING,
+                "material_import_mode": STRING,
+            },
+            optional=(
+                "destination_path", "texture_type", "sprite_mode", "pixels_per_unit",
+                "alpha_is_transparency", "srgb", "mipmap_enabled", "is_readable",
+                "filter_mode", "wrap_mode", "max_size", "global_scale", "use_file_scale",
+                "bake_axis_conversion", "add_collider", "import_cameras", "import_lights",
+                "mesh_compression", "animation_type", "material_import_mode",
             ),
         ),
     ),
@@ -902,7 +942,59 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                         for req_key in ("object_id", "target_object_id", "target_component", "method_name"):
                             if not (isinstance(arguments.get(req_key), str) and arguments[req_key].strip()):
                                 raise ValueError(f"绑定事件（bind_event）时必须提供 {req_key}。")
-                elif name in {"unity_preview_move_object", "unity_preview_create_object"}:
+                elif name == "unity_asset_import":
+                    arguments = dict(arguments)
+                    action = arguments.get("action")
+                    if action not in {"info", "set_texture", "set_model", "move"}:
+                        raise ValueError("action 必须是 info、set_texture、set_model 或 move。")
+                    if not (isinstance(arguments.get("asset_path"), str) and arguments["asset_path"].strip()):
+                        raise ValueError("请提供 Assets/ 开头的 asset_path。")
+                    if action == "move":
+                        if not (isinstance(arguments.get("destination_path"), str) and arguments["destination_path"].strip()):
+                            raise ValueError("移动/重命名资产（move）时必须提供 destination_path。")
+                    elif action == "set_texture":
+                        has_any = any(
+                            isinstance(arguments.get(k), str) and arguments[k].strip()
+                            for k in ("texture_type", "sprite_mode", "filter_mode", "wrap_mode")
+                        )
+                        for num_key in ("pixels_per_unit",):
+                            if num_key in arguments and arguments[num_key] is not None:
+                                if type(arguments[num_key]) not in (int, float) or not math.isfinite(arguments[num_key]) or arguments[num_key] <= 0:
+                                    raise ValueError("pixels_per_unit 必须是正数。")
+                                arguments[f"has_{num_key}"] = True
+                                has_any = True
+                        if "max_size" in arguments and arguments["max_size"] is not None:
+                            if type(arguments["max_size"]) is not int or not (32 <= arguments["max_size"] <= 8192):
+                                raise ValueError("max_size 必须是 32～8192 的整数。")
+                            arguments["has_max_size"] = True
+                            has_any = True
+                        for bool_key in ("alpha_is_transparency", "srgb", "mipmap_enabled", "is_readable"):
+                            if bool_key in arguments and arguments[bool_key] is not None:
+                                if type(arguments[bool_key]) is not bool:
+                                    raise ValueError(f"{bool_key} 必须是布尔值。")
+                                arguments[f"has_{bool_key}"] = True
+                                has_any = True
+                        if not has_any:
+                            raise ValueError("set_texture 请至少提供一项要修改的贴图导入设置。")
+                    elif action == "set_model":
+                        has_any = any(
+                            isinstance(arguments.get(k), str) and arguments[k].strip()
+                            for k in ("mesh_compression", "animation_type", "material_import_mode")
+                        )
+                        if "global_scale" in arguments and arguments["global_scale"] is not None:
+                            if type(arguments["global_scale"]) not in (int, float) or not math.isfinite(arguments["global_scale"]) or arguments["global_scale"] <= 0:
+                                raise ValueError("global_scale 必须是正数。")
+                            arguments["has_global_scale"] = True
+                            has_any = True
+                        for bool_key in ("use_file_scale", "bake_axis_conversion", "add_collider", "is_readable", "import_cameras", "import_lights"):
+                            if bool_key in arguments and arguments[bool_key] is not None:
+                                if type(arguments[bool_key]) is not bool:
+                                    raise ValueError(f"{bool_key} 必须是布尔值。")
+                                arguments[f"has_{bool_key}"] = True
+                                has_any = True
+                        if not has_any:
+                            raise ValueError("set_model 请至少提供一项要修改的模型导入设置。")
+                elif name == "unity_preview_create_object":
                     _validate_vec3(arguments.get("position"), "局部坐标")
                 elif name == "unity_preview_set_field":
                     arguments = dict(arguments)

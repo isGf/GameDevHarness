@@ -17,8 +17,22 @@ namespace GameDevHarness.UnityEditor
     [InitializeOnLoad]
     internal static class HarnessEditorPipe
     {
-        private const int MaxFrame = 64 * 1024;
-        private const int RequestTimeoutMs = 5000;
+        private const int MaxFrame = 512 * 1024;
+        private const int FastRequestTimeoutMs = 5000;
+        private const int DefaultRequestTimeoutMs = 15000;
+        private const int HeavyRequestTimeoutMs = 30000;
+        private const int IoTimeoutMs = 4000;
+        private static readonly string[] HeavyOperations =
+        {
+            "\"unity_audit_missing\"",
+            "\"unity_refresh\"",
+            "\"unity_scene\"",
+            "\"unity_capture_view\"",
+            "\"unity_run_tests\"",
+            "\"unity_menu_item\"",
+            "\"unity_asset_import\"",
+            "\"unity_prefab\"",
+        };
         private static readonly ConcurrentQueue<PendingRequest> Queue = new ConcurrentQueue<PendingRequest>();
         private static readonly string Root = Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
         private static readonly string Descriptor = Path.Combine(Root, "Library", "GameDevHarness.UnityEditor.pipe");
@@ -139,6 +153,21 @@ namespace GameDevHarness.UnityEditor
             catch (UnauthorizedAccessException) { }
         }
 
+        private static int TimeoutForRequest(string json)
+        {
+            if (string.IsNullOrEmpty(json))
+                return DefaultRequestTimeoutMs;
+            if (json.IndexOf("\"harness_unity_live_status\"", StringComparison.Ordinal) >= 0 ||
+                json.IndexOf("\"harness_unity_status\"", StringComparison.Ordinal) >= 0)
+                return FastRequestTimeoutMs;
+            for (var i = 0; i < HeavyOperations.Length; i++)
+            {
+                if (json.IndexOf(HeavyOperations[i], StringComparison.Ordinal) >= 0)
+                    return HeavyRequestTimeoutMs;
+            }
+            return DefaultRequestTimeoutMs;
+        }
+
         private static async Task Listen(NamedPipeServerStream pipe)
         {
             try
@@ -148,27 +177,42 @@ namespace GameDevHarness.UnityEditor
                     await pipe.WaitForConnectionAsync().ConfigureAwait(false);
                     try
                     {
-                        using (var deadline = new System.Threading.CancellationTokenSource(RequestTimeoutMs))
+                        byte[] bytes;
+                        using (var readDeadline = new System.Threading.CancellationTokenSource(IoTimeoutMs))
                         {
-                            var header = await ReadExact(pipe, 4, deadline.Token).ConfigureAwait(false);
+                            var header = await ReadExact(pipe, 4, readDeadline.Token).ConfigureAwait(false);
                             var length = BitConverter.ToInt32(header, 0);
                             if (length < 1 || length > MaxFrame)
                                 continue;
-                            var bytes = await ReadExact(pipe, length, deadline.Token).ConfigureAwait(false);
-                            var request = new PendingRequest(new UTF8Encoding(false, true).GetString(bytes));
-                            Queue.Enqueue(request);
-                            var timeout = Task.Delay(RequestTimeoutMs);
-                            if (await Task.WhenAny(request.Response.Task, timeout).ConfigureAwait(false) == timeout)
-                                continue;
-                            var body = Encoding.UTF8.GetBytes(await request.Response.Task.ConfigureAwait(false));
+                            bytes = await ReadExact(pipe, length, readDeadline.Token).ConfigureAwait(false);
+                        }
+                        var json = new UTF8Encoding(false, true).GetString(bytes);
+                        var timeoutMs = TimeoutForRequest(json);
+                        var request = new PendingRequest(json, timeoutMs);
+                        Queue.Enqueue(request);
+                        var timeout = Task.Delay(timeoutMs);
+                        byte[] body;
+                        if (await Task.WhenAny(request.Response.Task, timeout).ConfigureAwait(false) == timeout)
+                        {
+                            var secs = Math.Max(1, timeoutMs / 1000);
+                            body = Encoding.UTF8.GetBytes(
+                                "{\"error\":\"Unity operation timed out after " + secs +
+                                "s. Unity may be busy compiling, importing assets, or blocked by a modal dialog.\"}");
+                        }
+                        else
+                        {
+                            body = Encoding.UTF8.GetBytes(await request.Response.Task.ConfigureAwait(false));
                             if (body.Length > MaxFrame)
-                                body = Encoding.UTF8.GetBytes("{\"error\":\"Unity response exceeds the size limit.\"}");
-                            var frame = new byte[4 + body.Length];
-                            BitConverter.GetBytes(body.Length).CopyTo(frame, 0);
-                            body.CopyTo(frame, 4);
-                            await pipe.WriteAsync(frame, 0, frame.Length, deadline.Token).ConfigureAwait(false);
+                                body = Encoding.UTF8.GetBytes("{\"error\":\"Unity response exceeds the 512 KB size limit. Narrow the filter or paginate with offset.\"}");
+                        }
+                        var frame = new byte[4 + body.Length];
+                        BitConverter.GetBytes(body.Length).CopyTo(frame, 0);
+                        body.CopyTo(frame, 4);
+                        using (var writeDeadline = new System.Threading.CancellationTokenSource(IoTimeoutMs))
+                        {
+                            await pipe.WriteAsync(frame, 0, frame.Length, writeDeadline.Token).ConfigureAwait(false);
                             // Disconnect discards unread bytes. Wait for the client to consume the frame.
-                            await ReadExact(pipe, 1, deadline.Token).ConfigureAwait(false);
+                            await ReadExact(pipe, 1, writeDeadline.Token).ConfigureAwait(false);
                         }
                     }
                     catch (IOException) { }
@@ -202,7 +246,7 @@ namespace GameDevHarness.UnityEditor
         {
             while (Queue.TryDequeue(out var request))
             {
-                if (request.Age.ElapsedMilliseconds < RequestTimeoutMs)
+                if (request.Age.ElapsedMilliseconds < request.TimeoutMs)
                     request.Response.TrySetResult(HarnessEditorCommands.Execute(Root, request.Json));
             }
         }
@@ -213,10 +257,12 @@ namespace GameDevHarness.UnityEditor
             internal readonly TaskCompletionSource<string> Response =
                 new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             internal readonly string Json;
+            internal readonly int TimeoutMs;
 
-            internal PendingRequest(string json)
+            internal PendingRequest(string json, int timeoutMs)
             {
                 Json = json;
+                TimeoutMs = timeoutMs;
             }
         }
     }

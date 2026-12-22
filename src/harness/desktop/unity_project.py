@@ -25,6 +25,7 @@ SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
         "0df44bec45349d007dfb84a1290b5b7be5009ce41f153c13335437790f2f1110",
         "5f12f291d5d4f2678d3e03912ec2c10c8f5f19cd9f7c4436a6b918da08a45b20",
         "0b4dedfbfa4a89ee93edd0c3fae12981a4856fd77125cb3c7984a549473b8e47",
+        "5d51b60626f6458664f16600f89e1fa54c18509243592ebac242a3b61f8de622",
     },
     "HarnessWK.UnityEditor.asmdef": {
         "a586efedd71e3aade6eccdde9bafda423821257e0894d8934cec490a83b41e9f",
@@ -32,10 +33,17 @@ SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
     "HarnessWK.UnityEditor.TestRunner.asmdef": {
         "bb7b5d2179de14baa969fef2c8084ac00173272c6ae73b17737b9e43318fe5c2",
     },
+    "GameDevHarness.UnityEditor.asmdef": {
+        "1c7fb241d3b8df94bf89e54037799d24bb30aec336ff926c69d983f50cf92f2d",
+    },
+    "GameDevHarness.UnityEditor.TestRunner.asmdef": {
+        "b83ddff5fc6691be35ec28ed35b672d59c920522e03016f62b33a3908cc3d69c",
+    },
     "HarnessEditorPipe.cs": {
         "2740f763a1d891d445666fbfd52ea5f52612a9d01c2740b8a29cb5cc389235c1",
         "d103cde39f5f1380b2e9613034f5a354b82afa97c9fceae58c05977631ea35fb",
         "e63aae0575b4e327135641e4672d7c78c17d1938499ddd62ba206ece055665f0",
+        "c75955b2dffaca5aaeab7362cc142e459aa35819f7c4119789af3d0a9e328445",
     },
     "HarnessEditorCommands.cs": {
         "873261de955744ab71ea4a20eec22d181fa20f6f06b4b60868d6333b9472499a",
@@ -48,16 +56,20 @@ SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
         "a4505027e1592921d6dac7c544f3600114ea29a51464e4bf544ea32168bd183e",
         "d9ad1845fdab92907c9e6b67a5ea1a0f20bf1f82655a24485bdf404cf3533c12",
         "69e1b1b5e427e34a16c54d6a28efac22c654877fce5cb03168a585657afa8cab",
+        "adaefd7e8252a1e9a99d58c04fe695414a24918239990eb23540a8663bf2d886",
+        "14d4ff5b1c9e04b6d7d0f7f818b6ecf9bc4e5b8386857bc0884accc246007196",
     },
     "HarnessEditorAudit.cs": {
         "c164eccf55c22a2a1630a62eac49387e03754db8a16cf041932882c8e930311d",
         "c90cb1039046d7b8222b4bc7d20c3101dcdaafc4e19e8604afa865d39fc0475e",
         "c56f692df20760e21d2e7e971588639e7aa5f5455655d3893d72089d6816f610",
+        "e931fe2f5724857d68caf6eb0d46fdaee760707479f4be12a4003c8f68f175df",
     },
     "HarnessEditorConsole.cs": {
         "f7b41cab2360cb960cefa4810b3b07066a6bc277a9f246151ad90be51f4aa21e",
         "ca97fcd5d74112f588125791e7b4de2d90b59c2f9515f5688191183a97b7a06e",
         "d922bfe53770d7a510f69585f7f0caa932af4192f758984962fb083621764acf",
+        "10d296703650b700d2f7079c7f3a4321bfa4b78abf781bf1c467514d6f676c93",
     },
     "HarnessEditorOperations.cs": {
         "52cbaa25b26a5f3a7a57b3b9aceea100ca02dd1fad785b52af837187740d67e3",
@@ -66,24 +78,32 @@ SHIPPED_SCRIPT_HASHES: dict[str, set[str]] = {
         "00c0d8014e67c62d955d1446df792ee8769790cfa867907d2afe851f739ed60e",
         "7e5c444d30610382fcf703a0ad099f5639c6b10e55006883048b513f25c74936",
         "d94881fc293a41c956c444660628fdeb70b35ec2fdd376d056e5b61df58aa857",
+        "096eb112ffc75d728ff381aacc52dc6e991919e0d896dbc5a0bc5a6136138371",
+        "c920da8b47e3dfb2e896340c9a9755f6dbe3c4d1a16bb3afd8e3539f3f5a801d",
     },
     "HarnessEditorExtras.cs": {
         "f98091f23af5bdba949aaf5236f5e41cc9562421cdc82e833e910a59641bd829",
         "e4357546d4ffda35ae75a5f3def930623ec07dc4296105b7869e4b85f1a9a40c",
+        "a6c0ab6a65366a67fc38e5bc7dbe4b1e5fc00b39778d6bf4cce5dc105a099000",
     },
     "HarnessEditorDomain.cs": {
         "186cd89db5b6cb05027b608362bb8aa25ba159d5f7292fb4eb3aa1e3cb2b34c9",
+        "3636f22976fd01c6bfefff7295c31f99bc491632366c2373b57c2f14d79d8900",
     },
     "HarnessTestRunnerBridge.cs": {
         "d8329b8106e0196241aa5bb424e51626660a896e8f3e8706762db738e9aa49f6",
+        "5e260cee2d6a611e4d5a71bb51c71c5de0c8d5434c46e4e9c1cba279d7d70784",
     },
     "HarnessSceneEdit.cs": {
         "ef7fc7a6f4d19d07d24544f46c60287cd12f1653a10bda810788ff47e8b3c8da",
         "62bb823d03362f376b3cbf5e0e4be55d771d2b2cebb4756c8f831d8acbe7badd",
         "b0f49195a00ddef1ea5508a125cc26ba18e311597f62d0701219a8c250ea095e",
+        "c800b5348dac69ff0e97341dc6577881d0384f55252ab1cdab72378b805c7c99",
+        "5c21dec49ab7f2c9e83484e28d7e071b2efa649f8553a11858fc3509e980eba1",
     },
     "HarnessSceneEditWindow.cs": {
         "a90d88a384e6cbef8b06ff82ca1d57f032c9dc227fb177f0fe452946fec862c4",
+        "43dca1d413b8954a8fec1fab002d3bfe607e747f9a722c554f6d8562a55355d4",
     },
 }
 
@@ -96,8 +116,13 @@ ADDED_SCRIPTS = {
     "HarnessEditorAudit.cs",
     "HarnessEditorExtras.cs",
     "HarnessEditorDomain.cs",
+    "HarnessEditorAssets.cs",
     "HarnessTestRunnerBridge.cs",
 }
+
+OBSOLETE_PACKAGE_FILES = (
+    "Editor/HarnessSceneEditWindow.cs",
+)
 
 
 def _bundled_package_files() -> dict[str, bytes]:
@@ -385,7 +410,17 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
             if not _is_known_shipped(name, previous, current_by_name):
                 raise ValueError(conflict)
             replacements[path] = (rel, previous)
-        if not replacements and not has_legacy_migration:
+        obsolete_removals: list[Path] = []
+        for rel in OBSOLETE_PACKAGE_FILES:
+            obs_path = destination / Path(rel)
+            if not obs_path.exists() and not obs_path.is_symlink():
+                continue
+            if obs_path.is_symlink() or not obs_path.is_file() or policy.resolve_path(str(obs_path)) != obs_path:
+                raise ValueError(conflict)
+            if not _is_known_shipped(obs_path.name, obs_path.read_bytes(), current_by_name):
+                raise ValueError(conflict)
+            obsolete_removals.append(obs_path)
+        if not replacements and not obsolete_removals and not has_legacy_migration:
             return False
 
         ordered = sorted(
@@ -399,6 +434,10 @@ def install_unity_plugin(policy: SafetyPolicy) -> bool:
                     _write_new_file(path, source)
                 else:
                     _replace_file(path, previous, source, conflict)
+            for obs_path in obsolete_removals:
+                for candidate in (obs_path, obs_path.with_name(obs_path.name + ".meta")):
+                    if candidate.is_file() and not candidate.is_symlink():
+                        _retry_permission(lambda p=candidate: p.unlink(missing_ok=True))
             cleanup_legacy()
         except PermissionError as exc:
             raise ValueError(permission_hint) from exc
@@ -496,6 +535,18 @@ def unity_plugin_status(policy: SafetyPolicy) -> str:
             needs_update = True
             continue
         return "conflict"
+    for rel in OBSOLETE_PACKAGE_FILES:
+        obs_path = destination / Path(rel)
+        if not obs_path.exists() and not obs_path.is_symlink():
+            continue
+        try:
+            if obs_path.is_symlink() or not obs_path.is_file() or policy.resolve_path(str(obs_path)) != obs_path:
+                return "conflict"
+            if not _is_known_shipped(obs_path.name, obs_path.read_bytes(), current_by_name):
+                return "conflict"
+        except (OSError, PermissionError, ValueError):
+            return "conflict"
+        needs_update = True
     return "update_available" if needs_update else "up_to_date"
 
 

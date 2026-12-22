@@ -71,14 +71,18 @@ def resolve_default_workspace(explicit: str | None) -> Path:
     has_preferred_data = any((preferred / name).is_dir() for name in (DATA_DIRECTORY_NAME, *LEGACY_DATA_DIRECTORY_NAMES))
     has_legacy_data = any((legacy / name).is_dir() for name in (DATA_DIRECTORY_NAME, *LEGACY_DATA_DIRECTORY_NAMES))
     if not has_preferred_data and has_legacy_data:
-        try:
-            if preferred.is_dir() and not any(preferred.iterdir()):
-                preferred.rmdir()
-            if not preferred.exists():
-                legacy.rename(preferred)
-                return preferred
-        except OSError:
-            return legacy
+        for delay in (0.05, 0.15, None):
+            try:
+                if preferred.is_dir() and not any(preferred.iterdir()):
+                    preferred.rmdir()
+                if not preferred.exists():
+                    legacy.rename(preferred)
+                    return preferred
+                break
+            except OSError:
+                if delay is None:
+                    return legacy
+                time.sleep(delay)
         return legacy
     preferred.mkdir(parents=True, exist_ok=True)
     return preferred

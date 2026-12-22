@@ -41,7 +41,7 @@ def test_unity_relay(exe: Path) -> int:
             "unity_selection", "unity_select_object", "unity_project_info", "unity_find_assets",
             "unity_scene", "unity_refresh", "unity_audit_missing", "unity_capture_view",
             "unity_playmode", "unity_run_tests", "unity_menu_item",
-            "unity_material", "unity_prefab", "unity_ui_compose",
+            "unity_material", "unity_prefab", "unity_ui_compose", "unity_asset_import",
         ):
             assert expected in tools, f"Missing tool {expected} in {tools}"
         return len(tools)
@@ -74,6 +74,7 @@ def test_server_and_assets(exe: Path) -> None:
         "harness/desktop/unity_plugin/Editor/HarnessEditorAudit.cs",
         "harness/desktop/unity_plugin/Editor/HarnessEditorExtras.cs",
         "harness/desktop/unity_plugin/Editor/HarnessEditorDomain.cs",
+        "harness/desktop/unity_plugin/Editor/HarnessEditorAssets.cs",
         "harness/desktop/unity_plugin/Editor/TestRunner/GameDevHarness.UnityEditor.TestRunner.asmdef",
         "harness/desktop/unity_plugin/Editor/TestRunner/HarnessTestRunnerBridge.cs",
     ):

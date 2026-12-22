@@ -15,7 +15,10 @@ namespace GameDevHarness.UnityEditor
     {
         private const string SceneScope = "scene";
         private const string PrefabScope = "prefab_asset";
-        private const int PageSize = 12;
+        private const int PageSize = 30;
+        private const int InspectorFieldPageSize = 24;
+        private const int MaxEditableDepth = 3;
+        private const int MaxArraySizeEdit = 256;
         private const string UndoLabel = "GameDevHarness Unity Edit";
 
         internal static string Execute(Request request, Func<string, Action, Response> store)
@@ -27,7 +30,6 @@ namespace GameDevHarness.UnityEditor
                 case "unity_hierarchy": return JsonUtility.ToJson(Hierarchy(request));
                 case "unity_inspector": return JsonUtility.ToJson(Inspector(request));
                 case "unity_preview_set_field": return JsonUtility.ToJson(SetField(request, store));
-                case "unity_preview_move_object": return JsonUtility.ToJson(Move(request, store));
                 case "unity_preview_transform": return JsonUtility.ToJson(TransformEdit(request, store));
                 case "unity_preview_create_object": return JsonUtility.ToJson(Create(request, store));
                 case "unity_preview_set_active": return JsonUtility.ToJson(SetActiveEdit(request, store));
@@ -253,22 +255,59 @@ namespace GameDevHarness.UnityEditor
             {
                 var fields = new List<FieldInfo>();
                 var offset = Math.Max(0, request.offset);
-                var iterator = data.GetIterator();
+                var prefix = (request.field_prefix ?? "").Trim();
                 var index = 0;
-                for (var found = iterator.NextVisible(true); found; found = iterator.NextVisible(false))
+                if (!string.IsNullOrEmpty(prefix))
                 {
-                    if (index++ < offset)
-                        continue;
-                    if (fields.Count == PageSize)
+                    var rootProp = data.FindProperty(prefix);
+                    if (rootProp == null)
+                        throw new ArgumentException("Serialized field not found for field_prefix: " + prefix);
+                    var iter = rootProp.Copy();
+                    var end = rootProp.GetEndProperty();
+                    var enter = true;
+                    while (iter.NextVisible(enter) && !SerializedProperty.EqualContents(iter, end))
                     {
-                        page.next_offset = offset + fields.Count;
-                        break;
+                        enter = iter.depth < rootProp.depth + 2;
+                        if (index++ < offset)
+                            continue;
+                        if (fields.Count == InspectorFieldPageSize)
+                        {
+                            page.next_offset = offset + fields.Count;
+                            break;
+                        }
+                        fields.Add(new FieldInfo
+                        {
+                            path = Clip(iter.propertyPath), type = iter.propertyType.ToString(),
+                            value = Clip(Value(iter)), editable = CanEdit(iter),
+                        });
                     }
-                    fields.Add(new FieldInfo
+                    if (fields.Count == 0 && index == 0)
                     {
-                        path = Clip(iterator.propertyPath), type = iterator.propertyType.ToString(),
-                        value = Clip(Value(iterator)), editable = CanEdit(iterator),
-                    });
+                        fields.Add(new FieldInfo
+                        {
+                            path = Clip(rootProp.propertyPath), type = rootProp.propertyType.ToString(),
+                            value = Clip(Value(rootProp)), editable = CanEdit(rootProp),
+                        });
+                    }
+                }
+                else
+                {
+                    var iterator = data.GetIterator();
+                    for (var found = iterator.NextVisible(true); found; found = iterator.NextVisible(false))
+                    {
+                        if (index++ < offset)
+                            continue;
+                        if (fields.Count == InspectorFieldPageSize)
+                        {
+                            page.next_offset = offset + fields.Count;
+                            break;
+                        }
+                        fields.Add(new FieldInfo
+                        {
+                            path = Clip(iterator.propertyPath), type = iterator.propertyType.ToString(),
+                            value = Clip(Value(iterator)), editable = CanEdit(iterator),
+                        });
+                    }
                 }
                 page.fields = fields.ToArray();
             }
@@ -283,9 +322,17 @@ namespace GameDevHarness.UnityEditor
             return components[index];
         }
 
+        private static bool IsArraySizeProperty(SerializedProperty property)
+        {
+            return property != null &&
+                property.propertyType == SerializedPropertyType.Integer &&
+                property.propertyPath != null &&
+                property.propertyPath.EndsWith(".Array.size", StringComparison.Ordinal);
+        }
+
         private static bool CanEdit(SerializedProperty property)
         {
-            if (property == null || !property.editable || property.depth != 0 ||
+            if (property == null || !property.editable || property.depth > MaxEditableDepth ||
                 (property.isArray && property.propertyType != SerializedPropertyType.String) ||
                 property.propertyPath == "m_Script" || property.propertyPath == "m_GameObject" ||
                 property.serializedObject.targetObject is Transform)
@@ -293,16 +340,40 @@ namespace GameDevHarness.UnityEditor
             switch (property.propertyType)
             {
                 case SerializedPropertyType.Integer:
-                    return property.type == "int";
+                    return property.type == "int" || IsArraySizeProperty(property);
                 case SerializedPropertyType.Boolean:
                 case SerializedPropertyType.Float:
                 case SerializedPropertyType.String:
                 case SerializedPropertyType.Enum:
                 case SerializedPropertyType.ObjectReference:
+                case SerializedPropertyType.Vector2:
+                case SerializedPropertyType.Vector3:
+                case SerializedPropertyType.Vector4:
+                case SerializedPropertyType.Color:
+                case SerializedPropertyType.LayerMask:
+                case SerializedPropertyType.Vector2Int:
+                case SerializedPropertyType.Vector3Int:
                     return true;
                 default:
                     return false;
             }
+        }
+
+        private static string FormatLayerMask(int mask)
+        {
+            if (mask == 0)
+                return "0 (Nothing)";
+            if (mask == -1)
+                return "-1 (Everything)";
+            var names = new List<string>();
+            for (var i = 0; i < 32; i++)
+            {
+                if ((mask & (1 << i)) == 0)
+                    continue;
+                var layerName = LayerMask.LayerToName(i);
+                names.Add(string.IsNullOrEmpty(layerName) ? ("Layer" + i) : layerName);
+            }
+            return mask.ToString(CultureInfo.InvariantCulture) + " (" + string.Join(", ", names) + ")";
         }
 
         private static string Value(SerializedProperty property)
@@ -319,7 +390,13 @@ namespace GameDevHarness.UnityEditor
                 case SerializedPropertyType.Vector2: return property.vector2Value.ToString("F4");
                 case SerializedPropertyType.Vector3: return property.vector3Value.ToString("F4");
                 case SerializedPropertyType.Vector4: return property.vector4Value.ToString("F4");
-                case SerializedPropertyType.Color: return property.colorValue.ToString("F4");
+                case SerializedPropertyType.Vector2Int: return "(" + property.vector2IntValue.x + ", " + property.vector2IntValue.y + ")";
+                case SerializedPropertyType.Vector3Int: return "(" + property.vector3IntValue.x + ", " + property.vector3IntValue.y + ", " + property.vector3IntValue.z + ")";
+                case SerializedPropertyType.Color:
+                    var c = property.colorValue;
+                    return c.ToString("F3") + " #" + ColorUtility.ToHtmlStringRGBA(c);
+                case SerializedPropertyType.LayerMask:
+                    return FormatLayerMask(property.intValue);
                 case SerializedPropertyType.ObjectReference:
                     var reference = property.objectReferenceValue;
                     if (reference == null)
@@ -328,8 +405,121 @@ namespace GameDevHarness.UnityEditor
                         return AssetDatabase.GetAssetPath(reference) + " (" + reference.name + ")";
                     var obj = reference is Component component ? component.gameObject : reference as GameObject;
                     return obj != null ? HarnessSceneEdit.HierarchyPath(obj) : reference.name;
-                default: return property.isArray ? "(" + property.arraySize + " items)" : "";
+                default:
+                    if (property.isArray)
+                        return "(" + property.arraySize + " items)";
+                    return property.hasVisibleChildren ? "(" + property.type + ")" : "";
             }
+        }
+
+        private static float[] ParseFloatTuple(string raw, int minCount, int maxCount)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+            var s = raw.Trim();
+            if (s.StartsWith("RGBA(", StringComparison.OrdinalIgnoreCase) && s.EndsWith(")", StringComparison.Ordinal))
+                s = s.Substring(5, s.Length - 6).Trim();
+            else if ((s.StartsWith("(") && s.EndsWith(")")) || (s.StartsWith("[") && s.EndsWith("]")))
+                s = s.Substring(1, s.Length - 2).Trim();
+            if (s.StartsWith("{") && s.EndsWith("}"))
+            {
+                var extracted = new List<float>();
+                foreach (var key in new[] { "\"x\"", "\"y\"", "\"z\"", "\"w\"", "\"r\"", "\"g\"", "\"b\"", "\"a\"" })
+                {
+                    var kIdx = s.IndexOf(key, StringComparison.OrdinalIgnoreCase);
+                    if (kIdx < 0) continue;
+                    var colon = s.IndexOf(':', kIdx + key.Length);
+                    if (colon < 0) continue;
+                    var tail = s.Substring(colon + 1).TrimStart();
+                    var end = 0;
+                    while (end < tail.Length && (char.IsDigit(tail[end]) || tail[end] == '.' || tail[end] == '-' || tail[end] == '+' || tail[end] == 'e' || tail[end] == 'E'))
+                        end++;
+                    if (end > 0 && float.TryParse(tail.Substring(0, end), NumberStyles.Float, CultureInfo.InvariantCulture, out var num) && !float.IsNaN(num) && !float.IsInfinity(num))
+                        extracted.Add(num);
+                }
+                if (extracted.Count >= minCount && extracted.Count <= maxCount)
+                    return extracted.ToArray();
+                return null;
+            }
+            var parts = s.Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length < minCount || parts.Length > maxCount)
+                return null;
+            var values = new float[parts.Length];
+            for (var i = 0; i < parts.Length; i++)
+            {
+                if (!float.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out var num) ||
+                    float.IsNaN(num) || float.IsInfinity(num))
+                    return null;
+                values[i] = num;
+            }
+            return values;
+        }
+
+        private static bool TryParseColorValue(string raw, out Color color)
+        {
+            color = Color.white;
+            if (string.IsNullOrWhiteSpace(raw))
+                return false;
+            var s = raw.Trim();
+            if (s.StartsWith("#", StringComparison.Ordinal))
+                return ColorUtility.TryParseHtmlString(s, out color);
+            if (ColorUtility.TryParseHtmlString(s, out color))
+                return true;
+            var nums = ParseFloatTuple(s, 3, 4);
+            if (nums == null)
+                return false;
+            var maxVal = Mathf.Max(nums[0], Mathf.Max(nums[1], nums[2]));
+            var scale = maxVal > 1.0001f ? (1f / 255f) : 1f;
+            color = new Color(
+                Mathf.Clamp01(nums[0] * scale),
+                Mathf.Clamp01(nums[1] * scale),
+                Mathf.Clamp01(nums[2] * scale),
+                nums.Length >= 4 ? Mathf.Clamp01(nums[3] * (nums[3] > 1.0001f ? (1f / 255f) : 1f)) : 1f
+            );
+            return true;
+        }
+
+        private static bool TryParseLayerMaskValue(string raw, out int mask)
+        {
+            mask = 0;
+            if (string.IsNullOrWhiteSpace(raw))
+                return false;
+            var s = raw.Trim();
+            if (string.Equals(s, "Nothing", StringComparison.OrdinalIgnoreCase) || string.Equals(s, "None", StringComparison.OrdinalIgnoreCase))
+            {
+                mask = 0;
+                return true;
+            }
+            if (string.Equals(s, "Everything", StringComparison.OrdinalIgnoreCase) || string.Equals(s, "All", StringComparison.OrdinalIgnoreCase))
+            {
+                mask = -1;
+                return true;
+            }
+            if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out mask))
+                return true;
+            var parts = s.Split(new[] { ',', '|', ';' }, StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0)
+                return false;
+            var combined = 0;
+            foreach (var part in parts)
+            {
+                var token = part.Trim();
+                if (int.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out var layerIdx))
+                {
+                    if (layerIdx < 0 || layerIdx > 31)
+                        return false;
+                    combined |= 1 << layerIdx;
+                }
+                else
+                {
+                    var named = LayerMask.NameToLayer(token);
+                    if (named < 0)
+                        return false;
+                    combined |= 1 << named;
+                }
+            }
+            mask = combined;
+            return true;
         }
 
         private static void WriteValue(SerializedProperty property, string value)
@@ -337,6 +527,16 @@ namespace GameDevHarness.UnityEditor
             switch (property.propertyType)
             {
                 case SerializedPropertyType.Integer:
+                    if (IsArraySizeProperty(property))
+                    {
+                        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var arrSize) &&
+                            arrSize >= 0 && arrSize <= MaxArraySizeEdit)
+                        {
+                            property.intValue = arrSize;
+                            return;
+                        }
+                        throw new ArgumentException("Array size must be an integer between 0 and " + MaxArraySizeEdit + ".");
+                    }
                     // Restrict integers to the common signed 32-bit representation.
                     if (property.type != "int") break;
                     if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer))
@@ -362,7 +562,7 @@ namespace GameDevHarness.UnityEditor
                     }
                     break;
                 case SerializedPropertyType.String:
-                    if (value != null && value.Length <= 512)
+                    if (value != null && value.Length <= 4096)
                     {
                         property.stringValue = value;
                         return;
@@ -370,14 +570,87 @@ namespace GameDevHarness.UnityEditor
                     break;
                 case SerializedPropertyType.Enum:
                     var index = Array.IndexOf(property.enumNames, value);
+                    if (index < 0 && property.enumDisplayNames != null)
+                        index = Array.IndexOf(property.enumDisplayNames, value);
+                    if (index < 0 && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var enumIdx) &&
+                        enumIdx >= 0 && enumIdx < property.enumNames.Length)
+                        index = enumIdx;
                     if (index >= 0)
                     {
                         property.enumValueIndex = index;
                         return;
                     }
                     break;
+                case SerializedPropertyType.Vector2:
+                {
+                    var v = ParseFloatTuple(value, 2, 2);
+                    if (v != null)
+                    {
+                        property.vector2Value = new Vector2(v[0], v[1]);
+                        return;
+                    }
+                    throw new ArgumentException("Vector2 expects \"x, y\" (e.g. \"10, 20\").");
+                }
+                case SerializedPropertyType.Vector3:
+                {
+                    var v = ParseFloatTuple(value, 3, 3);
+                    if (v != null)
+                    {
+                        property.vector3Value = new Vector3(v[0], v[1], v[2]);
+                        return;
+                    }
+                    throw new ArgumentException("Vector3 expects \"x, y, z\" (e.g. \"1, 2, 3\").");
+                }
+                case SerializedPropertyType.Vector4:
+                {
+                    var v = ParseFloatTuple(value, 4, 4);
+                    if (v != null)
+                    {
+                        property.vector4Value = new Vector4(v[0], v[1], v[2], v[3]);
+                        return;
+                    }
+                    throw new ArgumentException("Vector4 expects \"x, y, z, w\".");
+                }
+                case SerializedPropertyType.Vector2Int:
+                {
+                    var v = ParseFloatTuple(value, 2, 2);
+                    if (v != null)
+                    {
+                        property.vector2IntValue = new Vector2Int(Mathf.RoundToInt(v[0]), Mathf.RoundToInt(v[1]));
+                        return;
+                    }
+                    throw new ArgumentException("Vector2Int expects \"x, y\".");
+                }
+                case SerializedPropertyType.Vector3Int:
+                {
+                    var v = ParseFloatTuple(value, 3, 3);
+                    if (v != null)
+                    {
+                        property.vector3IntValue = new Vector3Int(Mathf.RoundToInt(v[0]), Mathf.RoundToInt(v[1]), Mathf.RoundToInt(v[2]));
+                        return;
+                    }
+                    throw new ArgumentException("Vector3Int expects \"x, y, z\".");
+                }
+                case SerializedPropertyType.Color:
+                {
+                    if (TryParseColorValue(value, out var parsedColor))
+                    {
+                        property.colorValue = parsedColor;
+                        return;
+                    }
+                    throw new ArgumentException("Color expects \"#RRGGBB\", \"#RRGGBBAA\", or \"r, g, b[, a]\".");
+                }
+                case SerializedPropertyType.LayerMask:
+                {
+                    if (TryParseLayerMaskValue(value, out var parsedMask))
+                    {
+                        property.intValue = parsedMask;
+                        return;
+                    }
+                    throw new ArgumentException("LayerMask expects an integer mask, \"Everything\", \"Nothing\", or comma-separated layer names.");
+                }
             }
-            throw new ArgumentException("Invalid value for this field. Use a supported scalar or an exact enum name.");
+            throw new ArgumentException("Invalid value for this field (" + property.propertyType + ").");
         }
 
         private sealed class PreparedFieldChange
@@ -429,16 +702,27 @@ namespace GameDevHarness.UnityEditor
                 if (type == SerializedPropertyType.ObjectReference)
                 {
                     if (!hasObjectRef || objectRef == null)
-                        throw new ArgumentException("Specify object_ref (asset_path, scene_object, or clear=true) for an ObjectReference field.");
+                        throw new ArgumentException("Specify object_ref (object_id, hierarchy_path, scene_object, asset_path, or clear=true) for an ObjectReference field.");
                     if (!objectRef.clear)
                     {
-                        if (request.scope == PrefabScope && !string.IsNullOrWhiteSpace(objectRef.scene_object))
-                            throw new ArgumentException("Prefab asset fields only accept asset_path or clear=true.");
-                        resolvedRef = HarnessEditorCommands.ResolveReference(obj.scene, objectRef);
+                        var initialRef = HarnessEditorCommands.ResolveReference(obj.scene, objectRef);
+                        resolvedRef = HarnessEditorCommands.AssignObjectReference(field, initialRef, objectRef);
+                        if (resolvedRef == null)
+                        {
+                            var hint = initialRef is GameObject refGo
+                                ? " Available components on \"" + refGo.name + "\": " +
+                                  HarnessEditorCommands.DescribeGameObjectComponents(refGo) + "."
+                                : "";
+                            throw new ArgumentException("The referenced object type (" +
+                                (initialRef != null ? initialRef.GetType().Name : "null") +
+                                ") is incompatible with field " + field.propertyPath +
+                                " (expects " + field.type + ")." + hint);
+                        }
                     }
-                    field.objectReferenceValue = resolvedRef;
-                    if (resolvedRef != null && field.objectReferenceValue != resolvedRef)
-                        throw new ArgumentException("The referenced object type is incompatible with field " + field.propertyPath + ".");
+                    else
+                    {
+                        field.objectReferenceValue = null;
+                    }
                 }
                 else
                 {
@@ -518,6 +802,7 @@ namespace GameDevHarness.UnityEditor
                             if (item.PropertyType == SerializedPropertyType.ObjectReference && !item.ObjectRef.clear)
                             {
                                 var applyRef = HarnessEditorCommands.ResolveReference(item.Target.scene, item.ObjectRef);
+                                applyRef = HarnessEditorCommands.AssignObjectReference(prop, applyRef, item.ObjectRef);
                                 if (applyRef != item.ResolvedRef)
                                     throw Stale();
                                 verifiedRefs[i] = applyRef;
@@ -577,12 +862,14 @@ namespace GameDevHarness.UnityEditor
                         if (!single.ObjectRef.clear)
                         {
                             applyRef = HarnessEditorCommands.ResolveReference(single.Target.scene, single.ObjectRef);
+                            applyRef = HarnessEditorCommands.AssignObjectReference(property, applyRef, single.ObjectRef);
                             if (applyRef != single.ResolvedRef)
                                 throw Stale();
                         }
-                        property.objectReferenceValue = applyRef;
-                        if (applyRef != null && property.objectReferenceValue != applyRef)
-                            throw Stale();
+                        else
+                        {
+                            property.objectReferenceValue = null;
+                        }
                     }
                     else
                     {
@@ -834,33 +1121,6 @@ namespace GameDevHarness.UnityEditor
                 Edit(() =>
                 {
                     Undo.DestroyObjectImmediate(obj);
-                });
-            });
-        }
-
-        private static Response Move(Request request, Func<string, Action, Response> store)
-        {
-            ValidateEditMode();
-            var obj = Target(request, true);
-            var transform = obj.transform;
-            if (transform is RectTransform)
-                throw new InvalidOperationException("Use Unity's RectTransform controls for UI objects.");
-            if (request.scope == PrefabScope && transform.parent == null)
-                throw new InvalidOperationException("Only child positions are editable in Prefab Mode.");
-            var before = transform.localPosition;
-            var after = Position(request);
-            var location = HarnessSceneEdit.HierarchyPath(obj);
-            var scope = DescribeScope(request, obj);
-            return store(scope + "\n对象 " + location + "\n局部位置 " + FormatPosition(before) + " → " + FormatPosition(after), () =>
-            {
-                ValidateCurrent(request, obj, location, scope);
-                if (!transform.localPosition.Equals(before))
-                    throw Stale();
-                Edit(() =>
-                {
-                    Undo.RecordObject(transform, UndoLabel);
-                    transform.localPosition = after;
-                    RecordOverride(transform);
                 });
             });
         }

@@ -217,7 +217,8 @@ class RememberAgentNote(BaseModel):
 class AgentPermissions(BaseModel):
     read_files: bool = True
     write_files: Literal["deny", "ask", "allow"] = "ask"
-    shell: Literal["deny", "ask"] = "deny"
+    shell: Literal["deny", "ask", "allow"] = "deny"
+    unity_edits: Literal["ask", "allow"] = "ask"
 
 
 class Agent(BaseModel):

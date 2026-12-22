@@ -18,6 +18,7 @@ from harness import __version__
 from harness.core.provider import OPENAI_COMPATIBLE_PROVIDERS, SUPPORTED_PROVIDERS, reasoning_effort_options
 from harness.core.types import (
     Attachment,
+    ContextCompactedEvent,
     ErrorEvent,
     RunCompleteEvent,
     StatusEvent,
@@ -65,6 +66,7 @@ from harness.desktop.runtime import (
     DesktopRun,
     api_key_for,
     build_session_loop,
+    compact_mid_run_messages,
     compact_session_messages,
     display_api_base_url,
     display_transcript,
@@ -99,6 +101,7 @@ class DesktopWebSocketSession:
         self.session_store: SessionStore = ctx.store
         self.session: Session = ctx.new_session()
         self.auto_approve = False
+        self.full_auto = False
         self.runs: dict[str, DesktopRun] = {}
         self._compact_tasks: set[asyncio.Task[None]] = set()
         self._handlers = {
@@ -138,6 +141,7 @@ class DesktopWebSocketSession:
             "user_message": self._handle_user_message_or_resume,
             "resume_run": self._handle_user_message_or_resume,
             "update_permissions": self._handle_update_permissions,
+            "set_full_auto": self._handle_set_full_auto,
             "delete_profile": self._handle_delete_profile,
             "update_config": self._handle_config_or_profile,
             "save_profile": self._handle_config_or_profile,
@@ -286,6 +290,7 @@ class DesktopWebSocketSession:
             "default_profile_id": default_profile_id,
             "default_model": default_model_id,
             "auto_approve": self.auto_approve,
+            "full_auto": self.full_auto,
             "context_status": estimate_session_context(live.session if live else self.session, self.agent, running=live is not None),
             "trace_file": str(self.session_store.path.parent / "traces" / f"{self.session.id}.jsonl"),
             "sessions": self.session_list(self.session_store),
@@ -308,6 +313,10 @@ class DesktopWebSocketSession:
             unity_preview = unity.approval_preview(tc.arguments)
             if unity_preview is None:
                 return False
+        if run.full_auto:
+            return True
+        if run.agent and run.agent.permissions.unity_edits == "allow" and tc.name.startswith("unity_"):
+            return True
         can_batch = risk == "write" and tc.name in FILE_WRITE_TOOLS
         if can_batch and run.approve_file_writes:
             return True
@@ -524,6 +533,21 @@ class DesktopWebSocketSession:
                 session_title=effective_title,
                 provider_factory=self.ctx.provider_factory,
             )
+
+            async def _mid_run_compact(messages_snapshot: list) -> tuple[list, str] | None:
+                compact_kwargs: dict[str, Any] = {
+                    "provider_name": current.provider,
+                    "model": current.model,
+                    "base_url": current.base_url or None,
+                    "api_key": api_key_for(current),
+                }
+                if current.reasoning_effort:
+                    compact_kwargs["reasoning_effort"] = "low"
+                compact_provider = self.ctx.provider_factory(**compact_kwargs)
+                return await compact_mid_run_messages(messages_snapshot, provider=compact_provider)
+
+            loop.mid_run_compactor = _mid_run_compact
+            loop.auto_compact_threshold = AUTO_COMPACT_THRESHOLD
             loop.context.include_images = vision_enabled
             replaced_message = False
             if user_text is not None and current.checkpoint:
@@ -622,6 +646,21 @@ class DesktopWebSocketSession:
                         await self.send_run(run, {"type": "thinking_delta", "text": event.text})
                     elif isinstance(event, StatusEvent):
                         await self.send_run(run, {"type": "run_status", "message": event.message})
+                    elif isinstance(event, ContextCompactedEvent):
+                        notice = {
+                            "type": "context_compacted",
+                            "auto": event.auto,
+                            "mid_run": event.mid_run,
+                            "before_tokens": event.before_tokens,
+                            "after_tokens": event.after_tokens,
+                            "before_messages": event.before_messages,
+                            "after_messages": event.after_messages,
+                            "summary": event.summary,
+                        }
+                        transcript.append(notice)
+                        save_checkpoint(None)
+                        after_status = estimate_session_context(run.session, run.agent, running=True)
+                        await self.send_run(run, {**notice, "context_status": after_status})
                     elif isinstance(event, TextDeltaEvent):
                         response_started = True
                         preview = {}
@@ -898,8 +937,18 @@ class DesktopWebSocketSession:
             approved = msg.get("approved") is True
             if approved and msg.get("batch") is True and run.approval["can_batch"]:
                 run.approve_file_writes = True
+            enable_full_auto = approved and msg.get("full_auto") is True
+            if enable_full_auto:
+                self.full_auto = True
+                run.full_auto = True
             run.approval = None
             run.decision.set_result(approved)
+            if enable_full_auto:
+                asyncio.create_task(self.ws.send_json({
+                    "type": "full_auto_updated",
+                    "full_auto": True,
+                    "conversation_id": run.session.id,
+                }))
 
     # -- Agent handlers --
 
@@ -1097,14 +1146,20 @@ class DesktopWebSocketSession:
         if target_id and target_id != self.session.id:
             if not isinstance(target_id, str):
                 raise ValueError("请指定要创建分支的会话。")
-            source = self.session_store.load(target_id)
-            if source is None:
-                raise ValueError("找不到要创建分支的会话。")
+            live = self.runs.get(target_id)
+            if live is not None:
+                source = live.session.model_copy(update={"transcript": list(live.transcript)})
+            else:
+                source = self.session_store.load(target_id)
+                if source is None:
+                    raise ValueError("找不到要创建分支的会话。")
         else:
             live = self.runs.get(self.session.id)
-            if live is not None:
-                raise SessionConflict("请等待当前任务结束后再创建分支。")
-            source = self.session
+            source = (
+                live.session.model_copy(update={"transcript": list(live.transcript)})
+                if live is not None
+                else self.session
+            )
 
         after_run = msg.get("after_run")
         if after_run is not None and type(after_run) is not int:
@@ -1487,6 +1542,7 @@ class DesktopWebSocketSession:
         run = DesktopRun(
             self.session, self.session_store, self.agent, self.auto_approve,
             transcript=[dict(event) for event in self.session.transcript],
+            full_auto=self.full_auto,
         )
         self.runs[self.session.id] = run
         run.task = asyncio.create_task(
@@ -1504,6 +1560,21 @@ class DesktopWebSocketSession:
             raise ValueError("请在 Agent 配置中修改此 Agent 的权限。")
         self.auto_approve = msg.get("auto_approve") is True
         await self.ws.send_json({"type": "permissions_updated", "auto_approve": self.auto_approve})
+
+    async def _handle_set_full_auto(self, _msg_type: str, msg: dict[str, Any]) -> None:
+        enabled = msg.get("enabled") is True
+        self.full_auto = enabled
+        live = self.runs.get(self.session.id)
+        if live is not None:
+            live.full_auto = enabled
+            if enabled and live.decision is not None and not live.decision.done():
+                live.approval = None
+                live.decision.set_result(True)
+        await self.ws.send_json({
+            "type": "full_auto_updated",
+            "full_auto": self.full_auto,
+            "conversation_id": self.session.id,
+        })
 
     async def _handle_delete_profile(self, _msg_type: str, msg: dict[str, Any]) -> None:
         if self.session.id in self.ctx.active_sessions:

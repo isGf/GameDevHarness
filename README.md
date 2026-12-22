@@ -71,9 +71,9 @@ GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路�
 | 领域组合工具 | `unity_material` | 查询自动 / 写入预览 | 查 Shader 与材质属性（`find_shader`/`get_shader_properties`/`info`），以及预览创建材质球、改属性、分配到材质槽（`create`/`set_property`/`assign`） |
 | 领域组合工具 | `unity_prefab` | 仅预览 | 预览将场景物体保存为 Prefab（`create`），或对实例执行应用覆盖/还原/解包（`apply`/`revert`/`unpack`） |
 | 领域组合工具 | `unity_ui_compose` | 仅预览 | 预览一键创建 Canvas / Panel / Image / Text(TMP) / Button 及绑定持久化 UI 事件（`bind_event`） |
+| 领域组合工具 | `unity_asset_import` | 查询自动 / 写入预览 | 查看资产 GUID/子资源/导入器参数（`info`），以及预览修改贴图导入设置（`set_texture`）、模型导入设置（`set_model`）与安全移动重命名资产（`move`，自动保留 `.meta`） |
 | 场景编辑预览 | `unity_preview_add_component` | 仅预览 | 预览给选中对象或指定 `object_id` 挂载自定义 MonoBehaviour 脚本或 Unity 内置组件（如 `BoxCollider`、`CanvasGroup`、`AudioSource` 等）并绑定引用 |
-| 场景编辑预览 | `unity_preview_set_field` | 仅预览 | 预览修改组件标量、枚举或 `ObjectReference` 对象/资产引用（支持单次 `changes` 批量修改最多 32 处，合并为一次审批与一步撤销） |
-| 场景编辑预览 | `unity_preview_move_object` | 仅预览 | 预览修改对象局部位置 |
+| 场景编辑预览 | `unity_preview_set_field` | 仅预览 | 预览修改标量、枚举、`Color`、`Vector2/3/4`、`LayerMask`、嵌套结构体/数组元素或 `ObjectReference` 引用（支持 `object_id`/`hierarchy_path` 精确绑定、Sprite 子资源匹配及 `changes` 批量修改最多 32 处） |
 | 场景编辑预览 | `unity_preview_transform` | 仅预览 | 预览同时或分别修改 3D 对象局部位置、欧拉角旋转和缩放 |
 | 场景编辑预览 | `unity_preview_rect_transform` | 仅预览 | 预览修改 UI `RectTransform` 的锚点、位置、尺寸、Pivot、Offset 及旋转缩放 |
 | 场景编辑预览 | `unity_preview_object_meta` | 仅预览 | 预览修改 GameObject 的名称、Tag、Layer（可选含子物体）和 Static 标记 |

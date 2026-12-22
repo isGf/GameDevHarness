@@ -13,7 +13,9 @@ from harness.core.provider import ModelProvider
 from harness.core.types import (
     AgentEvent,
     Attachment,
+    ContextCompactedEvent,
     ErrorEvent,
+    Message,
     RunCompleteEvent,
     StatusEvent,
     TextDeltaEvent,
@@ -31,6 +33,7 @@ from harness.tools.registry import ToolRegistry
 
 ApprovalCallback = Callable[[ToolCall, RiskLevel], Awaitable[bool] | bool]
 CheckpointCallback = Callable[[str | None], None]
+MidRunCompactor = Callable[[list[Message]], Awaitable[tuple[list[Message], str] | None]]
 
 _TRANSIENT_RETRY_DELAYS = (1.5, 3.5, 6.0)
 _TRANSIENT_STATUS_CODES = {408, 429, 500, 502, 503, 504}
@@ -55,7 +58,11 @@ _TRANSIENT_ERROR_HINTS = (
     "eof occurred",
 )
 _MAX_CONSECUTIVE_READONLY_TURNS = 30
-_MAX_REPEAT_STATIC_READ = 4
+_MAX_REPEAT_STATIC_READ = 3
+_REPEAT_READ_NUDGE = (
+    "\n\n[提示] 该只读查询与前文完全相同且返回结果未变化。"
+    "请勿重复执行相同查询，直接基于已有信息进入创建/修改阶段或给出结论。"
+)
 _STATIC_READ_TOOLS = {
     "list_dir",
     "search_files",
@@ -63,7 +70,94 @@ _STATIC_READ_TOOLS = {
     "read_agent_skill",
     "read_gamedevharness_support",
     "read_harnesswk_support",
+    "unity_project_info",
+    "unity_console",
+    "unity_hierarchy",
+    "unity_inspector",
+    "unity_selection",
+    "unity_find_assets",
+    "unity_audit_missing",
+    "unity_find_references",
 }
+_STATE_CHANGING_READ_TOOLS = {
+    "unity_refresh",
+    "unity_select_object",
+}
+
+
+def _normalize_arg_value(value: object) -> object:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, dict):
+        return {str(k): _normalize_arg_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_arg_value(item) for item in value]
+    return value
+
+
+def _canonical_args(arguments: dict | None) -> str:
+    return json.dumps(_normalize_arg_value(arguments or {}), sort_keys=True, ensure_ascii=False)
+
+
+def _strip_repeat_nudge(content: str) -> str:
+    if content.endswith(_REPEAT_READ_NUDGE):
+        return content[: -len(_REPEAT_READ_NUDGE)]
+    return content
+
+
+def _is_active_unity_poll(tool_name: str, content: str) -> bool:
+    if tool_name != "unity_console":
+        return False
+    return '"compiling": true' in content or '"updating": true' in content
+
+
+def _is_readonly_tool(registry: ToolRegistry, tool_name: str) -> bool:
+    if tool_name in _STATE_CHANGING_READ_TOOLS or tool_name.startswith("unity_preview_"):
+        return False
+    spec = registry.get(tool_name)
+    risk = spec.risk_level if spec else "read"
+    return risk == "read"
+
+
+def _seed_static_read_history(
+    messages: list, registry: ToolRegistry,
+) -> tuple[dict[tuple[str, str], int], dict[tuple[str, str], tuple[bool, str]]]:
+    """Seed repeat-read state from the trailing read-only segment when resuming from checkpoint."""
+    counts: dict[tuple[str, str], int] = {}
+    last_outputs: dict[tuple[str, str], tuple[bool, str]] = {}
+    results_by_id: dict[str, tuple[bool, str]] = {}
+    trailing_calls: list[ToolCall] = []
+
+    for msg in reversed(messages):
+        role = getattr(msg, "role", None)
+        if role == "tool" and getattr(msg, "tool_result", None) is not None:
+            tr = msg.tool_result
+            results_by_id[tr.tool_call_id] = (bool(tr.is_error), _strip_repeat_nudge(tr.content or ""))
+        elif role == "assistant":
+            calls = list(getattr(msg, "tool_calls", None) or [])
+            if not calls:
+                continue
+            if any(not _is_readonly_tool(registry, c.name) for c in calls):
+                break
+            trailing_calls.extend(reversed(calls))
+        elif role == "user":
+            break
+
+    for call in reversed(trailing_calls):
+        if call.name not in _STATIC_READ_TOOLS:
+            continue
+        output = results_by_id.get(call.id)
+        if output is None or _is_active_unity_poll(call.name, output[1]):
+            continue
+        key = (call.name, _canonical_args(call.arguments))
+        if last_outputs.get(key) == output:
+            counts[key] = min(counts.get(key, 1) + 1, _MAX_REPEAT_STATIC_READ - 1)
+        else:
+            last_outputs[key] = output
+            counts[key] = 1
+    return counts, last_outputs
 
 
 def _is_transient_provider_error(exc: Exception) -> bool:
@@ -92,6 +186,8 @@ class AgentLoop:
         approval_callback: ApprovalCallback | None = None,
         max_turns: int | None = 20,
         task_token_limit: int | None = None,
+        mid_run_compactor: MidRunCompactor | None = None,
+        auto_compact_threshold: float = 0.95,
     ) -> None:
         self.provider = provider
         self.context = context
@@ -101,6 +197,8 @@ class AgentLoop:
         self.approval_callback = approval_callback
         self.max_turns = max_turns
         self.task_token_limit = task_token_limit
+        self.mid_run_compactor = mid_run_compactor
+        self.auto_compact_threshold = auto_compact_threshold
 
     async def _resolve_approval(self, tool_call: ToolCall) -> tuple[bool, str, str, str | None]:
         spec = self.registry.get(tool_call.name)
@@ -147,7 +245,15 @@ class AgentLoop:
         previous_exchange = None
         repeated_exchanges = 0
         consecutive_readonly_turns = 0
-        static_read_counts: dict[tuple[str, str], int] = {}
+        last_reported_input_tokens = 0
+        turns_since_compact = 3
+        if self.max_turns is None and user_input is None:
+            static_read_counts, last_static_outputs = _seed_static_read_history(
+                self.context.messages, self.registry,
+            )
+        else:
+            static_read_counts = {}
+            last_static_outputs = {}
         turns = count(1) if self.max_turns is None else range(1, self.max_turns + 1)
         for turn in turns:
             if self.task_token_limit is not None and spent_task_tokens >= self.task_token_limit:
@@ -156,6 +262,66 @@ class AgentLoop:
                     self.trace.log("error", turn=turn, error=err_msg)
                 yield ErrorEvent(error=err_msg, task_limit_reached=True)
                 return
+            if (
+                self.mid_run_compactor is not None
+                and self.context.input_budget is not None
+                and self.context.input_budget > 0
+                and turns_since_compact >= 3
+                and len(self.context.messages) >= 8
+            ):
+                est_tokens = estimate_input_tokens(
+                    self.context.messages, tool_schemas, self.context.system_prompt,
+                )
+                before_tokens = max(est_tokens, last_reported_input_tokens)
+                trigger_tokens = int(self.context.input_budget * self.auto_compact_threshold)
+                if before_tokens >= trigger_tokens:
+                    pct = int(round(self.auto_compact_threshold * 100))
+                    yield StatusEvent(message=f"上下文已达 {pct}% 上限，正在任务中途自动压缩早期记录…")
+                    before_count = len(self.context.messages)
+                    try:
+                        compacted = await self.mid_run_compactor(list(self.context.messages))
+                    except Exception as exc:
+                        compacted = None
+                        turns_since_compact = 0
+                        if self.trace:
+                            self.trace.log("mid_run_compact_error", turn=turn, error=str(exc))
+                        yield StatusEvent(message=f"中途自动压缩失败（{exc}），已改用本地裁剪继续本轮…")
+                    if compacted is not None:
+                        new_messages, summary = compacted
+                        after_tokens = estimate_input_tokens(
+                            new_messages, tool_schemas, self.context.system_prompt,
+                        )
+                        if len(new_messages) < before_count and after_tokens < before_tokens:
+                            self.context.messages = list(new_messages)
+                            last_reported_input_tokens = after_tokens
+                            turns_since_compact = 0
+                            static_read_counts.clear()
+                            last_static_outputs.clear()
+                            previous_exchange = None
+                            repeated_exchanges = 0
+                            if checkpoint:
+                                checkpoint(None)
+                            if self.trace:
+                                self.trace.log(
+                                    "context_compacted",
+                                    turn=turn,
+                                    mid_run=True,
+                                    before_tokens=before_tokens,
+                                    after_tokens=after_tokens,
+                                    before_messages=before_count,
+                                    after_messages=len(new_messages),
+                                )
+                            yield ContextCompactedEvent(
+                                auto=True,
+                                mid_run=True,
+                                before_tokens=before_tokens,
+                                after_tokens=after_tokens,
+                                before_messages=before_count,
+                                after_messages=len(new_messages),
+                                summary=summary,
+                            )
+                        else:
+                            turns_since_compact = 0
             try:
                 messages, system_prompt = self.context.model_context(tool_schemas)
             except InputBudgetExceeded as exc:
@@ -294,6 +460,9 @@ class AgentLoop:
             assert response is not None
 
             total_usage.add(response.usage)
+            if response.usage.input_tokens:
+                last_reported_input_tokens = int(response.usage.input_tokens)
+            turns_since_compact += 1
             self.context.add_assistant(content=response.content, tool_calls=response.tool_calls)
 
             if self.trace:
@@ -348,46 +517,58 @@ class AgentLoop:
                     self.trace.log("error", turn=turn, error=err_msg)
                 yield ErrorEvent(error=err_msg, task_limit_reached=True)
                 return
-            exchange = []
-            async for event in self._run_tools(response.tool_calls, checkpoint=checkpoint, turn=turn):
+            raw_exchange: list[tuple[str, str, bool, str]] = []
+            repeat_hit: str | None = None
+            track_repeats = self.max_turns is None
+            call_by_id = {call.id: call for call in response.tool_calls}
+            async for event in self._run_tools(
+                response.tool_calls,
+                checkpoint=checkpoint,
+                turn=turn,
+                static_read_counts=static_read_counts if track_repeats else None,
+                last_static_outputs=last_static_outputs if track_repeats else None,
+            ):
                 if isinstance(event, ToolResultEvent):
-                    exchange.append((event.tool_result.is_error, event.tool_result.content))
+                    tr = event.tool_result
+                    call_obj = call_by_id.get(tr.tool_call_id)
+                    cargs = _canonical_args(call_obj.arguments) if call_obj else "{}"
+                    raw_content = _strip_repeat_nudge(tr.content)
+                    raw_exchange.append((tr.name, cargs, tr.is_error, raw_content))
+                    if track_repeats and tr.name in _STATIC_READ_TOOLS:
+                        key = (tr.name, cargs)
+                        if static_read_counts.get(key, 0) >= _MAX_REPEAT_STATIC_READ:
+                            repeat_hit = tr.name
                 yield event
             self.context.flush_tool_attachments()
-            if self.max_turns is None:
-                signature = (
-                    [json.dumps(call.model_dump(exclude={"id"}), sort_keys=True) for call in response.tool_calls],
-                    exchange,
+            if track_repeats:
+                is_compile_poll = bool(raw_exchange) and all(
+                    _is_active_unity_poll(name, content) for name, _, _, content in raw_exchange
                 )
-                repeated_exchanges = repeated_exchanges + 1 if signature == previous_exchange else 1
-                previous_exchange = signature
-                if repeated_exchanges >= 3:
-                    err_msg = "连续三轮执行了相同的工具操作并得到相同结果。任务已暂停。"
-                    if self.trace:
-                        self.trace.log("error", turn=turn, error=err_msg)
-                    yield ErrorEvent(error=err_msg)
-                    return
+                if is_compile_poll:
+                    repeated_exchanges = 0
+                    previous_exchange = None
+                else:
+                    signature = sorted(raw_exchange)
+                    repeated_exchanges = repeated_exchanges + 1 if signature == previous_exchange else 1
+                    previous_exchange = signature
+                    if repeated_exchanges >= 3:
+                        err_msg = "连续三轮执行了相同的工具操作并得到相同结果。任务已暂停。"
+                        if self.trace:
+                            self.trace.log("error", turn=turn, error=err_msg)
+                        yield ErrorEvent(error=err_msg)
+                        return
 
-                turn_is_readonly = True
-                repeat_hit: str | None = None
-                for call in response.tool_calls:
-                    spec = self.registry.get(call.name)
-                    risk = spec.risk_level if spec else "read"
-                    if risk != "read" or call.name.startswith("unity_preview_"):
-                        turn_is_readonly = False
-                    if call.name in _STATIC_READ_TOOLS:
-                        key = (call.name, json.dumps(call.arguments, sort_keys=True, ensure_ascii=False))
-                        static_read_counts[key] = static_read_counts.get(key, 0) + 1
-                        if static_read_counts[key] >= _MAX_REPEAT_STATIC_READ:
-                            repeat_hit = call.name
+                turn_is_readonly = all(_is_readonly_tool(self.registry, call.name) for call in response.tool_calls)
                 if turn_is_readonly:
                     consecutive_readonly_turns += 1
                 else:
                     consecutive_readonly_turns = 0
                     static_read_counts.clear()
+                    last_static_outputs.clear()
+                    repeat_hit = None
 
                 if repeat_hit is not None:
-                    err_msg = f"检测到反复重复执行相同的只读查询（{repeat_hit} 已重复 {_MAX_REPEAT_STATIC_READ} 次），已自动暂停以防死循环。可补充指令或点击「从断点继续」。"
+                    err_msg = f"检测到反复重复执行相同的只读查询（{repeat_hit} 已连续重复 {_MAX_REPEAT_STATIC_READ} 次且结果未变化），已自动暂停以防死循环。可补充指令或点击「从断点继续」。"
                     if self.trace:
                         self.trace.log("error", turn=turn, error=err_msg)
                     yield ErrorEvent(error=err_msg)
@@ -408,6 +589,8 @@ class AgentLoop:
         self, calls: list[ToolCall], *, checkpoint: CheckpointCallback | None,
         interrupted_tool: str | None = None,
         turn: int = 0,
+        static_read_counts: dict[tuple[str, str], int] | None = None,
+        last_static_outputs: dict[tuple[str, str], tuple[bool, str]] | None = None,
     ) -> AsyncIterator[AgentEvent]:
         for call in calls:
             yield ToolCallEvent(tool_call=call)
@@ -444,6 +627,24 @@ class AgentLoop:
                     result = await self.registry.execute(call)
 
             latency_ms = int((time.perf_counter() - t0) * 1000)
+            if (
+                static_read_counts is not None
+                and last_static_outputs is not None
+                and call.name in _STATIC_READ_TOOLS
+                and not _is_active_unity_poll(call.name, result.content)
+            ):
+                key = (call.name, _canonical_args(call.arguments))
+                val_sig = (bool(result.is_error), result.content)
+                if last_static_outputs.get(key) == val_sig:
+                    static_read_counts[key] = static_read_counts.get(key, 1) + 1
+                else:
+                    last_static_outputs[key] = val_sig
+                    static_read_counts[key] = 1
+                if (
+                    static_read_counts[key] == _MAX_REPEAT_STATIC_READ - 1
+                    and _REPEAT_READ_NUDGE not in result.content
+                ):
+                    result = result.model_copy(update={"content": result.content + _REPEAT_READ_NUDGE})
             self.context.add_tool_result(result)
             if self.trace:
                 self.trace.log(

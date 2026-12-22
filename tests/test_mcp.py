@@ -90,7 +90,7 @@ def test_enable_unity_for_current_agent_with_plugin_already_installed(tmp_path, 
 def test_unity_relay_rejects_incomplete_coordinates(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(unity_relay, "exchange", lambda *args: calls.append(args) or {})
-    for name in ("unity_preview_create_object", "unity_preview_move_object"):
+    for name in ("unity_preview_create_object", "unity_preview_transform"):
         for position in ({"x": 1, "y": 2}, {"x": True, "y": 2, "z": 3}, {"x": 1e100, "y": 2, "z": 3}):
             result = unity_relay.respond("tools/call", {"name": name, "arguments": {"position": position}}, tmp_path)
             assert result["isError"]
@@ -785,6 +785,8 @@ def test_unity_relay_new_editor_tools_validation_and_dispatch(tmp_path, monkeypa
     listed = unity_relay.respond("tools/list", {}, tmp_path)["tools"]
     names = {item["name"] for item in listed}
     assert len(names) == 31
+    assert "unity_asset_import" in names
+    assert "unity_preview_move_object" not in names
     for expected in (
         "unity_select_object",
         "unity_project_info",
@@ -932,6 +934,22 @@ def test_unity_plugin_upgrade_adds_extras_and_migrates_legacy_assets(tmp_path):
     assert unity_project.install_unity_plugin(policy) is True
     assert domain_cs.is_file()
     assert unity_project.unity_plugin_status(policy) == "up_to_date"
+
+    # Simulate an obsolete shipped HarnessSceneEditWindow.cs left over from v0.2.0 -> auto-cleaned on update
+    obsolete_win = pkg_root / "Editor" / "HarnessSceneEditWindow.cs"
+    obsolete_bytes = b"// old shipped prototype window\n"
+    obsolete_win.write_bytes(obsolete_bytes)
+    obsolete_win.with_name(obsolete_win.name + ".meta").write_text("guid: 9999\n", encoding="utf-8")
+    from hashlib import sha256 as _sha256
+    unity_project.SHIPPED_SCRIPT_HASHES["HarnessSceneEditWindow.cs"].add(_sha256(obsolete_bytes).hexdigest())
+    try:
+        assert unity_project.unity_plugin_status(policy) == "update_available"
+        assert unity_project.install_unity_plugin(policy) is True
+        assert not obsolete_win.exists()
+        assert not obsolete_win.with_name(obsolete_win.name + ".meta").exists()
+        assert unity_project.unity_plugin_status(policy) == "up_to_date"
+    finally:
+        unity_project.SHIPPED_SCRIPT_HASHES["HarnessSceneEditWindow.cs"].discard(_sha256(obsolete_bytes).hexdigest())
 
     # Unknown custom file in legacy Assets/HarnessWK/Editor triggers conflict and is never deleted
     legacy_editor.mkdir(parents=True)
@@ -1131,6 +1149,190 @@ def test_unity_preview_set_field_batch_changes_validation(tmp_path, monkeypatch)
         tmp_path,
     )
     assert bad.get("isError") is True
+
+
+@pytest.mark.asyncio
+async def test_unity_v021_asset_import_rich_refs_and_pipe_limits(tmp_path, monkeypatch):
+    from harness.desktop.unity_mcp import UnityMcp, unity_connection
+    from harness.mcp.tools import McpArguments
+
+    # 1. Pipe frame cap & MCP timeout expanded for large Unity projects
+    assert unity_relay.MAX_FRAME == 512 * 1024
+    assert unity_connection().timeout_seconds >= 45
+
+    sent = []
+    monkeypatch.setattr(
+        unity_relay,
+        "exchange",
+        lambda proj, op, args: sent.append((op, dict(args))) or {"ok": True},
+    )
+
+    # 2. unity_inspector accepts field_prefix for expanding nested structs/arrays
+    res_insp = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_inspector",
+            "arguments": {
+                "scope": "scene",
+                "path": "Assets/Scenes/Main.unity",
+                "object_id": "10",
+                "component_index": 2,
+                "field_prefix": "buttons",
+            },
+        },
+        tmp_path,
+    )
+    assert not res_insp.get("isError")
+    assert sent[-1] == (
+        "unity_inspector",
+        {
+            "scope": "scene",
+            "path": "Assets/Scenes/Main.unity",
+            "object_id": "10",
+            "component_index": 2,
+            "field_prefix": "buttons",
+        },
+    )
+
+    # 3. object_ref & bindings accept object_id and hierarchy_path
+    res_ref = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_preview_set_field",
+            "arguments": {
+                "scope": "scene",
+                "path": "Assets/Scenes/Main.unity",
+                "object_id": "10",
+                "component_index": 1,
+                "changes": [
+                    {"field": "m_Color", "value": "#1A2B3CFF"},
+                    {"field": "buttons.Array.data[0]", "object_ref": {"object_id": "205", "component": "Button"}},
+                    {"field": "submitBtn", "object_ref": {"hierarchy_path": "Canvas/Panel/SubmitBtn"}},
+                ],
+            },
+        },
+        tmp_path,
+    )
+    assert not res_ref.get("isError")
+    assert sent[-1][1]["changes"][1]["object_ref"]["object_id"] == "205"
+    assert sent[-1][1]["changes"][2]["object_ref"]["hierarchy_path"] == "Canvas/Panel/SubmitBtn"
+
+    res_add = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_preview_add_component",
+            "arguments": {
+                "scope": "scene",
+                "path": "Assets/Scenes/Main.unity",
+                "object_id": "10",
+                "script": "Assets/Scripts/PanelController.cs",
+                "bindings": [
+                    {"field": "confirmButton", "object_id": "205", "component": "Button"},
+                    {"field": "iconSprite", "asset_path": "Assets/UI/icon.png"},
+                ],
+            },
+        },
+        tmp_path,
+    )
+    assert not res_add.get("isError")
+    assert sent[-1][1]["bindings"][0]["object_id"] == "205"
+
+    # 4. unity_asset_import validation (info / set_texture / set_model / move)
+    assert not unity_relay.respond(
+        "tools/call",
+        {"name": "unity_asset_import", "arguments": {"action": "info", "asset_path": "Assets/UI/icon.png"}},
+        tmp_path,
+    ).get("isError")
+
+    res_tex = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_asset_import",
+            "arguments": {
+                "action": "set_texture",
+                "asset_path": "Assets/UI/icon.png",
+                "texture_type": "Sprite",
+                "pixels_per_unit": 100,
+                "alpha_is_transparency": True,
+                "max_size": 1024,
+            },
+        },
+        tmp_path,
+    )
+    assert not res_tex.get("isError")
+    assert sent[-1][1]["has_pixels_per_unit"] is True
+    assert sent[-1][1]["has_alpha_is_transparency"] is True
+    assert sent[-1][1]["has_max_size"] is True
+
+    res_model = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_asset_import",
+            "arguments": {
+                "action": "set_model",
+                "asset_path": "Assets/Models/Crate.fbx",
+                "global_scale": 0.01,
+                "bake_axis_conversion": True,
+                "add_collider": True,
+                "import_cameras": False,
+                "import_lights": False,
+            },
+        },
+        tmp_path,
+    )
+    assert not res_model.get("isError")
+    assert sent[-1][1]["has_global_scale"] is True
+    assert sent[-1][1]["has_bake_axis_conversion"] is True
+    assert sent[-1][1]["has_add_collider"] is True
+
+    assert not unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_asset_import",
+            "arguments": {
+                "action": "move",
+                "asset_path": "Assets/Old/Crate.fbx",
+                "destination_path": "Assets/Models/Crate.fbx",
+            },
+        },
+        tmp_path,
+    ).get("isError")
+
+    # Invalid calls rejected cleanly
+    assert unity_relay.respond(
+        "tools/call",
+        {"name": "unity_asset_import", "arguments": {"action": "set_texture", "asset_path": "Assets/UI/icon.png"}},
+        tmp_path,
+    ).get("isError") is True
+    assert unity_relay.respond(
+        "tools/call",
+        {"name": "unity_asset_import", "arguments": {"action": "set_model", "asset_path": "Assets/Models/Crate.fbx", "global_scale": -1}},
+        tmp_path,
+    ).get("isError") is True
+    assert unity_relay.respond(
+        "tools/call",
+        {"name": "unity_asset_import", "arguments": {"action": "move", "asset_path": "Assets/Old/Crate.fbx"}},
+        tmp_path,
+    ).get("isError") is True
+
+    # 5. Hybrid preview handler passes info directly and caches preview_id for write actions
+    class FakeAssetClient:
+        async def call_tool(self, name, args):
+            assert name == "unity_asset_import"
+            if args.get("action") == "info":
+                return json.dumps({"asset_path": args["asset_path"], "kind": "texture"})
+            return json.dumps({"preview_id": "b" * 32, "preview": "操作 修改贴图导入设置"})
+
+    unity = UnityMcp()
+    handler = unity._preview_handler(FakeAssetClient(), "unity_asset_import")
+    info_out = json.loads(await handler(McpArguments(action="info", asset_path="Assets/UI/icon.png")))
+    assert info_out["kind"] == "texture"
+    assert unity.approval_preview({"preview_id": "b" * 32}) is None
+
+    prev_out = json.loads(await handler(McpArguments(action="set_texture", asset_path="Assets/UI/icon.png", texture_type="Sprite")))
+    assert prev_out["preview_id"] == "b" * 32
+    assert unity.approval_preview({"preview_id": "b" * 32}) == "操作 修改贴图导入设置"
+
 
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "harnesswk"
-version = "0.2.0"
+version = "0.2.1"
 description = "GameDevHarness: A transparent, controllable AI Agent desktop workbench for Unity, game development, and coding."
 readme = "README.md"
 license = { text = "Apache-2.0" }

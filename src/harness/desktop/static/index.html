@@ -58,7 +58,19 @@
               <svg class="inline-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.5h6l2 2H20v10H4z"/></svg>
               <span id="workspaceBadge"></span>
             </button>
-            <button id="permissionPill" class="permission-pill" type="button" title="点击查看或调整权限" hidden></button>
+            <button id="permissionPill" class="permission-pill permission-toggle-pill" type="button" popovertarget="permissionMenu" aria-haspopup="menu" aria-expanded="false" title="点击切换审批模式或配置运行权限" hidden></button>
+            <div id="permissionMenu" class="permission-menu" popover="auto" role="menu" aria-label="执行权限模式">
+              <button type="button" class="permission-menu-item" id="permModeNormalBtn" role="menuitemradio" aria-checked="true">
+                <span class="permission-menu-head"><strong>按配置确认</strong><span class="permission-menu-check" aria-hidden="true">✓</span></span>
+                <small id="permModeNormalDesc">按当前 Agent 权限逐次确认风险操作</small>
+              </button>
+              <button type="button" class="permission-menu-item" id="permModeFullAutoBtn" role="menuitemradio" aria-checked="false">
+                <span class="permission-menu-head"><strong>全自动运行</strong><span class="permission-menu-check" aria-hidden="true">✓</span></span>
+                <small>免确认执行所有已启用工具（含文件、命令与 Unity 操作）</small>
+              </button>
+              <div class="permission-menu-sep" role="separator"></div>
+              <button type="button" class="permission-menu-link" id="openPermissionSettingsBtn" role="menuitem">配置 Agent 运行权限…</button>
+            </div>
             <button id="unityStatusPill" class="permission-pill unity-status-pill" type="button" title="Unity 编辑器状态" hidden></button>
             <button id="unityUpdateBadge" class="permission-pill warn" type="button" title="检测到 Unity 插件有新版本，点击前往更新" hidden>Unity 插件有更新</button>
           </div>
@@ -186,46 +198,57 @@
           </div>
         </section>
         <section class="chat-panel" id="chatDetails" aria-labelledby="detailsBtn" tabindex="0" hidden>
-          <p class="details-source" id="detailsModel"></p>
-          <p class="details-source settings-hint" id="detailsEndpoint"></p>
-          <div class="context-board" id="contextBoard">
-            <div class="cache-board-head">
+          <div class="details-header-card">
+            <div class="details-model-row">
+              <strong class="details-model-name" id="detailsModel"></strong>
+              <span class="details-provider-tag" id="detailsProvider" hidden></span>
+            </div>
+            <p class="details-endpoint" id="detailsEndpoint"></p>
+          </div>
+
+          <div class="details-card context-board" id="contextBoard">
+            <div class="details-card-head">
               <h3>上下文窗口</h3>
               <span class="badge" id="contextUsageBadge">空闲</span>
-            </div>
-            <div class="context-meter-row">
-              <strong class="context-meter-value" id="contextMeterValue">0 / 100k tok</strong>
-              <span class="settings-hint" id="contextBudgetTag">默认 100k</span>
             </div>
             <div class="context-bar" role="progressbar" id="contextBar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="上下文窗口占用率">
               <span class="context-bar-fill" id="contextBarFill"></span>
             </div>
-            <div class="context-actions-row">
+            <div class="context-foot-row">
+              <strong class="context-meter-value" id="contextMeterValue">0 / 1M (0%)</strong>
               <button class="button sm" id="compactContextBtn" type="button" disabled title="使用当前模型将早期对话提炼为精炼摘要，释放上下文窗口（达到 95% 上限时也会自动触发）">压缩对话</button>
-              <span class="settings-status" id="compactContextStatus" role="status"></span>
+            </div>
+            <span class="settings-status" id="compactContextStatus" role="status"></span>
+          </div>
+
+          <div class="details-card details-kpi-card" id="speedBoard">
+            <div class="details-kpi-grid">
+              <div class="details-kpi-cell">
+                <span class="details-kpi-label">首字耗时</span>
+                <strong class="details-kpi-val" id="speedLatestTtft">—</strong>
+                <span class="details-kpi-sub" id="speedAvgTtft">均值 —</span>
+              </div>
+              <div class="details-kpi-cell">
+                <span class="details-kpi-label">输出速度</span>
+                <strong class="details-kpi-val" id="speedLatestTps">—</strong>
+                <span class="details-kpi-sub" id="speedAvgTps">均值 —</span>
+              </div>
+              <div class="details-kpi-cell">
+                <span class="details-kpi-label">会话消耗</span>
+                <strong class="details-kpi-val" id="kpiTotalTokens">—</strong>
+                <span class="details-kpi-sub" id="kpiInOutSub">入 — · 出 —</span>
+              </div>
+              <div class="details-kpi-cell">
+                <span class="details-kpi-label">模型调用</span>
+                <strong class="details-kpi-val" id="kpiCalls">—</strong>
+                <span class="details-kpi-sub" id="speedSampleMeta">暂无数据</span>
+              </div>
             </div>
           </div>
-          <div class="speed-board" id="speedBoard">
-            <div class="cache-board-head">
-              <h3>响应速度</h3>
-              <span class="settings-hint" id="speedSampleMeta">暂无数据</span>
-            </div>
-            <div class="speed-grid">
-              <div class="speed-tile">
-                <span class="speed-label">首字耗时 (TTFT)</span>
-                <strong class="speed-value" id="speedLatestTtft">—</strong>
-                <span class="speed-sub" id="speedAvgTtft">均值 —</span>
-              </div>
-              <div class="speed-tile">
-                <span class="speed-label">输出速度 (TPS)</span>
-                <strong class="speed-value" id="speedLatestTps">—</strong>
-                <span class="speed-sub" id="speedAvgTps">均值 —</span>
-              </div>
-            </div>
-          </div>
-          <div class="cache-board" id="cacheBoard">
-            <div class="cache-board-head">
-              <h3>缓存命中率看板</h3>
+
+          <div class="details-card cache-board" id="cacheBoard">
+            <div class="details-card-head">
+              <h3>缓存命中</h3>
               <span class="badge" id="cacheHealthBadge">暂无数据</span>
             </div>
             <div class="cache-hero-row">
@@ -233,7 +256,7 @@
               <div class="cache-mini-stats">
                 <span>最近 <strong id="cacheLatestRate">—</strong></span>
                 <span>峰值 <strong id="cacheBestRate">—</strong></span>
-                <span id="cacheBreaksWrap" hidden>波动 <strong id="cacheBreaks">0</strong> 次</span>
+                <span id="cacheBreaksWrap" hidden>波动 <strong id="cacheBreaks">0</strong></span>
               </div>
             </div>
             <div class="cache-bar-wrap" id="cacheBarWrap" hidden>
@@ -241,30 +264,33 @@
                 <span class="cache-bar-hit" id="cacheBarHit"></span>
                 <span class="cache-bar-miss" id="cacheBarMiss"></span>
               </div>
-              <div class="cache-bar-legend">
-                <span class="cache-legend-item"><i class="cache-dot hit"></i>命中 <strong id="cacheLegendHit">0</strong></span>
-                <span class="cache-legend-item"><i class="cache-dot miss"></i>新输入 <strong id="cacheLegendMiss">0</strong></span>
-              </div>
             </div>
             <div class="cache-trend-wrap" id="cacheTrendWrap" hidden>
               <div class="cache-trend-head">
-                <span id="cacheTrendTitle">逐次调用趋势</span>
+                <span id="cacheTrendTitle">最近趋势</span>
                 <span class="settings-hint" id="cacheTrendMeta"></span>
               </div>
               <div class="cache-trend-chart" id="cacheTrendChart" role="list" aria-label="逐次调用缓存命中率"></div>
-              <p class="cache-trend-detail" id="cacheTrendDetail">悬停或点击柱条查看单次调用明细</p>
+              <div class="cache-trend-readout" id="cacheTrendDetail">
+                <span class="cache-trend-id" id="cacheTrendId">悬停柱条查看明细</span>
+                <span class="cache-trend-metrics" id="cacheTrendMetrics"></span>
+              </div>
             </div>
-            <p class="settings-hint cache-board-empty" id="cacheBoardEmpty">完成首轮对话后展示缓存命中率与逐次趋势。</p>
+            <p class="settings-hint cache-board-empty" id="cacheBoardEmpty">完成首轮对话后展示缓存命中率与趋势</p>
           </div>
-          <dl class="details-usage">
-            <div><dt>总 Token</dt><dd id="usageTotal"></dd></div>
-            <div><dt>输入 Token</dt><dd id="usageInput"></dd></div>
-            <div><dt>输出 Token</dt><dd id="usageOutput"></dd></div>
-            <div><dt>缓存读取 Token</dt><dd id="usageCached"></dd></div>
-            <div><dt>未命中输入</dt><dd id="usageUncached"></dd></div>
-            <div><dt>模型调用</dt><dd id="usageCalls"></dd></div>
-          </dl>
-          <p class="settings-hint" id="usageNote"></p>
+
+          <details class="details-raw-usage">
+            <summary>Token 精确明细</summary>
+            <dl class="details-raw-list">
+              <div><dt>总 Token</dt><dd id="usageTotal"></dd></div>
+              <div><dt>输入 Token</dt><dd id="usageInput"></dd></div>
+              <div><dt>输出 Token</dt><dd id="usageOutput"></dd></div>
+              <div><dt>缓存读取</dt><dd id="usageCached"></dd></div>
+              <div><dt>未命中输入</dt><dd id="usageUncached"></dd></div>
+              <div><dt>模型调用</dt><dd id="usageCalls"></dd></div>
+            </dl>
+            <p class="settings-hint" id="usageNote"></p>
+          </details>
         </section>
         <section class="chat-panel unity-panel" id="unityPanel" aria-labelledby="unityPanelBtn" hidden>
           <div class="unity-card">
@@ -324,7 +350,7 @@
               <button class="button quiet sm" id="openUnityWorklogBtn" type="button" title="在资源管理器中定位 GameDevHarness_WorkLog.md">定位文件</button>
             </div>
             <p class="settings-status unity-inline-status" id="unityWorklogStatus" role="status"></p>
-            <p class="settings-hint" id="unityWorklogEmpty">尚无开发日志记录。完成一次代码或场景改动后会自动记录到 GameDevHarness_WorkLog.md。</p>
+            <p class="settings-hint" id="unityWorklogEmpty">尚无开发日志，完成代码或场景改动后自动写入 GameDevHarness_WorkLog.md</p>
             <ul class="unity-worklog-list" id="unityWorklogList" hidden></ul>
           </div>
         </section>
@@ -460,7 +486,10 @@
             <select id="agentWriteFiles"><option value="deny">禁用</option><option value="ask">逐次确认</option><option value="allow">自动批准</option></select>
           </label>
           <label class="settings-row">Shell 命令
-            <select id="agentShell"><option value="deny">禁用</option><option value="ask">逐次确认</option></select>
+            <select id="agentShell"><option value="deny">禁用</option><option value="ask">逐次确认</option><option value="allow">自动批准</option></select>
+          </label>
+          <label class="settings-row">Unity 编辑器操作（场景 / 播放 / 菜单）
+            <select id="agentUnityEdits"><option value="ask">逐次确认</option><option value="allow">自动批准</option></select>
           </label>
           <p class="settings-hint">允许执行的命令使用应用账号的系统权限。工作目录会作为命令的起始位置。</p>
           <label class="settings-row">任务用量上限
@@ -625,10 +654,26 @@
               <button class="button" type="button" id="removeModelBtn">移除此模型</button>
             </div>
           </div>
-          <label class="settings-row" id="contextBudgetRow">上下文预算（Token，可选）
-            <input type="number" id="contextBudgetInput" min="4096" max="2000000" step="1000" placeholder="留空默认 100000（适配 128k+ 模型）" aria-describedby="contextBudgetHint">
-            <span class="settings-hint" id="contextBudgetHint">按模型保存。本地小模型（如 32k）可填 24000，大窗模型（200k+）可按需调高。</span>
-          </label>
+          <div class="settings-row" id="contextBudgetRow">
+            <label for="contextBudgetSelect">上下文预算（Token，按模型保存）</label>
+            <div class="context-budget-controls">
+              <select id="contextBudgetSelect" aria-describedby="contextBudgetHint">
+                <option value="">默认（1M）</option>
+                <option value="24000">24K</option>
+                <option value="32000">32K</option>
+                <option value="64000">64K</option>
+                <option value="128000">128K</option>
+                <option value="200000">200K</option>
+                <option value="256000">256K</option>
+                <option value="512000">512K</option>
+                <option value="1000000">1M</option>
+                <option value="2000000">2M</option>
+                <option value="custom">自定义数值…</option>
+              </select>
+              <input type="text" inputmode="numeric" id="contextBudgetInput" placeholder="例如 128000、200k 或 1m" aria-label="自定义上下文预算" aria-describedby="contextBudgetHint" hidden>
+            </div>
+            <span class="settings-hint" id="contextBudgetHint">达到上限的 95% 时自动压缩早期上下文；可按模型窗口大小选择档位或输入自定义值（支持 k / m 简写）。</span>
+          </div>
           <div class="model-checks">
             <button class="button" type="button" id="checkConnectivityBtn">测试连通性</button>
             <button class="button" type="button" id="checkVisionBtn">测试识图</button>

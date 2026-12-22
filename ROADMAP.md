@@ -1,108 +1,65 @@
-# HarnessWK 技术路线与架构说明 (Technical Roadmap)
+# GameDevHarness 技术路线与架构说明 (Technical Roadmap)
 
-**HarnessWK** 是一个从零构建、完全透明可控的 **AI Agent Harness**，主要面向 **Coding Agent（编程助手）** 与 **个人助理（Personal Assistant）** 两大场景，并支持以 **桌面端应用** 的形式交付使用。
+**GameDevHarness**（原名 HarnessWK）是一个本地运行、透明可控的 **AI Agent 桌面工作台**，面向 **Unity 游戏开发、3D 建模资产流水线（规划中）与日常代码工程**，以独立 Agent 角色隔离和预览审批机制为核心。
 
 ---
 
-## 1. 为什么要自己做 Harness？
+## 1. 设计原则
 
-市面上现有的 Agent 框架普遍存在以下痛点：
-- **黑盒封装过重**：Prompt 拼接、上下文裁剪、工具路由被多层抽象隐藏，出了问题极难定位。
-- **上下文失控**：长任务或工具返回大量日志时，容易直接撑爆上下文窗口或破坏消息结构。
-- **安全边界模糊**：读操作与高危写操作/命令执行混在一起，缺乏清晰、可控的审批流。
-- **调试成本高**：缺少原生、结构化的每轮请求/响应追踪（Trace）。
-
-因此，HarnessWK 的设计原则是：**核心循环极简透明、多模型轻量适配、上下文与安全显式可控、UI 与引擎彻底解耦。**
+- **全链路透明**：每轮提示词、工具参数、文件 Diff、Token 消耗与 Prompt 缓存命中率均可追溯。
+- **按 Agent 严格隔离**：每个自建 Agent 独立管理提示词、技能副本、MCP 授权、长期记忆和会话库，避免不同任务域的工具串台。
+- **预览后审批**：代码写入、Shell 命令和 Unity 场景/资产修改均先生成预览再确认执行，场景改动支持 Unity `Ctrl+Z` 一步撤销。
+- **零外部运行时依赖**：Windows 独立包开箱即用，Unity 编辑器通过本地 STDIO Relay + 命名管道（Named Pipe）直连，不依赖 Node.js 或 `uv`。
 
 ---
 
 ## 2. 整体架构
 
 ```text
-+---------------------------------------------------------------+
-|               UI 层（Desktop / Web / CLI）                     |
-|  - Desktop: pywebview 原生窗口 + FastAPI WebSocket 前端        |
-|  - CLI:     rich 交互式终端                                    |
-+-------------------------------+-------------------------------+
-                                | 结构化事件流 (AgentEvent)
-                                v
-+---------------------------------------------------------------+
-|                   核心引擎层 (src/harness/core)                |
-|  - AgentLoop:      驱动「模型调用 -> 工具执行 -> 审批」闭环       |
-|  - ContextManager: 历史窗口管理、超长输出截断与落盘 (spill)       |
-|  - ModelProvider:  统一抽象，轻量适配 OpenAI / Anthropic / Gemini |
-+---------------+-------------------------------+---------------+
-                |                               |
-                v                               v
-+-------------------------------+   +---------------------------+
-| 工具与安全层 (tools / safety)  |   | 可观测性 (observability)  |
-| - ToolRegistry (Pydantic校验) |   | - TraceLogger (JSONL日志) |
-| - fs / shell 工具集           |   |   记录每次请求/耗时/Token  |
-| - SafetyPolicy (工作区隔离+审批)|   +---------------------------+
-+-------------------------------+
++-------------------------------------------------------------------+
+|                   桌面 UI 层（pywebview / Web / CLI）              |
+|  - Desktop: pywebview 原生窗口 + FastAPI / WebSocket 前端          |
+|  - CLI:     rich 交互式终端                                        |
++---------------------------------+---------------------------------+
+                                  | 结构化事件流 (AgentEvent)
+                                  v
++-------------------------------------------------------------------+
+|                     核心引擎层 (src/harness/core)                  |
+|  - AgentLoop:      模型调用 → 工具执行 → 审批 → 断点恢复闭环        |
+|  - ContextManager: 上下文预算管理、增量裁剪、自动压缩与落盘 spill   |
+|  - ModelProvider:  OpenAI 兼容 / Anthropic / Gemini + 动态思考强度 |
++-----------------+-------------------------------+-----------------+
+                  |                               |
+                  v                               v
++---------------------------------+   +-----------------------------+
+| 工具、MCP 与安全层               |   | 可观测性与工程记录           |
+| - fs (批量 edit_file) / shell   |   | - TraceLogger (JSONL)       |
+| - STDIO / Streamable HTTP MCP   |   | - 文件 Diff 审阅 / 缓存看板  |
+| - Unity Named Pipe Relay + UPM  |   | - GameDevHarness_WorkLog.md |
++---------------------------------+   +-----------------------------+
 ```
 
 ---
 
-## 3. 分阶段技术路线
+## 3. 分阶段演进
 
-### Phase 1：核心底座与 CLI 闭环（已完成 ✅）
-- [x] **统一内部协议**：定义 `Message`、`ToolCall`、`ToolResult` 与事件流（`TextDeltaEvent`、`ToolCallEvent`、`ToolResultEvent`、`RunCompleteEvent`）。
-- [x] **多模型轻量适配**：独立实现 `OpenAIProvider`（兼容 NewAPI / DeepSeek / Qwen / Ollama）、`AnthropicProvider`、`GeminiProvider`。
-- [x] **上下文保护**：超长工具输出自动首尾截断并保存原文到 `.harnesswk/spill/`；窗口裁剪严格对齐对话边界，避免孤立 `tool_result`。
-- [x] **安全策略**：工作区路径沙箱限制（禁止越权读写），工具按 `read` / `write` / `exec` 分级控制审批。
-- [x] **全链路 Trace**：每次会话自动输出 `.harnesswk/traces/*.jsonl`。
-- [x] **基础 Coding 工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、`search_files`、`run_command`。
+### Phase 1：核心底座与桌面工作台（已完成）
+- [x] **统一事件循环与多模型适配**：OpenAI 兼容、Anthropic、Gemini，对话内按模型动态切换思考强度（自动降级兜底）。
+- [x] **独立 Agent 与技能池**：独立提示词、技能副本（支持检测更新和一键同步）、长期记忆（增删改查 + 相关性检索）、独立 MCP 授权与运行权限。
+- [x] **长对话与容错**：任务断点恢复、排队续发、会话分支（Fork）、手动与 95% 自动压缩（剥离冗余大体积图片）、429/502/断流退避重试、只读死循环熔断。
+- [x] **视觉与文件交互**：内联发图（`show_image`）、保存聊天附件到工作区（`save_attachment`）、大图灯箱缩放与原文件定位、文件改动 Diff 审阅、TTFT / TPS / 缓存命中率看板。
+- [x] **Windows 独立包与一键更新**：PyInstaller 免 Python 独立版、GitHub Releases 一键下载校验重启更新、自动无损迁移旧数据目录（`.harnesswk` → `.gamedevharness`）。
 
-### Phase 2：桌面端应用与交互体验
-- [x] **本地后端服务**：`FastAPI + WebSocket` 实现流式输出与异步双向审批（前端弹窗点击“允许/拒绝”）。
-- [x] **桌面窗口封装**：基于 `pywebview` 调用系统原生 WebView2 窗口（同时保留 `--browser` 浏览器模式）。
-- [x] **独立 Agent 工作区**：每个 Agent 有独立文件夹、会话、默认模型、提示词、技能副本和长期记忆文件。每轮会话可按需附加已安装技能。
-- [x] **模型与会话基础管理**：支持模型列表、连通性与识图测试、会话历史及基础 Token 用量详情。
-- [x] **对话渲染**：补齐 Markdown、Pygments 代码高亮与代码块一键复制。差异审阅与 Trace 展示见下方功能清单。
+### Phase 2：Windows Unity 编辑器深度协同（已完成）
+- [x] **嵌入式 UPM 插件包**：安装到 `Packages/com.gamedevharness.unity/`（独立 `.asmdef` 程序集，业务脚本报错时仍可读取 Console 并自动迁移清理旧目录）。
+- [x] **31 个内置 Unity MCP 工具**：覆盖项目环境、资产检索与导入设置（`TextureImporter`/`ModelImporter` + 安全移动）、Console 增量拉取与清空、Hierarchy 折叠检索、Inspector 嵌套/数组展开、程序化选中与视口聚焦、场景/Prefab Mode 管理、组件挂载与丰富字段批量编辑（`Color`/`Vector`/`LayerMask`/数组/精确 `object_id` 引用）、材质与 Shader、Prefab 覆盖管理、uGUI/TMP 组合搭建与事件绑定、Play Mode、Test Runner、`[MenuItem]` 与多视角/子窗口截图。
+- [x] **0 Token 本地体检与自动日志**：丢失脚本/断链扫描、`.meta` GUID 引用反查、`GameDevHarness_WorkLog.md` 自动维护。
 
-### Agent 层待办
+### Phase 3：3D 建模协作与多 DCC 扩展（规划中）
+- [ ] **通用外部编辑器桥接抽象**：将右侧工具面板与状态胶囊从 Unity 专用抽象为可扩展槽位，支持 Unity 与 Blender 同台协作。
+- [ ] **Blender 建模协作 MVP**：轻量本地 Blender Add-on + 命名管道/本地中继、场景与网格健康体检、2×2 四视角视觉自检闭环、受审批的参数化 `bpy` 脚本执行（带 `Ctrl+Z` Undo 快照）、高频网格规范化修复与 Unity FBX/GLB 规范导出。
+- [ ] **Unity + Blender 跨 Agent 资产流水线**：Blender 建模助手出模/修资产并导出至 `Assets/Models/` → Unity 开发助手用 `unity_asset_import` / `unity_material` 自动装配进场景。
 
-- [x] **P0 · Agent 独立权限**。每个 Agent 可独立配置工作目录文件读写与命令审批。Windows Job 和 POSIX 进程组负责子进程清理。Shell 默认禁用，启用后命令使用应用账号的文件系统权限。
-- [x] **P0 · 任务断点与恢复**。持久化执行进度、工具结果和待审批任务。恢复时重新审批未执行的操作，跳过已完成的操作，并标记中断时执行结果不确定的操作。
-- [x] **P0 · 上下文预算与压缩**。桌面端自动管理单次请求的上下文预算。保留当前任务和完整的工具调用结构，以短摘录保留较早对话，并按需裁剪长工具输出。
-- [x] **P0 · 任务用量上限**。桌面任务取消固定 20 轮上限。自建 Agent 可选累计 Token 上限，计入输入和输出并跨断点累计。达到上限或连续三轮工具操作及结果相同时暂停。
-- [ ] **后续 · 运行边界与上下文精度**。补操作系统级 Shell 文件隔离、逐模型的 Token 计量和更语义化的旧对话摘要。
-- [x] **P1 · 长期记忆管理**。延续手动调用和 Agent 主动记录，补记忆条目的查看、编辑、删除、来源与相关性检索。
-- [x] **P1 · Agent 独立 MCP**。全局保存、测试和删除 STDIO 或 Streamable HTTP 连接。自建 Agent 单独勾选工具，每次调用沿用会话审批卡并显示来源。已授权的连接不可用时，可以修复后继续任务。
-- [ ] **P1 · 真实任务评测**。以 Unity 开发助手验证文件修改、编译错误处理、授权被拒后的行为，以及记忆和工具隔离。模型、提示词或工具有变更时重复运行。
-- [ ] **后续 · 多 Agent 协作与定时自动化**。待单 Agent 任务和恢复流程稳定后，再考虑子 Agent 编排和定时执行。
-
-### 功能层待办
-
-- [x] **P1 · 改动审阅**。在会话中按任务查看内置文件工具实际写入的文件与差异，支持从历史会话回看。
-- [ ] **后续 · 文件回退**。撤销文件改动时保留用户自己的修改。
-- [x] **P1 · 运行记录**。基于现有 Trace 展示每轮加载的技能、工具调用、审批、耗时及失败原因。
-- [x] **P1 · 对话附件**。支持粘贴截图、拖入图片和添加 UTF-8 日志或文本文件。图片发送复用模型识图测试结果，附件支持会话回看和断点恢复。
-- [ ] **后续 · 附件容量与格式**。提高单个文本附件的容量，扩充可读文件格式。
-- [x] **P1 · Agent 与会话管理**。补重命名、搜索与 Markdown 导出；应用内移除和磁盘数据删除分别处理（归档与整包迁移后续按需扩展）。
-- [x] **P2 · 技能版本管理**。比较内置技能、技能池与 Agent 副本内容指纹，在技能池和各 Agent 内按需一键同步更新。
-- [x] **后续 · 桌面打包与升级**。提供 Windows 免命令行独立包（`packaging/build_windows.ps1` + `HarnessWK.spec`），默认数据落盘 `%LOCALAPPDATA%\HarnessWK\.harnesswk`（并支持便携模式），升级替换程序目录不丢数据。
-
-首个验收流程使用 Unity 开发助手完成一个本地任务。指定 Unity 目录、审批修改、查看差异、运行验证，并检查中途停止后能否继续。流程稳定后接入 Unity 编辑器 MCP。
-
----
-
-## 4. 快速启动
-
-```bash
-# 1. 激活环境并安装
-conda activate harnesswk
-pip install -e ".[dev]"
-
-# 2. 配置 .env（参考 .env.example）
-
-# 3. 启动桌面端（推荐）
-harness-ui
-
-# 或者在浏览器中打开界面
-harness-ui --browser
-
-# 或者启动纯命令行版
-harness
-```
+### 长期演进待办
+- [ ] **文件改动安全回退**：撤销某次 Agent 改动时保留用户后续手动修改。
+- [ ] **更强运行隔离与自动化**：操作系统级 Shell 目录隔离、多 Agent 协同编排与定时任务。

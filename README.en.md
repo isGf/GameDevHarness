@@ -71,9 +71,9 @@ When the session workspace is set to a Unity project root, a **Unity** tab appea
 | Domain Composite | `unity_material` | Read auto / Write preview | Search shaders & inspect material properties (`find_shader`/`get_shader_properties`/`info`), or preview creating, editing, and assigning `.mat` assets (`create`/`set_property`/`assign`) |
 | Domain Composite | `unity_prefab` | Preview only | Preview saving a scene object as a Prefab (`create`), or applying, reverting, or unpacking a Prefab instance (`apply`/`revert`/`unpack`) |
 | Domain Composite | `unity_ui_compose` | Preview only | Preview creating Canvas / Panel / Image / Text(TMP) / Button elements and binding persistent UI events (`bind_event`) |
+| Domain Composite | `unity_asset_import` | Read auto / Write preview | Inspect asset GUID/sub-assets/importer settings (`info`), or preview updating `TextureImporter` (`set_texture`), `ModelImporter` (`set_model`), and safe `.meta`-preserving asset moves (`move`) |
 | Scene Edit Preview | `unity_preview_add_component` | Preview only | Preview attaching a custom `MonoBehaviour` script or built-in component (`BoxCollider`, `CanvasGroup`, `AudioSource`, etc.) with serialized bindings |
-| Scene Edit Preview | `unity_preview_set_field` | Preview only | Preview editing scalar, enum, or `ObjectReference` component fields (supports batch `changes` up to 32 edits in a single approval & undo step) |
-| Scene Edit Preview | `unity_preview_move_object` | Preview only | Preview changing an object's local position |
+| Scene Edit Preview | `unity_preview_set_field` | Preview only | Preview editing scalar, enum, `Color`, `Vector2/3/4`, `LayerMask`, nested struct/array elements, or `ObjectReference` fields (`object_id`/`hierarchy_path` refs, Sprite sub-asset auto-match, and batch `changes` up to 32 edits) |
 | Scene Edit Preview | `unity_preview_transform` | Preview only | Preview updating local position, Euler rotation, and/or scale |
 | Scene Edit Preview | `unity_preview_rect_transform` | Preview only | Preview updating UI `RectTransform` anchors, position, size, pivot, offsets, rotation, and scale |
 | Scene Edit Preview | `unity_preview_object_meta` | Preview only | Preview editing GameObject name, Tag, Layer (optionally including children), and Static flags |

@@ -104,6 +104,17 @@ class StatusEvent(BaseModel):
     message: str
 
 
+class ContextCompactedEvent(BaseModel):
+    type: Literal["context_compacted"] = "context_compacted"
+    auto: bool = True
+    mid_run: bool = False
+    before_tokens: int
+    after_tokens: int
+    before_messages: int
+    after_messages: int
+    summary: str
+
+
 class ToolCallEvent(BaseModel):
     type: Literal["tool_call"] = "tool_call"
     tool_call: ToolCall
@@ -142,6 +153,7 @@ AgentEvent = Union[
     TextDeltaEvent,
     ThinkingDeltaEvent,
     StatusEvent,
+    ContextCompactedEvent,
     ToolCallEvent,
     ToolResultEvent,
     TurnCompleteEvent,

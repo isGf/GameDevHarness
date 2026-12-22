@@ -38,6 +38,7 @@ namespace GameDevHarness.UnityEditor
                     case "unity_material": return HarnessEditorDomain.MaterialAction(request, StorePreview);
                     case "unity_prefab": return HarnessEditorDomain.PrefabAction(request, StorePreview);
                     case "unity_ui_compose": return HarnessEditorDomain.UiComposeAction(request, StorePreview);
+                    case "unity_asset_import": return HarnessEditorAssets.AssetImportAction(request, StorePreview);
                     case "unity_preview_add_component": return JsonUtility.ToJson(Prepare(root, request));
                     case "unity_apply_edit": return JsonUtility.ToJson(Apply(request.preview_id));
                     case "unity_audit_missing": return HarnessEditorAudit.AuditMissing(request);
@@ -212,13 +213,21 @@ namespace GameDevHarness.UnityEditor
                 throw new ArgumentException("Provide up to 16 field bindings.");
             var fields = new string[bindings.Length];
             var references = new Object[bindings.Length];
+            var expectedTargetType = script != null ? script.GetClass() : explicitType;
             for (var i = 0; i < bindings.Length; i++)
             {
                 var binding = bindings[i];
                 if (string.IsNullOrWhiteSpace(binding?.field))
                     throw new ArgumentException("A serialized field name is required for each binding.");
                 fields[i] = binding.field;
-                references[i] = ResolveReference(target.scene, binding);
+                Type expectedFieldType = null;
+                if (expectedTargetType != null)
+                {
+                    var fi = HarnessSceneEdit.FindBindingFieldPublic(expectedTargetType, binding.field);
+                    if (fi != null)
+                        expectedFieldType = fi.FieldType;
+                }
+                references[i] = ResolveReference(target.scene, binding, expectedFieldType);
             }
             var edit = new HarnessSceneEdit(root, target, script, explicitType, fields, references);
             return StorePreview(edit.Preview, () => edit.Apply());
@@ -244,35 +253,109 @@ namespace GameDevHarness.UnityEditor
             return new Response { applied = true, preview = entry.Preview };
         }
 
-        internal static Object ResolveReference(Scene scene, Binding binding)
+        internal static Object ResolveReference(Scene scene, Binding binding, Type expectedType = null)
         {
             if (!string.IsNullOrWhiteSpace(binding.asset_path))
             {
-                if (!string.IsNullOrWhiteSpace(binding.scene_object) || !string.IsNullOrWhiteSpace(binding.component))
-                    throw new ArgumentException("An asset binding accepts only an asset path.");
-                var asset = AssetDatabase.LoadMainAssetAtPath(AssetPath(binding.asset_path));
+                if (!string.IsNullOrWhiteSpace(binding.scene_object) ||
+                    !string.IsNullOrWhiteSpace(binding.object_id) ||
+                    !string.IsNullOrWhiteSpace(binding.hierarchy_path) ||
+                    !string.IsNullOrWhiteSpace(binding.component))
+                    throw new ArgumentException("An asset binding accepts only asset_path.");
+                var assetPath = AssetPath(binding.asset_path);
+                var asset = AssetDatabase.LoadMainAssetAtPath(assetPath);
                 if (asset == null)
                     throw new ArgumentException("Asset not found: " + binding.asset_path);
+                if (expectedType != null && !expectedType.IsInstanceOfType(asset))
+                {
+                    foreach (var sub in AssetDatabase.LoadAllAssetsAtPath(assetPath))
+                    {
+                        if (sub != null && expectedType.IsInstanceOfType(sub))
+                            return sub;
+                    }
+                }
                 return asset;
             }
-            if (string.IsNullOrWhiteSpace(binding.scene_object))
-                throw new ArgumentException("Specify a unique scene object or an asset path.");
+
             GameObject match = null;
-            foreach (var root in scene.GetRootGameObjects())
+            if (!string.IsNullOrWhiteSpace(binding.object_id))
             {
-                foreach (var item in root.GetComponentsInChildren<Transform>(true))
-                {
-                    if (item.name != binding.scene_object)
-                        continue;
-                    if (match != null)
-                        throw new ArgumentException("More than one scene object is named " + binding.scene_object);
-                    match = item.gameObject;
-                }
+                if (!int.TryParse(binding.object_id.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id) ||
+                    !(EditorUtility.InstanceIDToObject(id) is GameObject found) ||
+                    EditorUtility.IsPersistent(found) ||
+                    found.scene != scene)
+                    throw new ArgumentException("Scene object not found in this scope for object_id: " + binding.object_id);
+                match = found;
             }
-            if (match == null)
-                throw new ArgumentException("Scene object not found: " + binding.scene_object);
+            else if (!string.IsNullOrWhiteSpace(binding.hierarchy_path))
+            {
+                var targetPath = binding.hierarchy_path.Trim().Replace('\\', '/').Trim('/');
+                var exactMatches = new List<GameObject>();
+                var plainMatches = new List<GameObject>();
+                foreach (var root in scene.GetRootGameObjects())
+                {
+                    foreach (var item in root.GetComponentsInChildren<Transform>(true))
+                    {
+                        var full = HarnessSceneEdit.HierarchyPath(item.gameObject);
+                        if (string.Equals(full, targetPath, StringComparison.Ordinal))
+                            exactMatches.Add(item.gameObject);
+                        else if (string.Equals(StripSiblingIndices(full), targetPath, StringComparison.Ordinal))
+                            plainMatches.Add(item.gameObject);
+                    }
+                }
+                var chosen = exactMatches.Count > 0 ? exactMatches : plainMatches;
+                if (chosen.Count == 0)
+                    throw new ArgumentException("Scene object not found at hierarchy_path: " + binding.hierarchy_path);
+                if (chosen.Count > 1)
+                    throw new ArgumentException("Multiple scene objects matched hierarchy_path \"" + binding.hierarchy_path +
+                        "\". Pass object_id instead: " + DescribeObjectChoices(chosen));
+                match = chosen[0];
+            }
+            else if (!string.IsNullOrWhiteSpace(binding.scene_object))
+            {
+                var matches = new List<GameObject>();
+                foreach (var root in scene.GetRootGameObjects())
+                {
+                    foreach (var item in root.GetComponentsInChildren<Transform>(true))
+                    {
+                        if (item.name == binding.scene_object)
+                            matches.Add(item.gameObject);
+                    }
+                }
+                if (matches.Count == 0)
+                    throw new ArgumentException("Scene object not found: " + binding.scene_object);
+                if (matches.Count > 1)
+                    throw new ArgumentException("More than one scene object is named \"" + binding.scene_object +
+                        "\". Specify object_id or hierarchy_path instead: " + DescribeObjectChoices(matches));
+                match = matches[0];
+            }
+            else
+            {
+                throw new ArgumentException("Specify object_id, hierarchy_path, scene_object, or asset_path.");
+            }
+
             if (string.IsNullOrWhiteSpace(binding.component))
+            {
+                if (expectedType != null && !expectedType.IsInstanceOfType(match) &&
+                    typeof(Component).IsAssignableFrom(expectedType))
+                {
+                    var autoMatches = new List<Component>();
+                    foreach (var comp in match.GetComponents<Component>())
+                    {
+                        if (comp != null && expectedType.IsInstanceOfType(comp))
+                            autoMatches.Add(comp);
+                    }
+                    if (autoMatches.Count == 1)
+                        return autoMatches[0];
+                    if (autoMatches.Count > 1)
+                        throw new ArgumentException("Multiple " + expectedType.Name + " components found on \"" +
+                            match.name + "\". Specify component explicitly: " + DescribeComponentTypes(autoMatches));
+                    throw new ArgumentException("Object \"" + match.name + "\" has no " + expectedType.Name +
+                        " component for field \"" + (binding.field ?? "") + "\". Available components: " +
+                        DescribeGameObjectComponents(match));
+                }
                 return match;
+            }
             Component result = null;
             foreach (var component in match.GetComponents<Component>())
             {
@@ -282,12 +365,99 @@ namespace GameDevHarness.UnityEditor
                 if (type.Name != binding.component && type.FullName != binding.component)
                     continue;
                 if (result != null)
-                    throw new ArgumentException("More than one matching component on " + binding.scene_object);
+                    throw new ArgumentException("More than one matching component on " + match.name);
                 result = component;
             }
             if (result == null)
-                throw new ArgumentException("Component not found on " + binding.scene_object);
+                throw new ArgumentException("Component \"" + binding.component + "\" not found on " + match.name);
             return result;
+        }
+
+        internal static Object AssignObjectReference(SerializedProperty property, Object resolvedRef, Binding binding)
+        {
+            property.objectReferenceValue = resolvedRef;
+            if (resolvedRef == null || property.objectReferenceValue == resolvedRef)
+                return resolvedRef;
+            if (binding != null && !string.IsNullOrWhiteSpace(binding.asset_path))
+            {
+                var assetPath = AssetPath(binding.asset_path);
+                foreach (var sub in AssetDatabase.LoadAllAssetsAtPath(assetPath))
+                {
+                    if (sub == null || sub == resolvedRef)
+                        continue;
+                    property.objectReferenceValue = sub;
+                    if (property.objectReferenceValue == sub)
+                        return sub;
+                }
+            }
+            if (resolvedRef is GameObject go && (binding == null || string.IsNullOrWhiteSpace(binding.component)))
+            {
+                var matches = new List<Component>();
+                foreach (var comp in go.GetComponents<Component>())
+                {
+                    if (comp == null)
+                        continue;
+                    property.objectReferenceValue = comp;
+                    if (property.objectReferenceValue == comp)
+                    {
+                        matches.Add(comp);
+                        property.objectReferenceValue = null;
+                    }
+                }
+                if (matches.Count == 1)
+                {
+                    property.objectReferenceValue = matches[0];
+                    if (property.objectReferenceValue == matches[0])
+                        return matches[0];
+                }
+                if (matches.Count > 1)
+                    throw new ArgumentException("Multiple compatible components on \"" + go.name + "\" for field \"" +
+                        property.propertyPath + "\". Specify object_ref.component explicitly: " +
+                        DescribeComponentTypes(matches));
+            }
+            return null;
+        }
+
+        internal static string DescribeComponentTypes(List<Component> components)
+        {
+            var names = new List<string>();
+            for (var i = 0; i < Math.Min(8, components.Count); i++)
+                if (components[i] != null)
+                    names.Add(components[i].GetType().Name);
+            return names.Count > 0 ? string.Join(", ", names) : "(none)";
+        }
+
+        internal static string DescribeGameObjectComponents(GameObject go)
+        {
+            if (go == null)
+                return "(none)";
+            var list = new List<Component>();
+            foreach (var comp in go.GetComponents<Component>())
+                if (comp != null)
+                    list.Add(comp);
+            return DescribeComponentTypes(list);
+        }
+
+        private static string StripSiblingIndices(string path)
+        {
+            var parts = path.Split('/');
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var seg = parts[i];
+                var idx = seg.LastIndexOf(" [", StringComparison.Ordinal);
+                if (idx > 0 && seg.EndsWith("]", StringComparison.Ordinal))
+                    parts[i] = seg.Substring(0, idx);
+            }
+            return string.Join("/", parts);
+        }
+
+        private static string DescribeObjectChoices(List<GameObject> items)
+        {
+            var sample = new List<string>();
+            for (var i = 0; i < Math.Min(6, items.Count); i++)
+                sample.Add(HarnessSceneEdit.HierarchyPath(items[i]) + " (object_id=" +
+                    items[i].GetInstanceID().ToString(CultureInfo.InvariantCulture) + ")");
+            return string.Join("; ", sample);
         }
 
         internal static string AssetPath(string value)
@@ -393,6 +563,39 @@ namespace GameDevHarness.UnityEditor
             public string target_component = null;
             public string method_name = null;
             public string event_field = null;
+            public string field_prefix = null;
+            public string destination_path = null;
+            public string texture_type = null;
+            public string sprite_mode = null;
+            public float pixels_per_unit = 0f;
+            public bool has_pixels_per_unit = false;
+            public bool alpha_is_transparency = false;
+            public bool has_alpha_is_transparency = false;
+            public bool srgb = true;
+            public bool has_srgb = false;
+            public bool mipmap_enabled = true;
+            public bool has_mipmap_enabled = false;
+            public bool is_readable = false;
+            public bool has_is_readable = false;
+            public string filter_mode = null;
+            public string wrap_mode = null;
+            public int max_size = 0;
+            public bool has_max_size = false;
+            public float global_scale = 1f;
+            public bool has_global_scale = false;
+            public bool use_file_scale = true;
+            public bool has_use_file_scale = false;
+            public bool bake_axis_conversion = false;
+            public bool has_bake_axis_conversion = false;
+            public bool add_collider = false;
+            public bool has_add_collider = false;
+            public bool import_cameras = false;
+            public bool has_import_cameras = false;
+            public bool import_lights = false;
+            public bool has_import_lights = false;
+            public string mesh_compression = null;
+            public string animation_type = null;
+            public string material_import_mode = null;
             public int offset = -1;
         }
 
@@ -437,6 +640,8 @@ namespace GameDevHarness.UnityEditor
         {
             public string field = null;
             public string scene_object = null;
+            public string object_id = null;
+            public string hierarchy_path = null;
             public string component = null;
             public string asset_path = null;
             public bool clear = false;

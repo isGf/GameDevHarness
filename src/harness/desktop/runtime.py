@@ -150,6 +150,7 @@ class DesktopRun:
     approval: dict[str, Any] | None = None
     decision: asyncio.Future[bool] | None = None
     approve_file_writes: bool = False
+    full_auto: bool = False
     task: asyncio.Task[None] | None = None
 
 
@@ -514,6 +515,88 @@ async def compact_session_messages(
     return compacted_prefix + _strip_image_attachments(tail), summary
 
 
+_MID_RUN_COMPACT_SYSTEM_PROMPT = (
+    "你正在为一个正在执行中的多轮开发任务做中途上下文压缩（任务尚未结束，模型将立刻基于你的摘要继续往下执行）。\n"
+    "要求：\n"
+    "1. 只保留仍在影响后续执行的关键事实，严禁编造或猜测未出现的事实。\n"
+    "2. 务必准确保留：\n"
+    "   - 当前用户需求的全部条目，逐条标明【已完成】与【仍待完成】。\n"
+    "   - 已创建/修改的文件路径、关键类/函数/脚本/场景/Prefab 路径与已确认结论（避免重复改同一处或重复查询）。\n"
+    "   - 仍未解决的报错、编译问题或界面视觉问题定位结论。\n"
+    "   - 用户的硬性约束（如不要改旧代码、静态 UI 优先 Edit Mode 修改等）。\n"
+    "3. 控制在 900 字以内，使用简洁中文分点，包含：\n"
+    "   - **当前任务进度（已完成 / 待完成）**\n"
+    "   - **已修改的文件与场景状态**\n"
+    "   - **已确认的定位结论与下一步动作**"
+)
+
+
+async def compact_mid_run_messages(
+    messages: list[Message],
+    *,
+    provider: Any,
+    keep_recent_exchanges: int = 2,
+) -> tuple[list[Message], str] | None:
+    """Compact an in-progress multi-turn task while preserving the active user prompt and recent tool exchanges."""
+    clean = trim_dangling_tool_calls(messages)
+    if len(clean) < 8:
+        return None
+
+    active_user_idx = max((idx for idx, m in enumerate(clean) if m.role == "user"), default=-1)
+    if active_user_idx < 0:
+        return None
+
+    active_user = clean[active_user_idx]
+    active_steps = clean[active_user_idx + 1 :]
+
+    # Partition active_steps into complete (assistant + matching tool results) exchanges.
+    exchanges: list[list[Message]] = []
+    for msg in active_steps:
+        if msg.role == "assistant" or not exchanges:
+            exchanges.append([msg])
+        else:
+            exchanges[-1].append(msg)
+
+    if len(exchanges) > keep_recent_exchanges:
+        split_at = len(exchanges) - keep_recent_exchanges
+        older_steps = [m for grp in exchanges[:split_at] for m in grp]
+        recent_tail = [m for grp in exchanges[split_at:] for m in grp]
+    elif len(exchanges) >= 2:
+        older_steps = [m for grp in exchanges[:-1] for m in grp]
+        recent_tail = list(exchanges[-1])
+    else:
+        older_steps = []
+        recent_tail = list(active_steps)
+
+    to_compact = list(clean[:active_user_idx]) + [active_user] + older_steps
+    if len(to_compact) < 4:
+        return None
+
+    digest = _format_messages_for_compaction(to_compact)
+    response = await provider.generate(
+        messages=[Message(role="user", content="请为正在进行中的任务生成中途上下文交接摘要：\n\n" + digest)],
+        tools=None,
+        system_prompt=_MID_RUN_COMPACT_SYSTEM_PROMPT,
+    )
+    summary = (response.content or "").strip()
+    if not summary:
+        return None
+
+    compacted_prefix = [
+        Message(
+            role="user",
+            content="[任务中途上下文自动压缩摘要 — 以下为前期背景与本轮已完成步骤的交接记录，请在此基础上继续完成当前任务]\n\n" + summary,
+        ),
+        Message(
+            role="assistant",
+            content="已同步前期背景与本轮已完成步骤，我将基于摘要继续完成当前任务，不再重复已完成的操作。",
+        ),
+    ]
+    cleaned_user = _strip_image_attachments([active_user])[0]
+    cleaned_tail = _strip_image_attachments(recent_tail)
+    return compacted_prefix + [cleaned_user] + cleaned_tail, summary
+
+
 def trim_dangling_tool_calls(messages: list[Message]) -> list[Message]:
     """Drop incomplete trailing assistant tool-call turn (if paused mid-tool) so history is protocol-valid."""
     cleaned = list(messages)
@@ -558,6 +641,13 @@ def fork_session_snapshot(
         fork_messages = trim_dangling_tool_calls(source.messages)
         if not fork_messages:
             raise ValueError("当前会话暂无可分支的已完成对话。")
+        if fork_messages[-1].role == "tool":
+            fork_messages.append(
+                Message(
+                    role="assistant",
+                    content="（此分支从上一任务中断处分叉，已保留此前已完成的工具调用记录，请指示下一步操作。）",
+                )
+            )
         fork_transcript = list(source.transcript)
         title = f"{base_title} · 分支"[:120]
     else:
@@ -843,7 +933,9 @@ def build_session_loop(
         auto_approve_write=session.checkpoint is None and (
             permissions.write_files == "allow" if permissions else auto_approve
         ),
-        auto_approve_exec=auto_approve and agent is None,
+        auto_approve_exec=session.checkpoint is None and (
+            permissions.shell == "allow" if permissions else auto_approve
+        ),
         excluded_roots=private_roots,
     )
     registry = ToolRegistry()
@@ -851,7 +943,7 @@ def build_session_loop(
     prompt = [DEFAULT_SYSTEM_PROMPT]
     if session.workspace:
         register_fs_tools(registry, policy, record_write=record_write)
-        if permissions is None or permissions.shell == "ask":
+        if permissions is None or permissions.shell != "deny":
             register_shell_tools(registry, policy)
         if permissions and not permissions.read_files:
             registry.disable("read_file", "list_dir", "search_files")

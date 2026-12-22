@@ -24,12 +24,6 @@ namespace GameDevHarness.UnityEditor
 
         internal string Preview { get; }
 
-        internal HarnessSceneEdit(string projectRoot, GameObject target, MonoScript script,
-            string[] fields, UnityEngine.Object[] references)
-            : this(projectRoot, target, script, null, fields, references)
-        {
-        }
-
         internal HarnessSceneEdit(string projectRoot, GameObject target, MonoScript script, Type explicitType,
             string[] fields, UnityEngine.Object[] references)
         {
@@ -105,9 +99,11 @@ namespace GameDevHarness.UnityEditor
                 {
                     var field = FindBindingField(componentType, fields[i]);
                     if (field == null || field.IsStatic || field.IsInitOnly || field.IsNotSerialized ||
-                        (!field.IsPublic && !field.IsDefined(typeof(SerializeField), false)) ||
-                        !field.FieldType.IsInstanceOfType(references[i]))
+                        (!field.IsPublic && !field.IsDefined(typeof(SerializeField), false)))
                         throw new ArgumentException("Invalid serialized reference field: " + fields[i]);
+                    if (!field.FieldType.IsInstanceOfType(references[i]))
+                        throw new ArgumentException("Field \"" + fields[i] + "\" expects " + field.FieldType.Name +
+                            ", got " + (references[i] != null ? references[i].GetType().Name : "null") + ".");
                 }
                 referenceLabels[i] = ReferenceLabel(references[i]);
                 lines.Add(fields[i] + " → " + referenceLabels[i]);
@@ -218,6 +214,8 @@ namespace GameDevHarness.UnityEditor
             if (!target.scene.isLoaded || string.IsNullOrEmpty(target.scene.path))
                 throw new InvalidOperationException("Select an editable GameObject in a loaded, saved scene.");
         }
+
+        internal static FieldInfo FindBindingFieldPublic(Type type, string name) => FindBindingField(type, name);
 
         private static FieldInfo FindBindingField(Type type, string name)
         {

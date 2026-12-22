@@ -2389,7 +2389,7 @@ def test_desktop_custom_context_budget_and_manual_compaction(tmp_path: Path, mon
     with TestClient(server.create_app(default_workspace=tmp_path)) as client:
         with client.websocket_connect("/ws") as ws:
             info = ws.receive_json()
-            assert info["context_status"]["budget"] == 100_000
+            assert info["context_status"]["budget"] == 1_000_000
             assert info["context_status"]["custom_budget"] is None
 
             # Save a profile with per-model custom context budgets
@@ -3468,6 +3468,216 @@ async def test_compaction_strips_heavy_tail_images_and_tracks_tool_turn_ttft(tmp
     assert turn_events[0].ttft_ms is not None and turn_events[0].ttft_ms >= 20
     # Second turn had ~150ms latency with instant burst (<500ms decode), so TPS falls back to end-to-end (~1000 max, not infinite)
     assert turn_events[1].output_tps is not None and turn_events[1].output_tps < 1500
+
+
+@pytest.mark.asyncio
+async def test_loop_readonly_circuit_breaker_covers_unity_tools_order_and_resume(tmp_path):
+    from pydantic import BaseModel
+
+    from harness.core.loop import _REPEAT_READ_NUDGE
+
+    class ConsoleArgs(BaseModel):
+        offset: float = 0
+
+    class EmptyArgs(BaseModel):
+        pass
+
+    compile_poll_state = {"compiling": False}
+
+    registry = ToolRegistry()
+    registry.register("unity_project_info", "info", EmptyArgs, risk_level="read")(
+        lambda _a: '{"unity_version":"2022.3.57f1c1"}'
+    )
+    registry.register("unity_console", "console", ConsoleArgs, risk_level="read")(
+        lambda _a: '{"compiling": true, "updating": false}' if compile_poll_state["compiling"] else '{"compiling": false, "updating": false, "entries": []}'
+    )
+    registry.register("unity_refresh", "refresh", EmptyArgs, risk_level="read")(
+        lambda _a: '{"connected": true}'
+    )
+    policy = SafetyPolicy(tmp_path)
+
+    # 1. Permuted order + float/int offset (365.0 vs 365) nudges on 2nd repeat and pauses on 3rd
+    ctx = ContextManager()
+    responses = [
+        ModelResponse(tool_calls=[
+            ToolCall(id="c1", name="unity_console", arguments={"offset": 365}),
+            ToolCall(id="p1", name="unity_project_info", arguments={}),
+        ]),
+        ModelResponse(tool_calls=[
+            ToolCall(id="p2", name="unity_project_info", arguments={}),
+            ToolCall(id="c2", name="unity_console", arguments={"offset": 365.0}),
+        ]),
+        ModelResponse(tool_calls=[
+            ToolCall(id="c3", name="unity_console", arguments={"offset": 365.0}),
+            ToolCall(id="p3", name="unity_project_info", arguments={}),
+        ]),
+        ModelResponse(content="should not reach"),
+    ]
+    loop = AgentLoop(MockProvider(responses), ctx, registry, policy, max_turns=None)
+    events = [ev async for ev in loop.run("检查状态")]
+    tool_results = [ev.tool_result for ev in events if isinstance(ev, ToolResultEvent)]
+    assert len(tool_results) == 6
+    assert _REPEAT_READ_NUDGE not in tool_results[0].content
+    assert _REPEAT_READ_NUDGE in tool_results[2].content
+    assert events[-1].type == "error"
+
+    # 2. Resuming from that paused context pauses immediately on the 1st repeat (no 6-turn burn)
+    resumed_loop = AgentLoop(
+        MockProvider([
+            ModelResponse(tool_calls=[ToolCall(id="c4", name="unity_console", arguments={"offset": 365.0})]),
+            ModelResponse(content="should not reach"),
+        ]),
+        ctx,
+        registry,
+        policy,
+        max_turns=None,
+    )
+    resumed_events = [ev async for ev in resumed_loop.run(None)]
+    assert sum(isinstance(ev, ToolResultEvent) for ev in resumed_events) == 1
+    assert resumed_events[-1].type == "error"
+
+    # 3. Active compilation polling in unity_console is NOT treated as a stuck loop
+    compile_poll_state["compiling"] = True
+    poll_loop = AgentLoop(
+        MockProvider([
+            ModelResponse(tool_calls=[ToolCall(id="k1", name="unity_console", arguments={"offset": 10})]),
+            ModelResponse(tool_calls=[ToolCall(id="k2", name="unity_console", arguments={"offset": 10})]),
+            ModelResponse(tool_calls=[ToolCall(id="k3", name="unity_console", arguments={"offset": 10})]),
+            ModelResponse(tool_calls=[ToolCall(id="r1", name="unity_refresh", arguments={})]),
+            ModelResponse(content="编译完成"),
+        ]),
+        ContextManager(),
+        registry,
+        policy,
+        max_turns=None,
+    )
+    poll_events = [ev async for ev in poll_loop.run("等待编译")]
+    poll_results = [ev.tool_result for ev in poll_events if isinstance(ev, ToolResultEvent)]
+    assert poll_events[-1].type == "run_complete"
+    assert all(_REPEAT_READ_NUDGE not in tr.content for tr in poll_results)
+
+
+@pytest.mark.asyncio
+async def test_mid_run_auto_compaction_triggers_inside_long_task_and_continues(tmp_path):
+    from pydantic import BaseModel
+
+    from harness.core.types import ContextCompactedEvent
+    from harness.desktop.runtime import compact_mid_run_messages
+
+    class StepArgs(BaseModel):
+        idx: int
+
+    reg = ToolRegistry()
+    reg.register("step_read", "read chunk", StepArgs, risk_level="read")(
+        lambda a: f"step-{a.idx} " + ("payload " * 220)
+    )
+
+    # 6 tool-call turns followed by final completion; low input_budget forces mid-run compaction around turn 4
+    responses = [
+        ModelResponse(
+            tool_calls=[ToolCall(id=f"s{i}", name="step_read", arguments={"idx": i})],
+            usage=Usage(input_tokens=800 + i * 300, output_tokens=30, total_tokens=830 + i * 300),
+        )
+        for i in range(6)
+    ] + [ModelResponse(content="全部 4 项修改完成。", usage=Usage(input_tokens=600, output_tokens=20, total_tokens=620))]
+
+    main_provider = MockProvider(responses)
+    compact_provider = MockProvider([
+        ModelResponse(content="- 已完成：前几步背景排查。\n- 待完成：完成剩余修改并验证。")
+    ])
+
+    ctx = ContextManager(input_budget=2600)
+
+    async def compactor(msgs):
+        return await compact_mid_run_messages(msgs, provider=compact_provider, keep_recent_exchanges=2)
+
+    loop = AgentLoop(
+        provider=main_provider,
+        context=ctx,
+        registry=reg,
+        policy=SafetyPolicy(tmp_path),
+        max_turns=None,
+        mid_run_compactor=compactor,
+        auto_compact_threshold=0.80,
+    )
+    events = [ev async for ev in loop.run("请完成四项 UI 改造")]
+    compacted = [ev for ev in events if isinstance(ev, ContextCompactedEvent)]
+    assert len(compacted) >= 1
+    assert compacted[0].mid_run is True
+    assert compacted[0].after_messages < compacted[0].before_messages
+    assert events[-1].type == "run_complete"
+    assert events[-1].final_text == "全部 4 项修改完成。"
+    # Active user prompt must remain intact in compacted context
+    assert any(m.role == "user" and "请完成四项 UI 改造" in m.content for m in ctx.messages)
+
+
+def test_desktop_full_auto_approves_pending_and_subsequent_tools_and_allows_live_fork(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+
+    provider = MockProvider([
+        ModelResponse(tool_calls=[ToolCall(id="w1", name="write_file", arguments={"path": "a.txt", "content": "one"})]),
+        ModelResponse(tool_calls=[ToolCall(id="w2", name="write_file", arguments={"path": "b.txt", "content": "two"})]),
+        ModelResponse(content="全部写完了"),
+    ])
+    monkeypatch.setattr(server, "create_provider", lambda **_: provider)
+    with TestClient(server.create_app(default_workspace=tmp_path)) as client:
+        with client.websocket_connect("/ws") as ws:
+            init = ws.receive_json()
+            assert init["full_auto"] is False
+            ws.send_json({"type": "set_workspace", "workspace": str(workspace)})
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "写两个文件", "checkpoint_updates": True})
+            assert ws.receive_json()["type"] == "checkpoint_started"
+            assert ws.receive_json()["type"] == "tool_call"
+            approval = ws.receive_json()
+            assert approval["type"] == "approval_request" and approval["id"] == "w1"
+
+            # Enable full_auto mid-run while waiting on approval: immediately approves w1 and auto-approves w2!
+            ws.send_json({"type": "set_full_auto", "enabled": True})
+            seen_types = []
+            while True:
+                ev = ws.receive_json()
+                seen_types.append(ev["type"])
+                if ev["type"] == "run_complete":
+                    break
+            assert "full_auto_updated" in seen_types
+            assert seen_types.count("approval_request") == 0
+            assert (workspace / "a.txt").read_text(encoding="utf-8") == "one"
+            assert (workspace / "b.txt").read_text(encoding="utf-8") == "two"
+
+            # Fork a session that ended mid-tool-call (paused) cleanly closes tool tail
+            from harness.desktop.runtime import fork_session_snapshot
+            from harness.desktop.sessions import RunCheckpoint, Session
+
+            paused_session = Session(
+                workspace=workspace,
+                provider="openai",
+                model="mock",
+                title="中断任务",
+                messages=[
+                    Message(role="user", content="做任务"),
+                    Message(role="assistant", tool_calls=[ToolCall(id="t1", name="read_file", arguments={"path": "a.txt"})]),
+                    Message(role="tool", content="one", tool_result=ToolResult(tool_call_id="t1", name="read_file", content="one")),
+                ],
+                checkpoint=RunCheckpoint(turns=1),
+            )
+            forked = fork_session_snapshot(paused_session)
+            assert forked.checkpoint is None
+            assert forked.messages[-1].role == "assistant"
+
+            # AgentPermissions supports shell='allow' and unity_edits='allow'
+            from harness.desktop.agents import AgentPermissions
+            perms = AgentPermissions(read_files=True, write_files="allow", shell="allow", unity_edits="allow")
+            assert perms.shell == "allow" and perms.unity_edits == "allow"
+            # Legacy AgentPermissions JSON without unity_edits loads cleanly with default 'ask'
+            legacy_perms = AgentPermissions.model_validate({"read_files": True, "write_files": "ask", "shell": "deny"})
+            assert legacy_perms.unity_edits == "ask"
+
+
 
 
 

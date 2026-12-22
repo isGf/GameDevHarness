@@ -78,8 +78,21 @@ const profileName = byId("profileName");
 const providerSelect = byId("providerSelect");
 const modelInput = byId("modelInput");
 const profileModels = byId("profileModels");
+const contextBudgetSelect = byId("contextBudgetSelect");
 const contextBudgetInput = byId("contextBudgetInput");
+const CONTEXT_BUDGET_PRESETS = new Set(["24000", "32000", "64000", "128000", "200000", "256000", "512000", "1000000", "2000000"]);
 const contextBudgetByModel = new Map();
+
+function parseContextBudgetText(raw) {
+  const cleaned = String(raw || "").trim().replace(/,/g, "").replace(/\s+/g, "");
+  if (!cleaned) return null;
+  const match = /^(\d+(?:\.\d+)?)([km])?$/i.exec(cleaned);
+  if (!match) return NaN;
+  const num = Number(match[1]);
+  const unit = (match[2] || "").toLowerCase();
+  const mult = unit === "m" ? 1000000 : unit === "k" ? 1000 : 1;
+  return Math.round(num * mult);
+}
 const reasoningLabels = { none: "关闭", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高" };
 const reasoningDescriptions = {
   "": "不覆盖参数，按模型默认策略",
@@ -208,7 +221,113 @@ const availableDuringRun = new Set([
   "inspect_agent", "save_agent", "save_agent_mcp", "install_pool_skill", "open_skill_directory",
   "open_session", "new_session", "select_agent", "create_agent", "rename_session", "delete_session", "fork_session",
   "open_unity_worklog", "check_unity_connection", "audit_unity_missing", "find_unity_references",
+  "set_full_auto",
 ]);
+const permissionMenu = byId("permissionMenu");
+const permModeNormalBtn = byId("permModeNormalBtn");
+const permModeFullAutoBtn = byId("permModeFullAutoBtn");
+const permModeNormalDesc = byId("permModeNormalDesc");
+const openPermissionSettingsBtn = byId("openPermissionSettingsBtn");
+let fullAutoEnabled = false;
+let approvalTitleTimer = 0;
+let baseDocumentTitle = document.title || "GameDevHarness";
+let approvalAudioCtx = null;
+
+function playApprovalChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    if (!approvalAudioCtx) approvalAudioCtx = new AudioCtx();
+    if (approvalAudioCtx.state === "suspended") approvalAudioCtx.resume().catch(() => {});
+    const now = approvalAudioCtx.currentTime;
+    for (const [freq, start, dur] of [[660, 0, 0.11], [880, 0.12, 0.14]]) {
+      const osc = approvalAudioCtx.createOscillator();
+      const gain = approvalAudioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, now + start);
+      gain.gain.setValueAtTime(0.001, now + start);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+      osc.connect(gain);
+      gain.connect(approvalAudioCtx.destination);
+      osc.start(now + start);
+      osc.stop(now + start + dur + 0.02);
+    }
+  } catch {}
+}
+
+function clearApprovalAlert() {
+  if (approvalTitleTimer) {
+    clearInterval(approvalTitleTimer);
+    approvalTitleTimer = 0;
+  }
+  if (document.title !== baseDocumentTitle) document.title = baseDocumentTitle;
+}
+
+function notifyApprovalNeeded(label) {
+  playApprovalChime();
+  clearApprovalAlert();
+  const alertTitle = `【等待确认】${label} - ${baseDocumentTitle}`;
+  let toggle = true;
+  document.title = alertTitle;
+  approvalTitleTimer = setInterval(() => {
+    toggle = !toggle;
+    document.title = toggle ? alertTitle : baseDocumentTitle;
+  }, 900);
+  if (document.hidden && typeof Notification !== "undefined") {
+    if (Notification.permission === "granted") {
+      try { new Notification("GameDevHarness 等待确认", { body: `需要你确认操作：${label}` }); } catch {}
+    } else if (Notification.permission === "default") {
+      Notification.requestPermission().then(perm => {
+        if (perm === "granted" && document.hidden) {
+          try { new Notification("GameDevHarness 等待确认", { body: `需要你确认操作：${label}` }); } catch {}
+        }
+      }).catch(() => {});
+    }
+  }
+}
+
+function renderFullAutoPill() {
+  renderPermissionPill();
+}
+function positionPermissionMenu() {
+  if (!permissionMenu || !permissionPill) return;
+  const rect = permissionPill.getBoundingClientRect();
+  const menuW = Math.min(290, window.innerWidth - 24);
+  const left = Math.max(12, Math.min(rect.left, window.innerWidth - menuW - 12));
+  permissionMenu.style.left = left + "px";
+  permissionMenu.style.top = (rect.bottom + 6) + "px";
+}
+if (permissionMenu) {
+  permissionMenu.addEventListener("beforetoggle", event => {
+    const opening = event.newState === "open";
+    permissionPill?.setAttribute("aria-expanded", String(opening));
+    if (opening) positionPermissionMenu();
+  });
+}
+if (permModeNormalBtn) {
+  permModeNormalBtn.onclick = () => {
+    permissionMenu?.hidePopover();
+    if (ready && fullAutoEnabled) send({ type: "set_full_auto", enabled: false });
+  };
+}
+if (permModeFullAutoBtn) {
+  permModeFullAutoBtn.onclick = () => {
+    permissionMenu?.hidePopover();
+    if (ready && !fullAutoEnabled) send({ type: "set_full_auto", enabled: true });
+  };
+}
+if (openPermissionSettingsBtn) {
+  openPermissionSettingsBtn.onclick = () => {
+    permissionMenu?.hidePopover();
+    if (modelState?.agent) {
+      budgetSettingsRequested = true;
+      requestSession({ type: "inspect_agent" });
+    } else {
+      openSettings(byId("permissionsTab"));
+    }
+  };
+}
 let textFrame = 0;
 let scrollFrame = 0;
 
@@ -465,20 +584,37 @@ function renderPermissionPill(data = modelState) {
   if (!data) { permissionPill.hidden = true; return; }
   permissionPill.hidden = false;
   permissionPill.classList.remove("warn", "ok");
+  let summary = "";
+  let isAllAutoByConfig = false;
   if (data.agent?.permissions) {
     const p = data.agent.permissions;
     const parts = [];
     if (p.read_files) parts.push("读");
     if (p.write_files === "allow") parts.push("写自动");
     else if (p.write_files === "ask") parts.push("写审批");
-    if (p.shell === "ask") parts.push("Shell 审批");
-    permissionPill.textContent = parts.length ? parts.join(" · ") : "纯对话";
-    if (p.write_files === "allow" || p.shell === "ask") permissionPill.classList.add("warn");
-    else if (parts.length) permissionPill.classList.add("ok");
+    if (p.shell === "allow") parts.push("Shell 自动");
+    else if (p.shell === "ask") parts.push("Shell 审批");
+    if (p.unity_edits === "allow") parts.push("Unity 自动");
+    summary = parts.length ? parts.join(" · ") : "纯对话";
+    isAllAutoByConfig = (p.write_files !== "ask") && (p.shell !== "ask") && (p.unity_edits === "allow");
   } else {
     const auto = Boolean(data.auto_approve);
-    permissionPill.textContent = auto ? "自动批准写入/命令" : "写入/命令需确认";
-    permissionPill.classList.add(auto ? "warn" : "ok");
+    summary = auto ? "自动批准写入/命令" : "写入/命令需确认";
+  }
+  if (permModeNormalDesc) permModeNormalDesc.textContent = `当前配置：${summary}`;
+  if (permModeNormalBtn) permModeNormalBtn.setAttribute("aria-checked", String(!fullAutoEnabled));
+  if (permModeFullAutoBtn) permModeFullAutoBtn.setAttribute("aria-checked", String(fullAutoEnabled));
+  if (openPermissionSettingsBtn) {
+    openPermissionSettingsBtn.textContent = data.agent ? "配置 Agent 运行权限…" : "配置默认会话权限…";
+  }
+  if (fullAutoEnabled) {
+    permissionPill.textContent = "全自动运行";
+    permissionPill.classList.add("ok");
+    permissionPill.title = "已开启全自动模式：全部已启用工具免审批执行（点击切换或关闭）";
+  } else {
+    permissionPill.textContent = isAllAutoByConfig ? "全自动（按配置）" : summary;
+    permissionPill.classList.add(isAllAutoByConfig ? "ok" : "warn");
+    permissionPill.title = `当前权限：${summary}（点击切换全自动模式或修改运行权限）`;
   }
 }
 
@@ -533,7 +669,7 @@ function renderSessions(list, fromSearch = false) {
       const actionButton = element("button", "button quiet", label);
       actionButton.type = "button";
       actionButton.classList.toggle("history-delete", action === "delete_session");
-      actionButton.toggleAttribute("data-session-busy", action !== "export_session" && ["running", "approval", "external"].includes(item.run_status));
+      actionButton.toggleAttribute("data-session-busy", action !== "export_session" && action !== "fork_session" && ["running", "approval", "external"].includes(item.run_status));
       actionButton.onclick = () => {
         actions.hidePopover();
         if (action === "export_session") {
@@ -1300,12 +1436,19 @@ function renderSpeedBoard() {
   const metaEl = byId("speedSampleMeta");
   if (latestTtft != null || latestTps != null) {
     const count = fromTrace ? (summary?.total_calls ?? cacheReviewData.calls.length) : runs.length;
-    metaEl.textContent = `最近调用 · 共 ${count} 次`;
+    metaEl.textContent = `已采速 ${count} 次`;
   } else if (conversationUsage.calls > 0) {
     metaEl.textContent = "新调用起统计";
   } else {
     metaEl.textContent = "暂无数据";
   }
+}
+
+function formatShortTokens(n) {
+  const num = Number(n || 0);
+  if (num >= 1000000) return (num / 1000000).toFixed(num >= 10000000 ? 1 : 2).replace(/\.0+$/, "") + "M";
+  if (num >= 1000) return (num / 1000).toFixed(num >= 100000 ? 0 : 1).replace(/\.0+$/, "") + "k";
+  return String(Math.round(num));
 }
 
 function renderCacheBoard() {
@@ -1354,9 +1497,8 @@ function renderCacheBoard() {
     const hitPct = Math.max(0, Math.min(100, (cached / cacheInput) * 100));
     byId("cacheBarHit").style.width = hitPct.toFixed(2) + "%";
     byId("cacheBarMiss").style.width = (100 - hitPct).toFixed(2) + "%";
-    byId("cacheLegendHit").textContent = format(cached);
-    byId("cacheLegendMiss").textContent = format(uncached);
     byId("cacheBar").setAttribute("aria-label", `缓存命中 ${hitPct.toFixed(1)}%，命中 ${format(cached)} tok，新输入 ${format(uncached)} tok`);
+    byId("cacheBar").title = `命中 ${format(cached)} tok · 新输入 ${format(uncached)} tok`;
   }
 
   const trendWrap = byId("cacheTrendWrap");
@@ -1369,8 +1511,8 @@ function renderCacheBoard() {
     chart.replaceChildren();
     emptyEl.hidden = false;
     emptyEl.textContent = conversationUsage.calls
-      ? "当前模型或接口未返回 cached_input_tokens 缓存统计字段。"
-      : "完成首轮对话后展示缓存命中率与逐次趋势。";
+      ? "当前接口未返回缓存统计"
+      : "完成首轮对话后展示缓存命中率与趋势";
     return;
   }
 
@@ -1384,7 +1526,9 @@ function renderCacheBoard() {
     : `共 ${totalCount} ${fromTrace ? "次调用" : "轮任务"}`;
 
   chart.replaceChildren();
-  const describePoint = item => {
+  const trendIdEl = byId("cacheTrendId");
+  const trendMetricsEl = byId("cacheTrendMetrics");
+  const describePointFull = item => {
     const label = fromTrace
       ? `#${item.index} · ${item.run_title || "任务"}（第 ${item.turn || 1} 轮）`
       : item.run_title;
@@ -1403,15 +1547,27 @@ function renderCacheBoard() {
     if (activeCol) activeCol.classList.remove("active");
     activeCol = col;
     col.classList.add("active");
-    detailEl.textContent = describePoint(item);
+    const full = describePointFull(item);
+    detailEl.title = full;
+    if (trendIdEl) {
+      trendIdEl.textContent = fromTrace ? `#${item.index} 第${item.turn || 1}轮` : (item.run_title || "任务");
+    }
+    if (trendMetricsEl) {
+      const m = [];
+      if (item.hit_rate != null) m.push(formatRate(item.hit_rate));
+      if (item.ttft_ms != null) m.push(formatTtft(item.ttft_ms).replace(" ", ""));
+      if (item.output_tps != null) m.push(`${Number(item.output_tps).toFixed(1)} t/s`);
+      trendMetricsEl.textContent = m.join(" · ");
+    }
   };
 
   for (const item of visible) {
     const col = element("button", "cache-bar-col tone-" + cacheRateTone(item.hit_rate));
     col.type = "button";
     col.setAttribute("role", "listitem");
-    col.title = describePoint(item);
-    col.setAttribute("aria-label", describePoint(item));
+    const full = describePointFull(item);
+    col.title = full;
+    col.setAttribute("aria-label", full);
     const fill = element("span", "cache-bar-fill");
     const pct = item.hit_rate == null ? 10 : Math.max(4, Math.round(item.hit_rate * 100));
     fill.style.height = pct + "%";
@@ -1435,20 +1591,19 @@ function setCompactStatus(text, error = false) {
 function renderContextBoard(status) {
   const info = status || modelState?.context_status;
   const valueEl = byId("contextMeterValue");
-  const tagEl = byId("contextBudgetTag");
   const badgeEl = byId("contextUsageBadge");
   const barEl = byId("contextBar");
   const fillEl = byId("contextBarFill");
   if (!info || !valueEl) return;
 
   const used = Math.max(0, Number(info.used_tokens || 0));
-  const budget = Math.max(1, Number(info.budget || 100000));
+  const budget = Math.max(1, Number(info.budget || 1000000));
   const ratio = used / budget;
   const pct = Math.min(100, Math.round(ratio * 100));
-  valueEl.textContent = `${formatCompactTokens(used)} / ${formatCompactTokens(budget)} tok (${pct}%)`;
-  tagEl.textContent = info.custom_budget
-    ? `自定义上限 ${formatCompactTokens(info.custom_budget)}`
-    : `默认上限 ${formatCompactTokens(budget)}`;
+  valueEl.textContent = `${formatCompactTokens(used)} / ${formatCompactTokens(budget)} (${pct}%)`;
+  valueEl.title = info.custom_budget
+    ? `已用 ${used.toLocaleString("zh-CN")} / 自定义上限 ${budget.toLocaleString("zh-CN")} tok`
+    : `已用 ${used.toLocaleString("zh-CN")} / 默认上限 ${budget.toLocaleString("zh-CN")} tok`;
   barEl.setAttribute("aria-valuenow", String(pct));
   fillEl.style.width = pct + "%";
   fillEl.classList.toggle("warn", ratio >= 0.7 && ratio < 0.88);
@@ -1471,11 +1626,32 @@ function renderContextBoard(status) {
 
 function renderChatDetails() {
   const profile = modelState.profiles.find(item => item.id === modelState.profile_id);
-  byId("detailsModel").textContent = "当前模型 · " + (profile ? profile.name + " · " : "") + (modelState.model || "未配置");
-  byId("detailsEndpoint").textContent = "API · " + (modelState.api_base_url || "由服务商 SDK 解析");
+  byId("detailsModel").textContent = modelState.model || "未配置模型";
+  const providerEl = byId("detailsProvider");
+  if (providerEl) {
+    providerEl.textContent = profile ? profile.name : (modelState.provider || "");
+    providerEl.hidden = !providerEl.textContent;
+  }
+  const endpointEl = byId("detailsEndpoint");
+  endpointEl.textContent = modelState.api_base_url || "默认接口";
+  endpointEl.title = modelState.api_base_url || "由服务商 SDK 解析";
   renderContextBoard(modelState?.context_status);
   const { total, input, output, cached, cacheInput, calls, reportedCalls, legacyTotal } = conversationUsage;
   const format = value => value.toLocaleString("zh-CN");
+  const kpiTotal = byId("kpiTotalTokens");
+  const kpiInOut = byId("kpiInOutSub");
+  const kpiCalls = byId("kpiCalls");
+  if (kpiTotal) {
+    kpiTotal.textContent = reportedCalls || legacyTotal ? formatShortTokens(total) : "—";
+    kpiTotal.title = reportedCalls || legacyTotal ? `累计 ${format(total)} tok` : "";
+  }
+  if (kpiInOut) {
+    kpiInOut.textContent = reportedCalls ? `入 ${formatShortTokens(input)} / 出 ${formatShortTokens(output)}` : "暂无用量";
+    kpiInOut.title = reportedCalls ? `输入 ${format(input)} / 输出 ${format(output)} tok` : "";
+  }
+  if (kpiCalls) {
+    kpiCalls.textContent = calls ? `${format(calls)} 次` : "—";
+  }
   byId("usageTotal").textContent = reportedCalls || legacyTotal ? format(total) : "—";
   byId("usageInput").textContent = reportedCalls ? format(input) : "—";
   byId("usageOutput").textContent = reportedCalls ? format(output) : "—";
@@ -1484,11 +1660,11 @@ function renderChatDetails() {
   byId("usageCalls").textContent = format(calls);
   renderCacheBoard();
   const notes = [];
-  if (!calls) notes.push("完成首轮对话后显示用量。");
-  else if (reportedCalls < calls) notes.push("部分调用缺少完整的 Token 用量，仅累计已记录的数据。");
-  if (cacheInput) notes.push("命中率按提供缓存数据的调用计算：缓存读取 Token ÷ 输入 Token。");
-  else if (calls) notes.push("当前记录没有可用的缓存数据。");
-  byId("usageNote").textContent = notes.join(" ");
+  if (!calls) notes.push("完成首轮对话后显示用量");
+  else if (reportedCalls < calls) notes.push("部分调用缺少完整用量，仅累计已记录数据");
+  if (cacheInput) notes.push("命中率 = 缓存读取 ÷ 输入 Token");
+  else if (calls) notes.push("当前记录无缓存数据");
+  byId("usageNote").textContent = notes.join(" · ");
 }
 
 const TOOL_LABELS = {
@@ -1515,7 +1691,6 @@ const TOOL_LABELS = {
   unity_inspector: "检查 Unity 属性",
   unity_preview_add_component: "预览挂载组件",
   unity_preview_set_field: "预览修改组件字段",
-  unity_preview_move_object: "预览移动物体",
   unity_preview_transform: "预览调整 Transform",
   unity_preview_rect_transform: "预览调整 RectTransform",
   unity_preview_object_meta: "预览修改对象属性",
@@ -1528,6 +1703,7 @@ const TOOL_LABELS = {
   unity_material: "Unity 材质与 Shader",
   unity_prefab: "预览 Prefab 操作",
   unity_ui_compose: "预览 UI 组合搭建",
+  unity_asset_import: "Unity 资产导入与移动",
   unity_apply_edit: "应用 Unity 改动",
 };
 
@@ -1553,6 +1729,8 @@ function toolPresentation(data) {
     subject = [args.action, args.asset_path || args.object_id].filter(Boolean).join(" · ");
   } else if (data.name === "unity_ui_compose") {
     subject = [args.action, args.name || args.method_name].filter(Boolean).join(" · ");
+  } else if (data.name === "unity_asset_import") {
+    subject = [args.action, args.asset_path, args.destination_path].filter(Boolean).join(" · ");
   }
   return { label: data.source || (Object.hasOwn(TOOL_LABELS, data.name) ? TOOL_LABELS[data.name] : data.name), subject: String(subject) };
 }
@@ -1900,16 +2078,21 @@ function showApproval(data) {
   const preview = data.preview || {};
   const actions = element("div", "approval-actions");
   const decisions = [
-    ["拒绝", false, false, "button quiet danger"],
-    ["允许这次", true, false, "button primary"],
+    ["拒绝", false, false, false, "button quiet danger"],
+    ["允许这次", true, false, false, "button primary"],
   ];
-  if (data.can_batch) decisions.push(["允许本轮后续文件修改", true, true, "button"]);
-  for (const [label, approved, batch, cls] of decisions) {
-    const button = element("button", cls, label);
+  if (data.can_batch) decisions.push(["允许本轮后续文件修改", true, true, false, "button"]);
+  decisions.push(["全自动（不再询问）", true, false, true, "button"]);
+  for (const [btnLabel, approved, batch, fullAuto, cls] of decisions) {
+    const button = element("button", cls, btnLabel);
     if (batch) button.title = "允许执行这次操作及本轮后续的工作目录文件写入";
+    if (fullAuto) button.title = "批准本次操作并开启全自动模式，后续文件、命令与 Unity 操作均自动执行";
     button.onclick = () => {
-      if (send({ type: "approval_response", conversation_id: conversationId, id: data.id, approved, batch })) {
+      const payload = { type: "approval_response", conversation_id: conversationId, id: data.id, approved, batch };
+      if (fullAuto) payload.full_auto = true;
+      if (send(payload)) {
         box.remove();
+        clearApprovalAlert();
         setRunStatus(approved ? "正在执行工具 · " + data.name : "等待模型处理审批结果…");
       }
     };
@@ -1938,6 +2121,7 @@ function showApproval(data) {
   stream.append(box);
   setRunStatus("等待确认工具操作");
   setLiveActivity("waiting", `等待你确认 · ${label}`);
+  notifyApprovalNeeded(label);
   followLatest();
 }
 
@@ -2001,19 +2185,51 @@ function showProfileEditor(profileId) {
 
 function refreshContextBudget() {
   const model = profileModels.value;
-  contextBudgetInput.disabled = !model;
+  const disabled = !model;
+  contextBudgetSelect.disabled = disabled;
+  contextBudgetInput.disabled = disabled;
   const saved = model ? contextBudgetByModel.get(model) : undefined;
-  contextBudgetInput.value = saved != null ? String(saved) : "";
+  if (saved == null) {
+    contextBudgetSelect.value = "";
+    contextBudgetInput.value = "";
+    contextBudgetInput.hidden = true;
+  } else if (CONTEXT_BUDGET_PRESETS.has(String(saved))) {
+    contextBudgetSelect.value = String(saved);
+    contextBudgetInput.value = String(saved);
+    contextBudgetInput.hidden = true;
+  } else {
+    contextBudgetSelect.value = "custom";
+    contextBudgetInput.value = String(saved);
+    contextBudgetInput.hidden = false;
+  }
 }
+contextBudgetSelect.onchange = () => {
+  const model = profileModels.value;
+  if (!model) return;
+  const choice = contextBudgetSelect.value;
+  if (!choice) {
+    contextBudgetByModel.delete(model);
+    contextBudgetInput.value = "";
+    contextBudgetInput.hidden = true;
+  } else if (choice === "custom") {
+    contextBudgetInput.hidden = false;
+    const current = contextBudgetByModel.get(model);
+    contextBudgetInput.value = current != null ? String(current) : "";
+    contextBudgetInput.focus();
+  } else {
+    const val = Number(choice);
+    contextBudgetByModel.set(model, val);
+    contextBudgetInput.value = choice;
+    contextBudgetInput.hidden = true;
+  }
+  setConfigStatus("");
+};
 contextBudgetInput.oninput = () => {
   const model = profileModels.value;
   if (!model) return;
-  const raw = contextBudgetInput.value.trim();
-  if (!raw) contextBudgetByModel.delete(model);
-  else {
-    const parsed = Number(raw);
-    if (Number.isInteger(parsed)) contextBudgetByModel.set(model, parsed);
-  }
+  const parsed = parseContextBudgetText(contextBudgetInput.value);
+  if (parsed === null) contextBudgetByModel.delete(model);
+  else if (Number.isInteger(parsed) && parsed > 0) contextBudgetByModel.set(model, parsed);
 };
 
 function connectionFields() {
@@ -2208,6 +2424,8 @@ function renderModelSettings(data) {
   currentModel.setAttribute("aria-label", "切换模型，当前为 " + currentModel.title);
   byId("modelPicker").hidden = false;
   autoApproveCheck.checked = Boolean(data.auto_approve);
+  fullAutoEnabled = Boolean(data.full_auto);
+  renderFullAutoPill();
   byId("permissionsForm").hidden = Boolean(data.agent);
   byId("dedicatedAgentPermissions").hidden = !data.agent;
   setPermissionStatus("");
@@ -2478,6 +2696,7 @@ function handle(data) {
       byId("copyPathBtn").disabled = !data.data_path;
       if (data.transcript) {
         showTranscript(data.transcript);
+        clearApprovalAlert();
         running = Boolean(data.running);
         setRunStatus(running ? "任务正在运行…" : canResume ? pausedTaskStatus(data) : "");
         if (data.approval) showApproval(data.approval);
@@ -2669,6 +2888,16 @@ function handle(data) {
       setPermissionStatus(data.auto_approve ? "已开启自动批准。" : "已恢复逐次确认。");
       updateControls();
       break;
+    case "full_auto_updated":
+      fullAutoEnabled = Boolean(data.full_auto);
+      if (modelState) modelState.full_auto = fullAutoEnabled;
+      renderFullAutoPill();
+      if (fullAutoEnabled) {
+        for (const box of stream.querySelectorAll(".approval-box")) box.remove();
+        clearApprovalAlert();
+        if (running) setRunStatus("已开启全自动模式，正在继续执行…");
+      }
+      break;
     case "user_message":
       lastTask = data;
       userMessage(data.text, data.skills, data.attachments);
@@ -2680,7 +2909,11 @@ function handle(data) {
       const summary = element("summary");
       const before = formatCompactTokens(data.before_tokens || 0);
       const after = formatCompactTokens(data.after_tokens || 0);
-      const prefix = data.auto ? "已自动压缩历史上下文（达到 95% 上限）" : "已压缩历史上下文";
+      const prefix = data.mid_run
+        ? "任务中途已自动压缩早期上下文（达到 95% 上限）"
+        : data.auto
+          ? "已自动压缩历史上下文（达到 95% 上限）"
+          : "已压缩历史上下文";
       summary.append(makeChevronIcon(), element("span", "", `${prefix} · ${before} → ${after} tok（查看交接摘要）`));
       const body = element("div", "compact-card-body", data.summary || "");
       card.append(summary, body);
@@ -2765,6 +2998,7 @@ function handle(data) {
         (foot || assistant.article).append(buildRunMeta(data));
       }
       finishTurn();
+      clearApprovalAlert();
       if (!replaying) {
         canResume = false;
         requiredBudget = null;
@@ -2789,6 +3023,7 @@ function handle(data) {
       break;
     }
     case "run_stopped":
+      clearApprovalAlert();
       restoreInterruptedRun(data);
       if (!replaying) { refreshFileReview(); refreshTraceReview(); refreshCacheReview(); }
       setRunStatus(canResume ? "任务已暂停，断点已保存。" : "任务已停止。");
@@ -2816,6 +3051,7 @@ function handle(data) {
       }
       break;
     case "error":
+      clearApprovalAlert();
       submittedDraft = false;
       submittedFromQueue = false;
       restoreInterruptedRun(data);
@@ -3637,6 +3873,7 @@ function showAgentSettings(openBudget = false) {
   byId("agentReadFiles").checked = agent.permissions.read_files;
   byId("agentWriteFiles").value = agent.permissions.write_files;
   byId("agentShell").value = agent.permissions.shell;
+  byId("agentUnityEdits").value = agent.permissions.unity_edits || "ask";
   agentTaskLimitMode.value = agent.task_token_limit == null ? "unlimited" : "limited";
   agentTaskLimit.value = agent.task_token_limit ?? "";
   updateTaskLimitField();
@@ -3928,14 +4165,7 @@ setupPaneResizer({
   getWidth: () => inspector.getBoundingClientRect().width,
   deltaSign: -1,
 });
-permissionPill.onclick = () => {
-  if (modelState?.agent) {
-    budgetSettingsRequested = true;
-    requestSession({ type: "inspect_agent" });
-  } else {
-    openSettings(byId("permissionsTab"));
-  }
-};
+// permissionPill uses popovertarget="permissionMenu" wired above.
 sessionSearchInput.addEventListener("input", () => {
   clearTimeout(sessionSearchTimer);
   const query = sessionSearchInput.value;
@@ -3961,6 +4191,7 @@ byId("agentRuntimeForm").onsubmit = event => {
       read_files: byId("agentReadFiles").checked,
       write_files: byId("agentWriteFiles").value,
       shell: byId("agentShell").value,
+      unity_edits: byId("agentUnityEdits").value,
     },
   });
 };
@@ -4665,11 +4896,11 @@ function renderTraceReview(data) {
   const content = byId("traceContent");
   const runs = data.runs || [];
   content.hidden = !runs.length;
-  status.textContent = runs.length ? "" : "本会话暂无运行记录。";
+  status.textContent = runs.length ? "" : "本会话暂无运行记录";
   if (!runs.length) return;
 
-  const statusLabels = {completed: "完成", error: "失败/暂停", running: "进行中"};
-  const approvalLabels = {auto: "自动放行", approved: "已允许", denied: "已拒绝", interrupted: "中断"};
+  const statusLabels = {completed: "完成", error: "暂停/失败", running: "进行中"};
+  const approvalLabels = {auto: "自动", approved: "已允许", denied: "已拒绝", interrupted: "中断"};
 
   traceRun.replaceChildren();
   for (const item of runs) {
@@ -4681,40 +4912,56 @@ function renderTraceReview(data) {
   const detail = data.detail;
   traceSummary.replaceChildren();
   const statusTone = {completed: "ok", error: "err", running: "accent"}[detail.status] || "neutral";
+  const tokenText = detail.total_tokens ? formatShortTokens(detail.total_tokens) : "—";
+  const tokenTitle = detail.total_tokens
+    ? `总 ${detail.total_tokens.toLocaleString()} (入 ${detail.input_tokens.toLocaleString()} / 出 ${detail.output_tokens.toLocaleString()})`
+    : "";
   const summaryItems = [
-    ["模型", detail.model || "—", null],
-    ["状态", statusLabels[detail.status] || detail.status, statusTone],
-    ["总耗时", formatLatency(detail.total_latency_ms), null],
-    ["Token", detail.total_tokens ? `${detail.total_tokens.toLocaleString()} (入 ${detail.input_tokens.toLocaleString()} / 出 ${detail.output_tokens.toLocaleString()})` : "—", null],
+    ["模型", detail.model || "—", null, detail.model || ""],
+    ["状态", statusLabels[detail.status] || detail.status, statusTone, ""],
+    ["耗时", formatLatency(detail.total_latency_ms), null, ""],
+    ["Token", tokenText, null, tokenTitle],
   ];
-  for (const [k, v, tone] of summaryItems) {
-    const span = element("span");
-    span.append(element("strong", "", `${k}：`), tone ? element("span", `badge ${tone}`, v) : v);
-    traceSummary.append(span);
+  for (const [k, v, tone, tip] of summaryItems) {
+    const cell = element("div", "trace-summary-cell");
+    cell.append(element("span", "trace-summary-label", k));
+    const val = element("span", "trace-summary-val");
+    if (tip) val.title = tip;
+    if (tone) val.append(element("span", `badge ${tone}`, v));
+    else val.textContent = v;
+    cell.append(val);
+    traceSummary.append(cell);
   }
 
   traceSkills.replaceChildren();
   const skills = detail.skills || [];
   traceSkills.hidden = !skills.length;
   if (skills.length) {
-    traceSkills.append(element("span", "settings-hint", "加载技能："));
+    traceSkills.append(element("span", "settings-hint", "技能"));
     for (const name of skills) traceSkills.append(element("span", "trace-chip", name));
   }
 
   traceError.hidden = !detail.error;
-  traceError.textContent = detail.error ? `失败/暂停原因：${detail.error}` : "";
+  traceError.textContent = detail.error ? `暂停原因：${detail.error}` : "";
 
   traceTimeline.replaceChildren();
   if (!detail.turns?.length) {
-    traceTimeline.append(element("p", "settings-hint", "本次执行尚无模型轮次记录。"));
+    traceTimeline.append(element("p", "settings-hint", "暂无模型轮次记录"));
     return;
   }
-  for (const turn of detail.turns) {
-    const card = element("div", "trace-turn");
-    const head = element("div", "trace-turn-head");
-    const turnTitle = turn.turn === 0 ? "恢复待执行工具" : `第 ${turn.turn} 轮`;
-    const tokens = turn.usage?.total_tokens ? ` · ${turn.usage.total_tokens.toLocaleString()} tok` : "";
-    head.append(element("strong", "", turnTitle), element("span", "", `${formatLatency(turn.latency_ms)}${tokens}`));
+  const totalTurns = detail.turns.length;
+  for (const [idx, turn] of detail.turns.entries()) {
+    const hasErr = Boolean(turn.tools?.some(t => t.is_error));
+    const card = element("details", "trace-turn");
+    if (idx >= totalTurns - 2 || hasErr) card.open = true;
+    const head = element("summary", "trace-turn-head");
+    const turnTitle = turn.turn === 0 ? "恢复工具" : `第 ${turn.turn} 轮`;
+    const toolCount = turn.tools?.length ? ` · ${turn.tools.length} 工具` : "";
+    const tokens = turn.usage?.total_tokens ? ` · ${formatShortTokens(turn.usage.total_tokens)}` : "";
+    head.append(
+      element("strong", "", turnTitle + toolCount),
+      element("span", "trace-turn-meta", `${formatLatency(turn.latency_ms)}${tokens}`),
+    );
     card.append(head);
 
     if (turn.tools?.length) {
@@ -4723,9 +4970,8 @@ function renderTraceReview(data) {
         const row = element("div", "trace-tool");
         const rowHead = element("div", "trace-tool-head");
         rowHead.append(element("span", "trace-tool-name", tool.name || "unknown"));
-        if (tool.source) rowHead.append(element("span", "badge accent", tool.source));
-        if (tool.approval) {
-          const approvalTone = {auto: "ok", approved: "ok", denied: "err", interrupted: "warn"}[tool.approval] || "neutral";
+        if (tool.approval && tool.approval !== "auto") {
+          const approvalTone = {approved: "ok", denied: "err", interrupted: "warn"}[tool.approval] || "neutral";
           rowHead.append(element("span", `badge ${approvalTone}`, approvalLabels[tool.approval] || tool.approval));
         }
         rowHead.append(element("span", `badge ${tool.is_error ? "err" : "ok"}`, tool.is_error ? "失败" : "成功"));
@@ -4749,30 +4995,38 @@ function renderFileReview(data) {
   const status = byId("reviewStatus");
   const content = byId("reviewContent");
   content.hidden = !data.tasks.length;
-  status.textContent = data.tasks.length ? "" : "本会话暂无内置文件工具记录的改动。";
+  status.textContent = data.tasks.length ? "" : "本会话暂无文件改动";
   if (!data.tasks.length) return;
   const filesFocused = reviewFiles.contains(document.activeElement);
   reviewTask.replaceChildren();
-  for (const task of data.tasks) addOption(reviewTask, task.id, task.title + " · " + task.count + " 个文件");
+  for (const task of data.tasks) addOption(reviewTask, task.id, task.title + " · " + task.count + " 文件");
   reviewTask.value = data.task;
   reviewFiles.replaceChildren();
   for (const [index, file] of data.files.entries()) {
     const button = element("button", "button quiet review-file");
     button.type = "button";
     button.setAttribute("aria-pressed", String(index === data.file));
-    button.append(element("span", "", file.path), element("span", file.creating ? "badge ok" : "badge accent", file.creating ? "新建" : "修改"));
+    const normPath = String(file.path || "").replace(/\\/g, "/");
+    const slash = normPath.lastIndexOf("/");
+    const baseName = slash >= 0 ? normPath.slice(slash + 1) : normPath;
+    const dirName = slash > 0 ? normPath.slice(0, slash) : "";
+    const meta = element("span", "review-file-meta");
+    meta.append(element("span", "review-file-name", baseName));
+    if (dirName) meta.append(element("span", "review-file-dir", dirName));
+    button.title = file.path;
+    button.append(meta, element("span", file.creating ? "badge ok" : "badge accent", file.creating ? "新建" : "修改"));
     button.onclick = () => requestFileReview(Number(reviewTask.value), index);
     reviewFiles.append(button);
   }
   if (filesFocused) reviewFiles.children[data.file]?.focus({preventScroll: true});
   reviewDiff.replaceChildren();
   if (data.segments.length > 1) {
-    reviewDiff.append(element("p", "operation-note", "写入间隔中检测到文件版本变化，以下按写入顺序分段显示。"));
+    reviewDiff.append(element("p", "operation-note", "检测到多次写入，按顺序分段显示"));
   }
   for (const segment of data.segments) {
     if (segment.lines?.length) reviewDiff.append(diffBlock(segment.lines));
     if (segment.note) reviewDiff.append(element("p", "operation-note", segment.note));
-    if (segment.truncated) reviewDiff.append(element("p", "operation-note", "差异预览已截断。"));
+    if (segment.truncated) reviewDiff.append(element("p", "operation-note", "差异预览已截断"));
   }
 }
 
@@ -4927,11 +5181,16 @@ byId("settingsForm").onsubmit = event => {
     modelInput.focus();
     return;
   }
-  const rawBudget = contextBudgetInput.value.trim();
-  if (rawBudget && (!/^\d+$/.test(rawBudget) || Number(rawBudget) < 4096 || Number(rawBudget) > 2000000)) {
-    setConfigStatus("上下文预算需为 4,096 ～ 2,000,000 之间的整数。", true);
-    contextBudgetInput.focus();
-    return;
+  if (contextBudgetSelect.value === "custom") {
+    const parsedBudget = parseContextBudgetText(contextBudgetInput.value);
+    if (parsedBudget !== null && (!Number.isInteger(parsedBudget) || parsedBudget < 4096 || parsedBudget > 2000000)) {
+      setConfigStatus("上下文预算需为 4,096 ～ 2,000,000 之间的整数（支持如 128k、1m）。", true);
+      contextBudgetInput.focus();
+      return;
+    }
+    if (parsedBudget !== null && profileModels.value) {
+      contextBudgetByModel.set(profileModels.value, parsedBudget);
+    }
   }
   requestSession({
     type: "save_profile", ...connectionFields(),

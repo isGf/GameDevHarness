@@ -28,7 +28,7 @@ def unity_connection() -> McpServerConfig:
     args = ["--unity-relay"] if getattr(sys, "frozen", False) else [str(Path(unity_relay.__file__).resolve())]
     return McpServerConfig(
         id=UNITY_MCP_ID, name=unity_relay.NAME, transport="stdio", command=sys.executable,
-        args=args, server_name=unity_relay.NAME,
+        args=args, server_name=unity_relay.NAME, timeout_seconds=45,
         tools=[McpToolInfo(name=name, description=description)
                for name, (description, _) in unity_relay.TOOLS.items()],
     )
@@ -283,7 +283,7 @@ class UnityMcp:
         async def preview(args: McpArguments) -> str:
             result = await client.call_tool(name, args.model_dump())
             data = json.loads(result)
-            if name == "unity_material" and "preview_id" not in data:
+            if name in {"unity_material", "unity_asset_import"} and "preview_id" not in data:
                 return result
             change = ApplyPreview.model_validate({"preview_id": data["preview_id"]})
             if not isinstance(data["preview"], str) or not data["preview"].strip():
