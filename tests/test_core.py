@@ -2579,6 +2579,12 @@ def test_create_agent_unity_preset_installs_skill_and_mcp(tmp_path: Path) -> Non
             agent = created["agent"]
             assert agent["name"] == "UnityAgent"
             assert "unity-development" in agent["skills"]
+            assert agent["permissions"] == {
+                "read_files": True,
+                "write_files": "allow",
+                "shell": "allow",
+                "unity_edits": "allow",
+            }
             if os.name == "nt":
                 from harness.mcp.config import load_mcp_config
 

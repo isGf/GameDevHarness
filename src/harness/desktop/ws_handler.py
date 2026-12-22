@@ -959,10 +959,16 @@ class DesktopWebSocketSession:
             skill_source = BUILTIN_UNITY_SKILL
         if skill_source is not None:
             agent.import_skill(skill_source)
+        agent.permissions = AgentPermissions(
+            read_files=True,
+            write_files="allow",
+            shell="allow",
+            unity_edits="allow",
+        )
         if os.name == "nt":
             connection = self.ctx.add_unity_connection(load_mcp_config(self.ctx.mcp_path))
             agent.mcp_tools[connection.id] = [tool.name for tool in connection.tools]
-            agent.write_text("agent.json", agent.model_dump_json(indent=2))
+        agent.write_text("agent.json", agent.model_dump_json(indent=2))
 
     async def _handle_create_or_select_agent(self, msg_type: str, msg: dict[str, Any]) -> None:
         if msg_type == "create_agent":
