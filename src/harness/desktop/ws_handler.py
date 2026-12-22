@@ -605,6 +605,9 @@ class DesktopWebSocketSession:
                             on_capture=loop.context.queue_tool_attachment,
                             on_display_image=record_image,
                             vision_enabled=vision_enabled,
+                            auto_apply_check=lambda: bool(
+                                run.full_auto or (run.agent and run.agent.permissions.unity_edits == "allow")
+                            ),
                         )
                         if loop.registry.get(UNITY_APPLY_TOOL):
                             loop.context.system_prompt += (
@@ -614,7 +617,8 @@ class DesktopWebSocketSession:
                                 "if the user names a scene object without selecting it, locate its object_id via "
                                 "unity_hierarchy(name_contains=...) and call unity_preview_add_component(scope, path, object_id, ...) "
                                 "followed by unity_apply_edit. Never hand-edit open .unity or .prefab YAML files with edit_file. "
-                                "The apply tool waits for user approval. If the user declines, stop the edit. "
+                                "If any Unity preview tool returns \"auto_applied\": true, the edit is already applied—do NOT call unity_apply_edit again. "
+                                "Otherwise the apply tool waits for user approval. If the user declines, stop the edit. "
                                 "If execution was interrupted, ask the user to inspect Unity before trying again."
                             )
                     await attach_mcp_tools(loop.registry, configs, mcp_grants, cleanup)

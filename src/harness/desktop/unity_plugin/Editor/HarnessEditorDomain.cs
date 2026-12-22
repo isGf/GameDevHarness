@@ -690,6 +690,14 @@ namespace GameDevHarness.UnityEditor
             var chosenTextType = useTmp ? tmpType : (legacyTextType ?? tmpType);
             if ((action == "create_text" || action == "create_button") && chosenTextType == null)
                 throw new InvalidOperationException("Neither TextMeshPro nor UnityEngine.UI.Text is available.");
+            UnityEngine.Object fontAsset = null;
+            if ((action == "create_text" || action == "create_button") && !string.IsNullOrWhiteSpace(request.font_path))
+            {
+                var fontPath = HarnessEditorCommands.AssetPath(request.font_path);
+                fontAsset = AssetDatabase.LoadMainAssetAtPath(fontPath);
+                if (fontAsset == null)
+                    throw new ArgumentException("Font asset not found: " + request.font_path);
+            }
 
             var scopeDesc = HarnessEditorOperations.DescribeScope(request, parent);
             var lines = new List<string>
@@ -743,7 +751,14 @@ namespace GameDevHarness.UnityEditor
                     {
                         ApplyRectDefaults(rt, request, new Vector2(240f, 48f));
                         var txt = go.AddComponent(chosenTextType);
-                        ConfigureTextComponent(txt, request.text ?? objName, request.font_size > 0 ? request.font_size : 24f, mainColor ?? Color.white);
+                        ConfigureTextComponent(
+                            txt,
+                            request.text ?? objName,
+                            request.font_size > 0 ? request.font_size : 24f,
+                            mainColor ?? Color.white,
+                            centered: false,
+                            fontAsset: fontAsset,
+                            alignment: request.text_alignment);
                     }
                     else if (action == "create_button")
                     {
@@ -771,7 +786,9 @@ namespace GameDevHarness.UnityEditor
                             string.IsNullOrEmpty(request.text) ? objName : request.text,
                             request.font_size > 0 ? request.font_size : 20f,
                             textColor ?? Color.white,
-                            centered: true);
+                            centered: true,
+                            fontAsset: fontAsset,
+                            alignment: request.text_alignment);
                     }
                     HarnessEditorOperations.RecordOverride(go);
                     Selection.activeGameObject = go;
@@ -888,12 +905,44 @@ namespace GameDevHarness.UnityEditor
             rt.sizeDelta = request.has_size_delta ? request.size_delta.Vector : defaultSize;
         }
 
-        private static void ConfigureTextComponent(Component comp, string text, float fontSize, Color color, bool centered = false)
+        private static void ConfigureTextComponent(
+            Component comp,
+            string text,
+            float fontSize,
+            Color color,
+            bool centered = false,
+            UnityEngine.Object fontAsset = null,
+            string alignment = null)
         {
             SetProperty(comp, "text", text);
             SetProperty(comp, "fontSize", fontSize);
             SetProperty(comp, "color", color);
-            if (centered)
+            if (fontAsset != null)
+                SetProperty(comp, "font", fontAsset);
+            var align = (alignment ?? "").Trim();
+            if (!string.IsNullOrEmpty(align))
+            {
+                if (!SetEnumProperty(comp, "alignment", align))
+                {
+                    var lower = align.ToLowerInvariant();
+                    if (lower == "center" || lower == "middlecenter")
+                    {
+                        if (!SetEnumProperty(comp, "alignment", "Center"))
+                            SetEnumProperty(comp, "alignment", "MiddleCenter");
+                    }
+                    else if (lower == "left" || lower == "middleleft")
+                    {
+                        if (!SetEnumProperty(comp, "alignment", "Left"))
+                            SetEnumProperty(comp, "alignment", "MiddleLeft");
+                    }
+                    else if (lower == "right" || lower == "middleright")
+                    {
+                        if (!SetEnumProperty(comp, "alignment", "Right"))
+                            SetEnumProperty(comp, "alignment", "MiddleRight");
+                    }
+                }
+            }
+            else if (centered)
             {
                 if (!SetEnumProperty(comp, "alignment", "Center"))
                     SetEnumProperty(comp, "alignment", "MiddleCenter");

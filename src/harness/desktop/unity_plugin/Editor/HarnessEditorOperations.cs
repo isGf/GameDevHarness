@@ -786,11 +786,12 @@ namespace GameDevHarness.UnityEditor
                 var preview = string.Join("\n", lines);
                 return store(preview, () =>
                 {
+                    var currentRoots = Roots(request, write: true);
                     var verifiedRefs = new Object[prepared.Count];
                     for (var i = 0; i < prepared.Count; i++)
                     {
                         var item = prepared[i];
-                        ValidateCurrent(request, item.Target, item.Location, item.Scope);
+                        ValidateCurrentObject(request, currentRoots, item.Target, item.Location, item.Scope);
                         if (ComponentAt(item.Target, item.ComponentIndex) != item.Component ||
                             (item.Component.hideFlags & HideFlags.NotEditable) != 0)
                             throw Stale();
@@ -1192,6 +1193,16 @@ namespace GameDevHarness.UnityEditor
         {
             ValidateEditMode();
             if (Target(request, true) != obj || HarnessSceneEdit.HierarchyPath(obj) != location ||
+                DescribeScope(request, obj) != scope)
+                throw Stale();
+        }
+
+        internal static void ValidateCurrentObject(Request request, GameObject[] roots, GameObject obj, string location, string scope)
+        {
+            ValidateEditMode();
+            if (obj == null || !InScope(request, obj, roots) ||
+                (obj.hideFlags & (HideFlags.NotEditable | HideFlags.DontSaveInEditor)) != 0 ||
+                HarnessSceneEdit.HierarchyPath(obj) != location ||
                 DescribeScope(request, obj) != scope)
                 throw Stale();
         }

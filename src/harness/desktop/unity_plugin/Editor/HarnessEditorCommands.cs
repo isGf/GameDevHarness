@@ -558,6 +558,8 @@ namespace GameDevHarness.UnityEditor
             public string text_color = null;
             public float font_size = 0f;
             public bool use_tmp = true;
+            public string font_path = null;
+            public string text_alignment = null;
             public bool preserve_aspect = false;
             public string target_object_id = null;
             public string target_component = null;

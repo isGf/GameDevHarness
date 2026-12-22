@@ -1334,6 +1334,112 @@ async def test_unity_v021_asset_import_rich_refs_and_pipe_limits(tmp_path, monke
     assert unity.approval_preview({"preview_id": "b" * 32}) == "操作 修改贴图导入设置"
 
 
+@pytest.mark.asyncio
+async def test_unity_v022_int_coercion_ui_font_and_auto_apply(tmp_path, monkeypatch):
+    from harness.desktop.unity_mcp import UNITY_APPLY_TOOL, UnityMcp
+    from harness.mcp.tools import McpArguments
+
+    sent = []
+    monkeypatch.setattr(
+        unity_relay,
+        "exchange",
+        lambda proj, op, args: sent.append((op, dict(args))) or {"preview_id": "c" * 32, "preview": "ok"},
+    )
+
+    # 1. Float/string integer args (2.0 / "2") are cleanly coerced in single & batch unity_preview_set_field
+    r_single = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_preview_set_field",
+            "arguments": {
+                "scope": "prefab_asset",
+                "path": "Assets/Forms.prefab",
+                "object_id": "10",
+                "component_index": 2.0,
+                "field": "m_Text",
+                "value": "提交",
+            },
+        },
+        tmp_path,
+    )
+    assert not r_single.get("isError")
+    assert sent[-1][1]["component_index"] == 2 and type(sent[-1][1]["component_index"]) is int
+
+    r_batch = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_preview_set_field",
+            "arguments": {
+                "scope": "prefab_asset",
+                "path": "Assets/Forms.prefab",
+                "component_index": 2.0,
+                "changes": [
+                    {"object_id": "10", "field": "m_Text", "value": "A"},
+                    {"object_id": "11", "component_index": "3", "field": "m_Text", "value": "B"},
+                ],
+            },
+        },
+        tmp_path,
+    )
+    assert not r_batch.get("isError")
+    assert sent[-1][1]["changes"][0]["component_index"] == 2
+    assert sent[-1][1]["changes"][1]["component_index"] == 3
+
+    # 2. unity_ui_compose forwards use_tmp=False, font_path, and text_alignment
+    r_ui = unity_relay.respond(
+        "tools/call",
+        {
+            "name": "unity_ui_compose",
+            "arguments": {
+                "action": "create_button",
+                "scope": "prefab_asset",
+                "path": "Assets/Forms.prefab",
+                "object_id": "10",
+                "name": "SubmitBtn",
+                "text": "提交",
+                "use_tmp": False,
+                "font_path": "Assets/Fonts/msyh.ttf",
+                "text_alignment": "MiddleCenter",
+            },
+        },
+        tmp_path,
+    )
+    assert not r_ui.get("isError")
+    assert sent[-1][1]["use_tmp"] is False
+    assert sent[-1][1]["font_path"] == "Assets/Fonts/msyh.ttf"
+    assert sent[-1][1]["text_alignment"] == "MiddleCenter"
+
+    # 3. Auto-apply merges preview + apply into a single tool call when enabled
+    calls = []
+
+    class FakePreviewClient:
+        async def call_tool(self, name, args):
+            calls.append((name, dict(args)))
+            if name == UNITY_APPLY_TOOL:
+                return json.dumps({"applied": True, "preview": "批量修改 5 项"})
+            return json.dumps({"preview_id": "d" * 32, "preview": "批量修改 5 项"})
+
+    flag = {"auto": True}
+    unity = UnityMcp()
+    auto_handler = unity._preview_handler(
+        FakePreviewClient(),
+        "unity_preview_set_field",
+        auto_apply_check=lambda: flag["auto"],
+    )
+    out = json.loads(await auto_handler(McpArguments(scope="scene", path="Assets/S.unity")))
+    assert out["applied"] is True and out["auto_applied"] is True
+    assert [c[0] for c in calls] == ["unity_preview_set_field", UNITY_APPLY_TOOL]
+    assert unity.approval_preview({"preview_id": "d" * 32}) is None
+
+    # When disabled, keeps standard 2-step preview flow
+    calls.clear()
+    flag["auto"] = False
+    out2 = json.loads(await auto_handler(McpArguments(scope="scene", path="Assets/S.unity")))
+    assert out2["preview_id"] == "d" * 32 and "auto_applied" not in out2
+    assert [c[0] for c in calls] == ["unity_preview_set_field"]
+    assert unity.approval_preview({"preview_id": "d" * 32}) == "批量修改 5 项"
+
+
 
 
 

@@ -414,7 +414,7 @@ TOOLS = {
         "一键组合搭建常用 uGUI/TMP 界面元素或绑定持久化 UI 事件（全部返回 preview_id，需调用 unity_apply_edit 审批执行，支持一次 Undo）。"
         "action 可选：setup_canvas（创建 Canvas + CanvasScaler + GraphicRaycaster + EventSystem，size_delta 为参考分辨率默认 1920x1080，mode 可选 overlay/camera/world）、"
         "create_panel（全屏或指定尺寸背景面板）、create_image（图片，可传 asset_path 指向 Sprite 和 preserve_aspect）、"
-        "create_text（文本，默认优先 TMP，use_tmp=false 用传统 UI.Text）、create_button（带 Image 与子 Label 的完整按钮）、"
+        "create_text（文本）与 create_button（带 Image 与子 Label 的完整按钮）：均支持 use_tmp=false 使用传统 UnityEngine.UI.Text（默认优先 TMP）、font_path（Assets/...ttf 或 TMP 字体资产）与 text_alignment（如 Center/MiddleCenter/Left/MiddleLeft）；"
         "bind_event（给 Button/Toggle 等控件的 event_field 如 onClick 绑定目标对象 target_object_id 上 target_component 的公开无参 void 方法 method_name）。",
         object_schema(
             {
@@ -432,6 +432,8 @@ TOOLS = {
                 "text_color": STRING,
                 "font_size": {"type": "number", "minimum": 4, "maximum": 256},
                 "use_tmp": {"type": "boolean"},
+                "font_path": STRING,
+                "text_alignment": STRING,
                 "asset_path": STRING,
                 "preserve_aspect": {"type": "boolean"},
                 "anchored_position": VEC2,
@@ -446,7 +448,7 @@ TOOLS = {
             },
             optional=(
                 "object_id", "name", "mode", "text", "color", "text_color", "font_size",
-                "use_tmp", "asset_path", "preserve_aspect", "anchored_position", "size_delta",
+                "use_tmp", "font_path", "text_alignment", "asset_path", "preserve_aspect", "anchored_position", "size_delta",
                 "anchor_min", "anchor_max", "pivot", "target_object_id", "target_component",
                 "method_name", "event_field",
             ),
@@ -761,6 +763,22 @@ def _validate_vec2(raw: object, label: str = "二维向量") -> None:
         raise ValueError(f"请分别提供有限的 x、y {label}。")
 
 
+def _coerce_int(raw: object) -> int | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        if math.isfinite(raw) and raw.is_integer():
+            return int(raw)
+        return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        if re.fullmatch(r"-?\d+", text):
+            return int(text)
+    return None
+
+
 def respond(method: str, params: dict, project: Path | None) -> dict:
     if method == "initialize":
         return {
@@ -796,6 +814,12 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                 arguments = params.get("arguments", {})
                 if not isinstance(arguments, dict):
                     raise ValueError("Unity 工具参数必须是对象。")
+                arguments = dict(arguments)
+                for int_key in ("offset", "component_index", "max_results", "width", "height", "max_size", "slot_index"):
+                    if int_key in arguments and arguments[int_key] is not None:
+                        coerced = _coerce_int(arguments[int_key])
+                        if coerced is not None:
+                            arguments[int_key] = coerced
                 if name == "unity_find_references":
                     result = find_asset_references(
                         project,
@@ -964,8 +988,10 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                                 arguments[f"has_{num_key}"] = True
                                 has_any = True
                         if "max_size" in arguments and arguments["max_size"] is not None:
-                            if type(arguments["max_size"]) is not int or not (32 <= arguments["max_size"] <= 8192):
+                            ms = _coerce_int(arguments["max_size"])
+                            if ms is None or not (32 <= ms <= 8192):
                                 raise ValueError("max_size 必须是 32～8192 的整数。")
+                            arguments["max_size"] = ms
                             arguments["has_max_size"] = True
                             has_any = True
                         for bool_key in ("alpha_is_transparency", "srgb", "mipmap_enabled", "is_readable"):
@@ -1003,7 +1029,7 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                         if not isinstance(raw_changes, list) or not (1 <= len(raw_changes) <= 32):
                             raise ValueError("changes 必须是包含 1～32 项修改的非空数组。")
                         default_obj = arguments.get("object_id")
-                        default_comp = arguments.get("component_index")
+                        default_comp = _coerce_int(arguments.get("component_index"))
                         normalized_changes = []
                         for idx, raw_item in enumerate(raw_changes, start=1):
                             if not isinstance(raw_item, dict):
@@ -1013,8 +1039,9 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                             if not isinstance(obj_id, str) or not obj_id.strip():
                                 raise ValueError(f"changes[{idx}] 缺少 object_id。")
                             item["object_id"] = obj_id
-                            comp_idx = item.get("component_index") if item.get("component_index") is not None else default_comp
-                            if type(comp_idx) is not int or comp_idx < 0:
+                            raw_comp = item.get("component_index") if item.get("component_index") is not None else default_comp
+                            comp_idx = _coerce_int(raw_comp)
+                            if comp_idx is None or comp_idx < 0:
                                 raise ValueError(f"changes[{idx}] 缺少有效的 component_index。")
                             item["component_index"] = comp_idx
                             if not isinstance(item.get("field"), str) or not item["field"].strip():
@@ -1032,8 +1059,10 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                     else:
                         if not isinstance(arguments.get("object_id"), str) or not arguments["object_id"].strip():
                             raise ValueError("请提供 object_id 或批量 changes。")
-                        if type(arguments.get("component_index")) is not int or arguments["component_index"] < 0:
+                        comp_idx = _coerce_int(arguments.get("component_index"))
+                        if comp_idx is None or comp_idx < 0:
                             raise ValueError("请提供有效的 component_index。")
+                        arguments["component_index"] = comp_idx
                         if not isinstance(arguments.get("field"), str) or not arguments["field"].strip():
                             raise ValueError("请提供字段名 field。")
                         has_value = "value" in arguments and arguments["value"] is not None

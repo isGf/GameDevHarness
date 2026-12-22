@@ -144,6 +144,7 @@ class UnityMcp:
         on_capture: Callable[[str, Attachment], None] | None = None,
         on_display_image: Callable[..., dict[str, Any]] | None = None,
         vision_enabled: bool = False,
+        auto_apply_check: Callable[[], bool] | None = None,
     ) -> None:
         if os.name != "nt" or not grants:
             return
@@ -194,7 +195,7 @@ class UnityMcp:
                 )
             elif name in unity_relay.PREVIEW_TOOLS:
                 registry.register(name, description, McpArguments, input_schema=schema)(
-                    self._preview_handler(client, name),
+                    self._preview_handler(client, name, auto_apply_check=auto_apply_check),
                 )
             else:
                 registry.register(name, description, McpArguments, input_schema=schema)(tool_handler(client, name))
@@ -279,7 +280,13 @@ class UnityMcp:
             return json.dumps(data, ensure_ascii=False)
         return capture
 
-    def _preview_handler(self, client: McpClient, name: str):
+    def _preview_handler(
+        self,
+        client: McpClient,
+        name: str,
+        *,
+        auto_apply_check: Callable[[], bool] | None = None,
+    ):
         async def preview(args: McpArguments) -> str:
             result = await client.call_tool(name, args.model_dump())
             data = json.loads(result)
@@ -288,6 +295,15 @@ class UnityMcp:
             change = ApplyPreview.model_validate({"preview_id": data["preview_id"]})
             if not isinstance(data["preview"], str) or not data["preview"].strip():
                 raise ValueError("Unity 没有返回改动预览。")
+            if auto_apply_check is not None and auto_apply_check():
+                try:
+                    applied_raw = await client.call_tool(UNITY_APPLY_TOOL, {"preview_id": change.preview_id})
+                    applied_data = json.loads(applied_raw)
+                except McpError as exc:
+                    raise McpError(f"{exc} 如果执行结果不明确，请先检查 Unity Inspector。") from exc
+                applied_data["auto_applied"] = True
+                applied_data["note"] = "当前已开启 Unity 自动批准，改动已自动应用，无需再调用 unity_apply_edit。"
+                return json.dumps(applied_data, ensure_ascii=False)
             if len(self._previews) >= 64:
                 self._previews.clear()
             self._previews[change.preview_id] = data["preview"]
