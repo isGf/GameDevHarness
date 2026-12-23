@@ -9,11 +9,9 @@ GameDevHarness (Windows 独立版) 快速上手
 2. 点左下角「设置 → 模型」：选服务商、填接口地址和 API Key → 点「获取模型列表」添加模型（或手动输入模型 ID）→ 点「测试连通性」→ 点「保存并应用」。
    思考强度可在对话底部的模型选择卡片里随时切换。
 
-二、连接 Unity 项目（3 步）
-1. 左侧顶部点「+ 新建」，模板选「Unity 开发助手」点「创建」（会自动装好 unity-development 技能并预注册/授权本机 Unity MCP；内置「默认 Agent」不能连 Unity）。
-2. 对话顶部点「选择工作目录」，选 Unity 项目根目录（含 Assets / Packages / ProjectSettings），右上角选项卡会出现「Unity」。
-3. 打开右上角「Unity」选项卡 → 点「安装 Unity MCP」（把插件装进 Packages/com.gamedevharness.unity/）→ 切回 Unity 等编译完成 → 点「检测连接」，变绿即可使用。
-   * 如需只开放部分工具：点 Agent 下拉框右侧齿轮图标 →「MCP」取消不需要的工具并保存即可。
+二、连接 Unity / Blender
+1. Unity：左侧点「+ 新建」选「Unity 开发助手」模板 → 对话顶部选 Unity 项目根目录 → 点顶部 Unity 状态胶囊展开面板 → 点「安装 Unity MCP」→ 等 Unity 编译后点「检测连接」变绿即可。
+2. Blender（4.2–5.2+ LTS）：左侧点「+ 新建」选「Blender 建模助手」模板（也可在现有 Agent 的「配置 → MCP」同时勾选 Unity + Blender）→ 点顶部 Blender 胶囊展开面板 → 点「安装 Blender MCP」→ 点「启动 Blender」即可自动连上。
    * 团队项目建议在 .gitignore 中忽略：Packages/com.gamedevharness.unity/、GameDevHarness_WorkLog.md。
 
 三、升级与数据

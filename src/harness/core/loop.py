@@ -18,6 +18,7 @@ from harness.core.types import (
     Message,
     RunCompleteEvent,
     StatusEvent,
+    SteeringMessageEvent,
     TextDeltaEvent,
     ThinkingDeltaEvent,
     ToolCall,
@@ -78,10 +79,14 @@ _STATIC_READ_TOOLS = {
     "unity_find_assets",
     "unity_audit_missing",
     "unity_find_references",
+    "blender_scene_info",
+    "blender_inspect_object",
+    "blender_audit_mesh",
 }
 _STATE_CHANGING_READ_TOOLS = {
     "unity_refresh",
     "unity_select_object",
+    "blender_select_object",
 }
 
 
@@ -188,6 +193,8 @@ class AgentLoop:
         task_token_limit: int | None = None,
         mid_run_compactor: MidRunCompactor | None = None,
         auto_compact_threshold: float = 0.95,
+        auto_compact_max_tokens: int | None = None,
+        steering_provider: Callable[[], tuple[str, list[Attachment]] | None] | None = None,
     ) -> None:
         self.provider = provider
         self.context = context
@@ -199,6 +206,8 @@ class AgentLoop:
         self.task_token_limit = task_token_limit
         self.mid_run_compactor = mid_run_compactor
         self.auto_compact_threshold = auto_compact_threshold
+        self.auto_compact_max_tokens = auto_compact_max_tokens
+        self.steering_provider = steering_provider
 
     async def _resolve_approval(self, tool_call: ToolCall) -> tuple[bool, str, str, str | None]:
         spec = self.registry.get(tool_call.name)
@@ -262,6 +271,21 @@ class AgentLoop:
                     self.trace.log("error", turn=turn, error=err_msg)
                 yield ErrorEvent(error=err_msg, task_limit_reached=True)
                 return
+            if self.steering_provider is not None:
+                steered = self.steering_provider()
+                if steered is not None:
+                    steer_text, steer_attachments = steered
+                    self.context.add_user(steer_text, steer_attachments)
+                    static_read_counts.clear()
+                    last_static_outputs.clear()
+                    previous_exchange = None
+                    repeated_exchanges = 0
+                    consecutive_readonly_turns = 0
+                    if checkpoint:
+                        checkpoint(None)
+                    if self.trace:
+                        self.trace.log("steering_injected", turn=turn, text=steer_text[:200])
+                    yield SteeringMessageEvent(text=steer_text, attachments=steer_attachments)
             if (
                 self.mid_run_compactor is not None
                 and self.context.input_budget is not None
@@ -274,9 +298,10 @@ class AgentLoop:
                 )
                 before_tokens = max(est_tokens, last_reported_input_tokens)
                 trigger_tokens = int(self.context.input_budget * self.auto_compact_threshold)
+                if self.auto_compact_max_tokens is not None and self.auto_compact_max_tokens > 0:
+                    trigger_tokens = min(trigger_tokens, self.auto_compact_max_tokens)
                 if before_tokens >= trigger_tokens:
-                    pct = int(round(self.auto_compact_threshold * 100))
-                    yield StatusEvent(message=f"上下文已达 {pct}% 上限，正在任务中途自动压缩早期记录…")
+                    yield StatusEvent(message=f"上下文已达 {before_tokens:,} tok，正在任务中途自动压缩早期记录…")
                     before_count = len(self.context.messages)
                     try:
                         compacted = await self.mid_run_compactor(list(self.context.messages))

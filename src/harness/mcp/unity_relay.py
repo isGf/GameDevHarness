@@ -145,8 +145,15 @@ TOOLS = {
         object_schema({"offset": OFFSET, "clear": {"type": "boolean"}}, optional=("offset", "clear")),
     ),
     "unity_refresh": (
-        "在 Edit Mode 下主动触发 Unity AssetDatabase.Refresh()，让后台窗口中的 Unity 立即导入新修改的 C# 脚本或资产并返回最新编译状态。",
-        object_schema({}),
+        "在 Edit Mode 下主动触发 Unity AssetDatabase.Refresh()，让后台窗口中的 Unity 立即导入新修改的 C# 脚本或资产。"
+        "默认 wait_for_compile=true，会在本地自动等待编译与 Domain Reload 完成并一并返回最新编译状态和错误列表（无需再额外调用 unity_console 轮询）。",
+        object_schema(
+            {
+                "wait_for_compile": {"type": "boolean"},
+                "timeout_seconds": {"type": "integer", "minimum": 5, "maximum": 60},
+            },
+            optional=("wait_for_compile", "timeout_seconds"),
+        ),
     ),
     "unity_audit_missing": (
         "只读扫描已加载场景和/或 Assets 下 Prefab 中的 Missing Script（丢失脚本）与断链 ObjectReference（丢失引用）。"
@@ -1093,10 +1100,50 @@ def respond(method: str, params: dict, project: Path | None) -> dict:
                     arguments = dict(arguments)
                     if "world_position_stays" not in arguments:
                         arguments["world_position_stays"] = True
+                elif name == "unity_refresh":
+                    arguments = dict(arguments)
+                    wait_compile = arguments.pop("wait_for_compile", True)
+                    timeout_s = _coerce_int(arguments.pop("timeout_seconds", 25))
+                    if timeout_s is None or not (5 <= timeout_s <= 60):
+                        timeout_s = 25
+                    result = exchange(project, name, {})
+                    if wait_compile is not False:
+                        deadline = time.monotonic() + float(timeout_s)
+                        time.sleep(0.6)
+                        latest_console: dict | None = None
+                        saw_reload_gap = False
+                        while time.monotonic() < deadline:
+                            try:
+                                probe = exchange(project, "unity_console", {})
+                                latest_console = probe
+                                if not probe.get("compiling") and not probe.get("updating"):
+                                    break
+                            except (ValueError, OSError):
+                                saw_reload_gap = True
+                            time.sleep(0.5)
+                        if latest_console is not None:
+                            entries = latest_console.get("entries") or []
+                            recent_errors = [
+                                item for item in entries
+                                if str(item.get("level", "")).lower() in {"error", "exception", "assert"}
+                            ][-10:]
+                            result = {
+                                **result,
+                                "waited_for_compile": True,
+                                "domain_reloaded": saw_reload_gap,
+                                "compiling": bool(latest_console.get("compiling")),
+                                "updating": bool(latest_console.get("updating")),
+                                "last_compilation": latest_console.get("last_compilation", ""),
+                                "compilation_errors": int(latest_console.get("compilation_errors") or 0),
+                                "compilation_warnings": int(latest_console.get("compilation_warnings") or 0),
+                                "next_cursor": latest_console.get("next_cursor"),
+                                "recent_errors": recent_errors,
+                            }
                 elif name == "unity_preview_set_active":
                     if type(arguments.get("active")) is not bool:
                         raise ValueError("请提供布尔值 active。")
-                result = exchange(project, name, arguments)
+                if name != "unity_refresh":
+                    result = exchange(project, name, arguments)
             except EditorReplyError as exc:
                 if str(exc) == "Unknown Unity operation.":
                     raise ValueError("请在对话工作目录重新安装 Unity MCP，并等待 Unity 编译。") from exc

@@ -66,13 +66,14 @@
               </button>
               <button type="button" class="permission-menu-item" id="permModeFullAutoBtn" role="menuitemradio" aria-checked="false">
                 <span class="permission-menu-head"><strong>全自动运行</strong><span class="permission-menu-check" aria-hidden="true">✓</span></span>
-                <small>免确认执行所有已启用工具（含文件、命令与 Unity 操作）</small>
+                <small>免确认执行所有已启用工具（含文件、命令、Unity 与 Blender）</small>
               </button>
               <div class="permission-menu-sep" role="separator"></div>
               <button type="button" class="permission-menu-link" id="openPermissionSettingsBtn" role="menuitem">配置 Agent 运行权限…</button>
             </div>
-            <button id="unityStatusPill" class="permission-pill unity-status-pill" type="button" title="Unity 编辑器状态" hidden></button>
+            <button id="unityStatusPill" class="permission-pill unity-status-pill" type="button" aria-expanded="false" aria-controls="unityPanel" title="Unity 编辑器状态" hidden></button>
             <button id="unityUpdateBadge" class="permission-pill warn" type="button" title="检测到 Unity 插件有新版本，点击前往更新" hidden>Unity 插件有更新</button>
+            <button id="blenderStatusPill" class="permission-pill unity-status-pill" type="button" aria-expanded="false" aria-controls="blenderPanel" title="Blender 编辑器状态" hidden></button>
           </div>
         </div>
       </div>
@@ -80,7 +81,6 @@
         <button class="button quiet" id="fileReviewBtn" type="button" aria-expanded="false" aria-controls="fileReview" disabled>文件改动</button>
         <button class="button quiet" id="traceBtn" type="button" aria-expanded="false" aria-controls="tracePanel" disabled>运行记录</button>
         <button class="button quiet" id="detailsBtn" type="button" aria-expanded="false" aria-controls="chatDetails" disabled>对话详情</button>
-        <button class="button quiet" id="unityPanelBtn" type="button" aria-expanded="false" aria-controls="unityPanel" hidden disabled>Unity</button>
       </div>
     </header>
     <div class="workspace-body" id="workspaceBody">
@@ -128,6 +128,7 @@
               <span class="queued-pill">已排队</span>
               <span class="queued-text" id="queuedMessageText"></span>
               <div class="queued-actions">
+                <button class="button primary sm" id="steerQueuedBtn" type="button" title="立即中断当前思考（或在当前工具完成后）按此方向纠偏">立即纠偏</button>
                 <button class="button quiet sm" id="editQueuedBtn" type="button">编辑</button>
                 <button class="button quiet sm" id="cancelQueuedBtn" type="button">取消</button>
               </div>
@@ -292,7 +293,7 @@
             <p class="settings-hint" id="usageNote"></p>
           </details>
         </section>
-        <section class="chat-panel unity-panel" id="unityPanel" aria-labelledby="unityPanelBtn" hidden>
+        <section class="chat-panel unity-panel" id="unityPanel" aria-labelledby="unityStatusPill" hidden>
           <div class="unity-card">
             <div class="unity-card-head">
               <h3>编辑器与插件</h3>
@@ -354,6 +355,56 @@
             <ul class="unity-worklog-list" id="unityWorklogList" hidden></ul>
           </div>
         </section>
+        <section class="chat-panel unity-panel" id="blenderPanel" aria-labelledby="blenderStatusPill" hidden>
+          <div class="unity-card">
+            <div class="unity-card-head">
+              <h3>Blender 与插件</h3>
+              <span class="badge" id="blenderPanelStateBadge">检测中</span>
+            </div>
+            <dl class="unity-meta-grid">
+              <div><dt>Blender 版本</dt><dd id="blenderPanelVersion">—</dd></div>
+              <div><dt>当前工程</dt><dd id="blenderPanelFile">—</dd></div>
+              <div><dt>插件状态</dt><dd id="blenderPanelPluginState">—</dd></div>
+              <div><dt>网格与面数</dt><dd id="blenderPanelMeshes">—</dd></div>
+            </dl>
+            <div class="unity-actions-row">
+              <button class="button primary sm" id="launchBlenderBtn" type="button">启动 Blender</button>
+              <button class="button sm" id="checkBlenderConnectionBtn" type="button">检测连接</button>
+              <button class="button sm" id="installBlenderPluginBtn" type="button">安装 Blender 插件</button>
+            </div>
+            <details class="blender-custom-exe" id="blenderCustomExeWrap">
+              <summary>手动指定 blender.exe（便携版 / 自定义路径）</summary>
+              <div class="unity-inline-form">
+                <input id="blenderExeInput" type="text" spellcheck="false" placeholder="例如 H:\Program Files\Blender Foundation\Blender 5.2\blender.exe" aria-label="Blender 可执行文件路径">
+                <button class="button sm" id="chooseBlenderExeBtn" type="button" hidden>浏览</button>
+              </div>
+            </details>
+            <p class="settings-status unity-inline-status" id="blenderActionStatus" role="status"></p>
+            <details id="blenderStatusDetails" hidden>
+              <summary>详情</summary>
+              <span></span>
+            </details>
+          </div>
+          <div class="unity-card">
+            <div class="unity-card-head">
+              <h3>网格健康体检</h3>
+              <span class="settings-hint">只读 · 0 Token</span>
+            </div>
+            <div class="unity-tool-block">
+              <div class="unity-tool-label">缩放 · 法线 · N-gon · UV · 面数</div>
+              <div class="unity-inline-form">
+                <select id="blenderAuditMaxTris" aria-label="单网格面数上限">
+                  <option value="15000">上限 15k 三角面</option>
+                  <option value="50000" selected>上限 50k 三角面</option>
+                  <option value="100000">上限 100k 三角面</option>
+                </select>
+                <button class="button sm" id="auditBlenderMeshBtn" type="button">扫描</button>
+              </div>
+              <p class="settings-status unity-inline-status" id="blenderAuditSummary" role="status"></p>
+              <ul class="unity-result-list" id="blenderAuditList" hidden></ul>
+            </div>
+          </div>
+        </section>
       </aside>
     </div>
   </section>
@@ -371,8 +422,12 @@
             <strong>Unity 开发助手</strong>
             <span>预装 unity-development、Unity MCP，默认全自动权限</span>
           </button>
+          <button type="button" class="agent-preset-card" data-agent-preset="blender" role="radio" aria-checked="false">
+            <strong>Blender 建模助手</strong>
+            <span>预装 blender-modeling、Blender MCP，默认全自动权限</span>
+          </button>
         </div>
-        <span id="agentPresetHint" class="settings-hint" hidden>创建后自动安装 unity-development 技能，并预注册且授权本机 Unity Editor（20 个工具，写入操作仍需预览审批）。</span>
+        <span id="agentPresetHint" class="settings-hint" hidden></span>
       </div>
       <label class="settings-row">名称<input id="agentName" required maxlength="60" autofocus></label>
       <div class="settings-row">
@@ -491,6 +546,9 @@
           <label class="settings-row">Unity 编辑器操作（场景 / 播放 / 菜单）
             <select id="agentUnityEdits"><option value="ask">逐次确认</option><option value="allow">自动批准</option></select>
           </label>
+          <label class="settings-row">Blender 编辑器操作（建模 / 材质 / 导出）
+            <select id="agentBlenderEdits"><option value="ask">逐次确认</option><option value="allow">自动批准</option></select>
+          </label>
           <p class="settings-hint">允许执行的命令使用应用账号的系统权限。工作目录会作为命令的起始位置。</p>
           <label class="settings-row">任务用量上限
             <select id="agentTaskLimitMode" aria-describedby="agentTaskLimitHint">
@@ -531,6 +589,16 @@
       <div class="settings-footer">
         <button class="button quiet" type="button" data-close-local autofocus>取消</button>
         <button class="button skill-remove-button" type="submit">确认删除</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="recallMessageDialog" class="local-dialog" aria-labelledby="recallMessageTitle" aria-describedby="recallMessageHint">
+    <header class="settings-head"><h2 id="recallMessageTitle">撤回消息</h2></header>
+    <form id="recallMessageForm">
+      <p class="settings-hint" id="recallMessageHint"></p>
+      <div class="settings-footer">
+        <button class="button quiet" type="button" data-close-local autofocus>取消</button>
+        <button class="button primary" type="submit">确认撤回</button>
       </div>
     </form>
   </dialog>
@@ -726,6 +794,7 @@
             <h3>已保存的连接</h3>
             <div class="skill-list-actions">
               <button class="button" id="addUnityMcpBtn" type="button" hidden>添加 Unity MCP</button>
+              <button class="button" id="addBlenderMcpBtn" type="button" hidden>添加 Blender MCP</button>
               <button class="button" id="newMcpBtn" type="button" disabled>新建连接</button>
             </div>
           </div>
@@ -851,7 +920,7 @@
           <div><dt>运行方式</dt><dd id="aboutRuntime">—</dd></div>
           <div><dt>操作系统</dt><dd id="aboutPlatform">—</dd></div>
           <div><dt>Python 版本</dt><dd id="aboutPython">—</dd></div>
-          <div><dt>Unity MCP</dt><dd id="aboutUnityTools">—</dd></div>
+          <div><dt>内置 MCP 工具</dt><dd id="aboutUnityTools">—</dd></div>
           <div class="about-fact-wide"><dt>数据目录</dt><dd id="aboutStorageRoot" class="copyable">—</dd></div>
           <div class="about-fact-wide" id="aboutLogRow" hidden><dt>运行日志</dt><dd id="aboutLogFile" class="copyable">—</dd></div>
         </dl>

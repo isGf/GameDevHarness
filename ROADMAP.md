@@ -1,6 +1,6 @@
 # GameDevHarness 技术路线与架构说明 (Technical Roadmap)
 
-**GameDevHarness**（原名 HarnessWK）是一个本地运行、透明可控的 **AI Agent 桌面工作台**，面向 **Unity 游戏开发、3D 建模资产流水线（规划中）与日常代码工程**，以独立 Agent 角色隔离和预览审批机制为核心。
+**GameDevHarness**（原名 HarnessWK）是一个本地运行、透明可控的 **AI Agent 桌面工作台**，面向 **Unity 游戏开发、Blender 3D 建模资产流水线与日常代码工程**，以独立 Agent 角色隔离和预览审批机制为核心。
 
 ---
 
@@ -55,10 +55,11 @@
 - [x] **31 个内置 Unity MCP 工具**：覆盖项目环境、资产检索与导入设置（`TextureImporter`/`ModelImporter` + 安全移动）、Console 增量拉取与清空、Hierarchy 折叠检索、Inspector 嵌套/数组展开、程序化选中与视口聚焦、场景/Prefab Mode 管理、组件挂载与丰富字段批量编辑（`Color`/`Vector`/`LayerMask`/数组/精确 `object_id` 引用）、材质与 Shader、Prefab 覆盖管理、uGUI/TMP 组合搭建与事件绑定、Play Mode、Test Runner、`[MenuItem]` 与多视角/子窗口截图。
 - [x] **0 Token 本地体检与自动日志**：丢失脚本/断链扫描、`.meta` GUID 引用反查、`GameDevHarness_WorkLog.md` 自动维护。
 
-### Phase 3：3D 建模协作与多 DCC 扩展（规划中）
-- [ ] **通用外部编辑器桥接抽象**：将右侧工具面板与状态胶囊从 Unity 专用抽象为可扩展槽位，支持 Unity 与 Blender 同台协作。
-- [ ] **Blender 建模协作 MVP**：轻量本地 Blender Add-on + 命名管道/本地中继、场景与网格健康体检、2×2 四视角视觉自检闭环、受审批的参数化 `bpy` 脚本执行（带 `Ctrl+Z` Undo 快照）、高频网格规范化修复与 Unity FBX/GLB 规范导出。
-- [ ] **Unity + Blender 跨 Agent 资产流水线**：Blender 建模助手出模/修资产并导出至 `Assets/Models/` → Unity 开发助手用 `unity_asset_import` / `unity_material` 自动装配进场景。
+### Phase 3：Blender 3D 建模协作与多 DCC 扩展（MVP 已完成）
+- [x] **Unity + Blender 并存协作架构**：右侧工具面板与顶部状态胶囊支持 Unity 与 Blender 同台并存；单个 Agent 可同时授权 Unity MCP + Blender MCP，也可使用「Blender 建模助手」模板独立建模。
+- [x] **Blender 建模协作 MVP**：自包含 Blender 4.2–5.2+ Add-on（一键自动扫描/安装/启用）+ 本地 TCP 桥接 + STDIO MCP Relay，提供 11 个高内聚工具（场景与对象检查、0 Token 网格健康体检、带 `Ctrl+Z` Undo 快照的参数化 `bpy` 脚本执行、一键缩放/法线/底部原点/Smart UV 规范化修复、Principled PBR 材质与贴图节点装配、2×2 四视角 Eevee 视觉自检闭环、Unity 坐标系 FBX/GLB 导出与资产导入）。
+- [x] **Unity + Blender 跨工具资产流水线**：Blender 建模/修模并直接导出至 Unity 工作区 `Assets/` 目录，配合 `unity_refresh` / `unity_asset_import` / `unity_material` 无缝入场。
+- [ ] **进阶 3D 流水线扩展（后续）**：绑定/权重/动画片段导出、高模烘焙贴图（Normal / AO）与场景级多物件布局预设。
 
 ### 长期演进待办
 - [ ] **文件改动安全回退**：撤销某次 Agent 改动时保留用户后续手动修改。

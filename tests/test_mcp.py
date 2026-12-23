@@ -181,7 +181,7 @@ def test_unity_relay_batch1_tools_validation(monkeypatch, tmp_path):
     monkeypatch.setattr(unity_relay, "exchange", lambda project, name, args: calls.append((name, args)) or {})
 
     # unity_refresh
-    res = unity_relay.respond("tools/call", {"name": "unity_refresh", "arguments": {}}, tmp_path)
+    res = unity_relay.respond("tools/call", {"name": "unity_refresh", "arguments": {"wait_for_compile": False}}, tmp_path)
     assert not res.get("isError")
     assert calls[-1] == ("unity_refresh", {})
 

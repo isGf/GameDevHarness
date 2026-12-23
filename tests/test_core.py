@@ -1336,14 +1336,17 @@ def test_desktop_agents_isolate_runtime_and_restore_local_sessions(tmp_path, mon
             initial = ws.receive_json()
             assert initial["agent_id"] == ""
             assert initial["workspace"] == ""
-            assert initial["skill_pool"] == ["gamedevharness-support", "unity-development"]
+            assert initial["skill_pool"] == ["blender-modeling", "gamedevharness-support", "unity-development"]
+            blender_description = initial["skill_pool_descriptions"]["blender-modeling"]
+            assert "Blender" in blender_description
             support_description = initial["skill_pool_descriptions"]["gamedevharness-support"]
             assert "GameDevHarness" in support_description
             unity_description = initial["skill_pool_descriptions"]["unity-development"]
             assert "Unity" in unity_description
-            pool_names = ["agent-only", "gamedevharness-support", "unity-development"]
+            pool_names = ["agent-only", "blender-modeling", "gamedevharness-support", "unity-development"]
             pool_descriptions = {
                 "agent-only": "A private skill for this Agent.",
+                "blender-modeling": blender_description,
                 "gamedevharness-support": support_description,
                 "unity-development": unity_description,
             }
@@ -2584,6 +2587,7 @@ def test_create_agent_unity_preset_installs_skill_and_mcp(tmp_path: Path) -> Non
                 "write_files": "allow",
                 "shell": "allow",
                 "unity_edits": "allow",
+                "blender_edits": "ask",
             }
             if os.name == "nt":
                 from harness.mcp.config import load_mcp_config
@@ -3682,6 +3686,222 @@ def test_desktop_full_auto_approves_pending_and_subsequent_tools_and_allows_live
             # Legacy AgentPermissions JSON without unity_edits loads cleanly with default 'ask'
             legacy_perms = AgentPermissions.model_validate({"read_files": True, "write_files": "ask", "shell": "deny"})
             assert legacy_perms.unity_edits == "ask"
+
+
+@pytest.mark.asyncio
+async def test_smart_auto_compact_cap_and_mid_run_steering(tmp_path):
+    from pydantic import BaseModel
+
+    from harness.core.types import SteeringMessageEvent
+    from harness.desktop.runtime import AUTO_COMPACT_MAX_TOKENS, auto_compact_trigger_tokens
+
+    assert auto_compact_trigger_tokens(1_000_000) == AUTO_COMPACT_MAX_TOKENS
+    assert auto_compact_trigger_tokens(256_000) == AUTO_COMPACT_MAX_TOKENS
+    assert auto_compact_trigger_tokens(128_000) == int(128_000 * 0.95)
+    assert auto_compact_trigger_tokens(4096) == int(4096 * 0.95)
+
+    class PingArgs(BaseModel):
+        n: int
+
+    registry = ToolRegistry()
+
+    @registry.register("ping_tool", "Ping", PingArgs, "read")
+    def ping_tool(args: PingArgs) -> str:
+        return f"pong-{args.n}"
+
+    steering_queue: list[tuple[str, list]] = []
+
+    class SteerableProvider(ModelProvider):
+        def __init__(self) -> None:
+            super().__init__(model="mock-steer")
+            self.calls = 0
+
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            self.calls += 1
+            if self.calls == 1:
+                steering_queue.append(("改为方案B，不要继续方案A", []))
+                return ModelResponse(
+                    tool_calls=[ToolCall(id="c1", name="ping_tool", arguments={"n": 1})],
+                    usage=Usage(input_tokens=1200, output_tokens=20, total_tokens=1220),
+                )
+            user_texts = [m.content for m in messages if m.role == "user"]
+            assert any("改为方案B" in t for t in user_texts), user_texts
+            return ModelResponse(
+                content="已切到方案B并完成。",
+                usage=Usage(input_tokens=1500, output_tokens=30, total_tokens=1530),
+            )
+
+    loop = AgentLoop(
+        provider=SteerableProvider(),
+        context=ContextManager(system_prompt="sys", input_budget=64_000),
+        registry=registry,
+        policy=SafetyPolicy(workspace_root=tmp_path, auto_approve_write=True),
+        max_turns=5,
+        steering_provider=lambda: steering_queue.pop(0) if steering_queue else None,
+    )
+    events = [ev async for ev in loop.run("按方案A做")]
+    steered = [ev for ev in events if isinstance(ev, SteeringMessageEvent)]
+    assert len(steered) == 1 and "改为方案B" in steered[0].text
+    assert any(isinstance(ev, RunCompleteEvent) and "方案B" in ev.final_text for ev in events)
+
+
+def test_unity_refresh_waits_for_compile_and_returns_errors(tmp_path, monkeypatch):
+    from harness.mcp import unity_relay
+
+    calls = []
+
+    def fake_exchange(project, op, args):
+        calls.append(op)
+        if op == "unity_refresh":
+            return {"refreshed": True, "compiling": True}
+        if len(calls) == 2:
+            return {"compiling": True, "updating": False, "entries": []}
+        return {
+            "compiling": False,
+            "updating": False,
+            "last_compilation": "failed",
+            "compilation_errors": 1,
+            "compilation_warnings": 0,
+            "next_cursor": 42,
+            "entries": [{"level": "error", "message": "CS1002 ; expected"}],
+        }
+
+    monkeypatch.setattr(unity_relay, "exchange", fake_exchange)
+    monkeypatch.setattr(unity_relay.time, "sleep", lambda _s: None)
+    resp = unity_relay.respond("tools/call", {"name": "unity_refresh", "arguments": {}}, tmp_path)
+    assert not resp.get("isError"), resp
+    payload = json.loads(resp["content"][0]["text"])
+    assert payload["waited_for_compile"] is True
+    assert payload["compiling"] is False
+    assert payload["compilation_errors"] == 1
+    assert payload["recent_errors"][0]["message"] == "CS1002 ; expected"
+
+
+def test_desktop_realtime_context_status_and_message_timestamps(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    class TimedProvider(ModelProvider):
+        def __init__(self) -> None:
+            super().__init__(model="mock-ts")
+            self.n = 0
+
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            self.n += 1
+            if self.n == 1:
+                return ModelResponse(
+                    tool_calls=[ToolCall(id="tc1", name="list_dir", arguments={})],
+                    usage=Usage(input_tokens=4321, output_tokens=18, total_tokens=4339),
+                )
+            return ModelResponse(
+                content="收到，已处理。",
+                usage=Usage(input_tokens=4500, output_tokens=20, total_tokens=4520),
+            )
+
+    monkeypatch.setattr(server, "create_provider", lambda **_: TimedProvider())
+    with TestClient(server.create_app(default_workspace=tmp_path), base_url="http://localhost") as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            ws.send_json({"type": "set_workspace", "workspace": str(tmp_path)})
+            ws.receive_json()
+            ws.send_json({"type": "user_message", "text": "你好", "checkpoint_updates": True})
+            events = []
+            while True:
+                ev = ws.receive_json()
+                events.append(ev)
+                if ev["type"] == "run_complete":
+                    break
+            tc_ev = next(e for e in events if e["type"] == "tool_call")
+            assert tc_ev["context_status"]["used_tokens"] >= 4321
+            assert tc_ev.get("ts")
+            tr_ev = next(e for e in events if e["type"] == "tool_result")
+            assert tr_ev["context_status"]["used_tokens"] >= 4321
+            cp = next(e for e in events if e["type"] == "checkpoint_started")
+            assert cp["message"].get("ts")
+            rc = events[-1]
+            assert rc.get("ts")
+            assert rc["context_status"]["used_tokens"] >= 4500
+
+
+def test_recall_message_truncates_history_and_restores_draft(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+    from harness.desktop.runtime import recall_session_message
+    from harness.desktop.sessions import Session
+
+    # Unit check with synthetic screenshot user message in messages
+    sess = Session(
+        provider="openai",
+        model="mock",
+        messages=[
+            Message(role="user", content="第一条消息"),
+            Message(role="assistant", content="第一条回复"),
+            Message(role="user", content="[Unity Game View 截图]"),  # synthetic capture message not in transcript
+            Message(role="user", content="第二条消息"),
+            Message(role="assistant", content="第二条回复"),
+        ],
+        transcript=[
+            {"type": "user_message", "text": "第一条消息"},
+            {"type": "text_delta", "text": "第一条回复"},
+            {"type": "run_complete", "turns": 1, "total_tokens": 10},
+            {"type": "user_message", "text": "第二条消息", "skills": ["unity-development"]},
+            {"type": "text_delta", "text": "第二条回复"},
+            {"type": "run_complete", "turns": 1, "total_tokens": 10},
+        ],
+    )
+    updated, draft = recall_session_message(sess, user_index=1)
+    assert draft["text"] == "第二条消息"
+    assert draft["skills"] == ["unity-development"]
+    assert len(updated.messages) == 3
+    assert [e["type"] for e in updated.transcript] == ["user_message", "text_delta", "run_complete"]
+
+    # Recall before compaction is rejected
+    compacted = sess.model_copy(update={
+        "transcript": [
+            {"type": "user_message", "text": "旧消息"},
+            {"type": "context_compacted", "before_tokens": 1000, "after_tokens": 100, "summary": "摘要"},
+            {"type": "user_message", "text": "新消息"},
+        ],
+        "messages": [
+            Message(role="user", content="[历史对话压缩摘要]\n\n摘要"),
+            Message(role="assistant", content="已了解"),
+            Message(role="user", content="新消息"),
+        ],
+    })
+    with pytest.raises(ValueError, match="上下文压缩"):
+        recall_session_message(compacted, user_index=0)
+    ok_after, draft_after = recall_session_message(compacted, user_index=1)
+    assert draft_after["text"] == "新消息"
+    assert len(ok_after.messages) == 2
+
+    # End-to-end WebSocket recall_message test
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    class EchoProvider(ModelProvider):
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            return ModelResponse(content="回复：" + messages[-1].content)
+
+    monkeypatch.setattr(server, "create_provider", lambda **_: EchoProvider(model="mock-recall"))
+    with TestClient(server.create_app(default_workspace=tmp_path), base_url="http://localhost") as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+            for msg_text in ("第一问", "第二问"):
+                ws.send_json({"type": "user_message", "text": msg_text, "checkpoint_updates": True})
+                while ws.receive_json()["type"] != "run_complete":
+                    pass
+
+            ws.send_json({"type": "recall_message", "user_index": 1})
+            sess_info = ws.receive_json()
+            assert sess_info["type"] == "session_info"
+            user_events = [e for e in sess_info["transcript"] if e["type"] == "user_message"]
+            assert [e["text"] for e in user_events] == ["第一问"]
+            recalled = ws.receive_json()
+            assert recalled["type"] == "message_recalled"
+            assert recalled["text"] == "第二问"
+
+
 
 
 

@@ -25,6 +25,7 @@ from harness.desktop.runtime import (
     resolve_chat_link_target,
     valid_local_origin,
 )
+from harness.desktop.blender_mcp import BLENDER_MCP_ID, blender_connection
 from harness.desktop.sessions import AppearancePreferences
 from harness.desktop.unity_mcp import UNITY_MCP_ID, unity_connection
 from harness.mcp.client import McpError
@@ -71,9 +72,13 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
                 pass
             elif action == "add_unity" and os.name == "nt":
                 ctx.add_unity_connection(configs)
+            elif action == "add_blender":
+                ctx.add_blender_connection(configs)
             elif action == "save":
                 if connection_id == UNITY_MCP_ID:
                     raise ValueError("Unity MCP 使用内置连接。")
+                if connection_id == BLENDER_MCP_ID:
+                    raise ValueError("Blender MCP 使用内置连接。")
                 settings = McpConnection.model_validate(payload.get("connection"))
                 if any(
                     item.id != connection_id and item.name.casefold() == settings.name.casefold()
@@ -100,6 +105,8 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
             elif action == "test" and existing:
                 if connection_id == UNITY_MCP_ID:
                     await discover_tools(unity_connection())
+                elif connection_id == BLENDER_MCP_ID:
+                    await discover_tools(blender_connection())
                 else:
                     server_name, tools = await discover_tools(existing)
                     configs = load_mcp_config(ctx.mcp_path)
@@ -114,11 +121,15 @@ def register_http_routes(app: FastAPI, ctx: DesktopContext) -> None:
                 raise ValueError("无效的 MCP 操作。")
             if UNITY_MCP_ID in configs:
                 configs[UNITY_MCP_ID] = unity_connection()
+            if BLENDER_MCP_ID in configs:
+                configs[BLENDER_MCP_ID] = blender_connection()
             return JSONResponse({
                 "connections": [config.model_dump() for config in configs.values()],
                 "config_path": str(ctx.mcp_path),
                 "unity_available": os.name == "nt",
                 "unity_id": UNITY_MCP_ID,
+                "blender_available": True,
+                "blender_id": BLENDER_MCP_ID,
             })
         except ValidationError as exc:
             error = exc.errors(include_input=False)[0]["msg"].removeprefix("Value error, ")

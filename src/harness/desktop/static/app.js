@@ -136,8 +136,8 @@ const reviewDiff = byId("reviewDiff");
 let reviewRequestId = 0;
 const traceBtn = byId("traceBtn");
 const tracePanel = byId("tracePanel");
-const unityPanelBtn = byId("unityPanelBtn");
 const unityPanel = byId("unityPanel");
+const blenderPanel = byId("blenderPanel");
 const traceRun = byId("traceRun");
 const traceSummary = byId("traceSummary");
 const traceSkills = byId("traceSkills");
@@ -166,6 +166,9 @@ const toggleRailBtn = byId("toggleRailBtn");
 const permissionPill = byId("permissionPill");
 const unityStatusPill = byId("unityStatusPill");
 const unityUpdateBadge = byId("unityUpdateBadge");
+const blenderStatusPill = byId("blenderStatusPill");
+let blenderLiveConnected = false;
+let blenderLaunchPollTimer = 0;
 const scrollBottomBtn = byId("scrollBottomBtn");
 const removeAgentDialog = byId("removeAgentDialog");
 const removeAgentForm = byId("removeAgentForm");
@@ -201,6 +204,8 @@ let activeThinking = null;
 let activeToolGroup = null;
 let queuedDraft = null;
 let completedRunCount = 0;
+let renderedUserMessageCount = 0;
+let pendingRecallUserIndex = null;
 let requiredBudget = null;
 let taskLimitReached = false;
 let lastTask = null;
@@ -221,6 +226,7 @@ const availableDuringRun = new Set([
   "inspect_agent", "save_agent", "save_agent_mcp", "install_pool_skill", "open_skill_directory",
   "open_session", "new_session", "select_agent", "create_agent", "rename_session", "delete_session", "fork_session",
   "open_unity_worklog", "check_unity_connection", "audit_unity_missing", "find_unity_references",
+  "check_blender_connection", "audit_blender_mesh", "install_blender_plugin", "launch_blender",
   "set_full_auto",
 ]);
 const permissionMenu = byId("permissionMenu");
@@ -360,6 +366,8 @@ function updateControls() {
   const sendBtnLabel = byId("sendBtnLabel");
   sendBtn.hidden = running && !hasDraft;
   sendBtn.disabled = running ? !canQueue : (unavailable || Boolean(attachmentRead));
+  const steerQueuedBtn = byId("steerQueuedBtn");
+  if (steerQueuedBtn) steerQueuedBtn.disabled = !ready || Boolean(pending);
   if (sendBtnLabel) sendBtnLabel.textContent = running ? "排队" : "发送";
   sendBtn.title = running ? "将消息加入队列，本轮结束后自动发送" : "发送消息（Enter）";
   attachBtn.disabled = unavailable || Boolean(attachmentRead);
@@ -389,9 +397,29 @@ function updateControls() {
   if (agentSelect.disabled && agentMenu.matches(":popover-open")) agentMenu.hidePopover();
   createAgentBtn.disabled = agentSettingsBtn.disabled = workspaceButton.disabled = unavailable;
   const isUnityWorkspace = isCurrentUnityWorkspace();
-  unityPanelBtn.hidden = !isUnityWorkspace;
-  unityPanelBtn.disabled = !ready;
+  unityStatusPill.disabled = !ready;
   if (!isUnityWorkspace && !unityPanel.hidden) setUnityPanelOpen(false);
+  const showBlender = shouldShowBlenderUi();
+  blenderStatusPill.disabled = !ready;
+  if (!showBlender && !blenderPanel.hidden) setBlenderPanelOpen(false);
+  const installBlenderBtn = byId("installBlenderPluginBtn");
+  if (installBlenderBtn) {
+    const bStatus = modelState?.blender_plugin?.status || "";
+    const bUpdate = bStatus === "update_available";
+    const launchBtn = byId("launchBlenderBtn");
+    if (launchBtn) {
+      launchBtn.hidden = blenderLiveConnected;
+      launchBtn.disabled = unavailable;
+    }
+    installBlenderBtn.disabled = unavailable;
+    installBlenderBtn.textContent = modelState?.agent
+      ? (bUpdate ? "更新 Blender MCP" : "安装 Blender MCP")
+      : (bUpdate ? "更新 Blender 插件" : "安装 Blender 插件");
+    installBlenderBtn.classList.toggle("warn-btn", bUpdate);
+    byId("checkBlenderConnectionBtn").disabled = unavailable;
+    byId("auditBlenderMeshBtn").disabled = unavailable;
+    byId("chooseBlenderExeBtn").disabled = unavailable;
+  }
   const installUnityPluginBtn = byId("installUnityPluginBtn");
   installUnityPluginBtn.disabled = unavailable || running || !isUnityWorkspace;
   byId("checkUnityConnectionBtn").disabled = unavailable || !isUnityWorkspace;
@@ -443,7 +471,7 @@ function updateControls() {
       else if (["本轮结束后可压缩", "至少 2 轮对话后可压缩"].includes(compactStatusEl.textContent)) compactStatusEl.textContent = "";
     }
   }
-  for (const btn of stream.querySelectorAll(".fork-turn-btn")) btn.disabled = unavailable || running;
+  for (const btn of stream.querySelectorAll(".fork-turn-btn, .recall-msg-btn")) btn.disabled = unavailable || running;
   deleteProfileBtn.disabled = applyConfigBtn.disabled || !profileSelect.value;
   autoApproveCheck.disabled = applyPermissionsBtn.disabled;
   currentModel.disabled = !ready || running || Boolean(pending);
@@ -487,6 +515,10 @@ function requestSession(message) {
   if (pending === "open_unity_worklog") setUnityPanelStatus("unityWorklogStatus", "正在定位开发日志…", false);
   if (pending === "audit_unity_missing") setUnityPanelStatus("unityAuditSummary", "正在扫描缺失脚本与引用…", false);
   if (pending === "find_unity_references") setUnityPanelStatus("unityRefsSummary", "正在扫描 GUID 引用…", false);
+  if (pending === "install_blender_plugin") setBlenderActionStatus("正在安装并启用 Blender 插件…", false);
+  if (pending === "launch_blender") setBlenderActionStatus("正在启动 Blender…", false);
+  if (pending === "check_blender_connection") setBlenderActionStatus("正在检测 Blender 连接…", false);
+  if (pending === "audit_blender_mesh") setUnityPanelStatus("blenderAuditSummary", "正在扫描 Blender 场景网格…", false);
   if (localDialogs[pending] === agentSettings) {
     const progress = {
       import_agent_skill: "正在安装技能…",
@@ -520,6 +552,21 @@ function setUnityPanelStatus(id, message, error = false) {
 function setUnityActionStatus(message, error = false, detail = "") {
   setUnityPanelStatus("unityActionStatus", message, error);
   const details = byId("unityStatusDetails");
+  if (detail) {
+    details.querySelector("summary").textContent = "详情";
+    details.querySelector("span").textContent = detail;
+    details.hidden = false;
+  } else {
+    details.open = false;
+    details.hidden = true;
+    details.querySelector("span").textContent = "";
+  }
+}
+
+function setBlenderActionStatus(message, error = false, detail = "") {
+  setUnityPanelStatus("blenderActionStatus", message, error);
+  const details = byId("blenderStatusDetails");
+  if (!details) return;
   if (detail) {
     details.querySelector("summary").textContent = "详情";
     details.querySelector("span").textContent = detail;
@@ -588,6 +635,10 @@ function renderPermissionPill(data = modelState) {
   let isAllAutoByConfig = false;
   if (data.agent?.permissions) {
     const p = data.agent.permissions;
+    const grants = data.agent.mcp_tools || {};
+    const hasUnityMcp = Boolean(unityMcpId ? grants[unityMcpId]?.length : Object.values(grants).some(list => list?.some(t => t.startsWith("unity_"))));
+    const bId = data.blender_mcp_id || blenderMcpId;
+    const hasBlenderMcp = Boolean(bId ? grants[bId]?.length : Object.values(grants).some(list => list?.some(t => t.startsWith("blender_"))));
     const parts = [];
     if (p.read_files) parts.push("读");
     if (p.write_files === "allow") parts.push("写自动");
@@ -595,8 +646,13 @@ function renderPermissionPill(data = modelState) {
     if (p.shell === "allow") parts.push("Shell 自动");
     else if (p.shell === "ask") parts.push("Shell 审批");
     if (p.unity_edits === "allow") parts.push("Unity 自动");
+    if (p.blender_edits === "allow") parts.push("Blender 自动");
     summary = parts.length ? parts.join(" · ") : "纯对话";
-    isAllAutoByConfig = (p.write_files !== "ask") && (p.shell !== "ask") && (p.unity_edits === "allow");
+    const unityAutoOk = !hasUnityMcp || p.unity_edits === "allow";
+    const blenderAutoOk = !hasBlenderMcp || p.blender_edits === "allow";
+    isAllAutoByConfig = (p.write_files !== "ask") && (p.shell !== "ask") && unityAutoOk && blenderAutoOk && (
+      hasUnityMcp || hasBlenderMcp || p.unity_edits === "allow" || p.blender_edits === "allow"
+    );
   } else {
     const auto = Boolean(data.auto_approve);
     summary = auto ? "自动批准写入/命令" : "写入/命令需确认";
@@ -917,11 +973,74 @@ function attachUserBubbleCollapse(bubble, content, text) {
   bubble.append(btn);
 }
 
-function userMessage(text, skills = [], attachments = []) {
+function formatMessageTime(ts) {
+  if (!ts) return null;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return null;
+  const pad = n => String(n).padStart(2, "0");
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  const hms = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const md = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return {
+    label: sameDay ? hms : `${md} ${pad(d.getHours())}:${pad(d.getMinutes())}`,
+    full: `${d.getFullYear()}-${md} ${hms}`,
+  };
+}
+
+function makeTimeEl(ts) {
+  const info = formatMessageTime(ts);
+  if (!info) return null;
+  const el = element("time", "entry-time", info.label);
+  el.dateTime = ts;
+  el.title = info.full;
+  return el;
+}
+
+function setEntryTime(article, ts) {
+  if (!article || !ts) return;
+  const head = article.querySelector(":scope > .entry-head");
+  if (!head) return;
+  const existing = head.querySelector(":scope > .entry-time");
+  const info = formatMessageTime(ts);
+  if (!info) return;
+  if (existing) {
+    existing.textContent = info.label;
+    existing.dateTime = ts;
+    existing.title = info.full;
+    return;
+  }
+  const el = element("time", "entry-time", info.label);
+  el.dateTime = ts;
+  el.title = info.full;
+  head.append(el);
+}
+
+function userMessage(text, skills = [], attachments = [], ts = "", steered = false, userIndex = null) {
   const message = entry("user", "", () => text);
-  if (!text) {
-    const foot = message.querySelector(":scope > .entry-foot");
+  const foot = message.querySelector(":scope > .entry-foot");
+  const actions = foot?.querySelector(".entry-foot-actions");
+  if (!text && !ts && !steered && userIndex === null) {
     if (foot) foot.hidden = true;
+  } else if (foot) {
+    if (!text && actions) {
+      const copyBtn = actions.querySelector(".copy-button");
+      if (copyBtn) copyBtn.hidden = true;
+    }
+    if (userIndex !== null && actions) {
+      const recallBtn = element("button", "button quiet copy-button recall-msg-btn", "撤回");
+      recallBtn.type = "button";
+      recallBtn.dataset.userIndex = String(userIndex);
+      recallBtn.title = "撤回此消息及之后的回复，并将原内容放回输入框";
+      recallBtn.disabled = !ready || running || Boolean(pending);
+      recallBtn.onclick = () => openRecallDialog(userIndex);
+      actions.append(recallBtn);
+    }
+    if (steered) foot.append(element("span", "entry-steered-badge", "纠偏"));
+    const timeEl = makeTimeEl(ts);
+    if (timeEl) foot.append(timeEl);
   }
   if (skills.length) {
     const chips = element("div", "skill-chips");
@@ -1022,13 +1141,19 @@ byId("historyActionForm").onsubmit = event => {
   requestSession({type: form.dataset.action, id: form.dataset.sessionId, title: byId("historyTitleInput").value});
 };
 
-function assistantEntry() {
+function assistantEntry(ts = "") {
   if (!assistant) {
     const parts = [];
-    assistant = { article: entry("assistant", "GameDevHarness", () => {
+    const article = entry("assistant", "GameDevHarness", () => {
       flushText();
       return parts.map(part => part.text).join("\n\n");
-    }), parts };
+    });
+    const effectiveTs = ts || (replaying ? "" : new Date().toISOString());
+    if (effectiveTs) setEntryTime(article, effectiveTs);
+    assistant = { article, parts, ts: effectiveTs };
+  } else if (ts && !assistant.ts) {
+    assistant.ts = ts;
+    setEntryTime(assistant.article, ts);
   }
   return assistant;
 }
@@ -1060,7 +1185,7 @@ function clearLiveActivity() {
 
 function setLiveActivity(phase, label, { resetTimer = false } = {}) {
   if (replaying) return;
-  const article = assistantEntry().article;
+  const article = assistantEntry(data.ts || "").article;
   if (!liveActivity || liveActivity.el.parentElement !== article) {
     clearLiveActivity();
     const el = element("div", "live-activity");
@@ -1138,7 +1263,7 @@ function collapseThinking(done = true) {
 
 function appendThinking(chunk) {
   if (replaying || !chunk) return;
-  const article = assistantEntry().article;
+  const article = assistantEntry(data.ts || "").article;
   if (!activeThinking || activeThinking.card.parentElement !== article) {
     const card = element("details", "thinking-card");
     card.open = true;
@@ -1324,6 +1449,21 @@ stream.addEventListener("click", event => {
   }
 });
 
+function closePreviousAssistantBlock() {
+  flushText();
+  clearLiveActivity();
+  collapseThinking(true);
+  if (assistant?.article) {
+    collapseAssistantTurnProcess(assistant.article);
+  }
+  activeToolGroup = null;
+  if (textPart) textPart.body.classList.remove("is-streaming");
+  for (const el of stream.querySelectorAll(".content.is-streaming")) el.classList.remove("is-streaming");
+  assistant = null;
+  textPart = null;
+  toolCards.clear();
+}
+
 function finishTurn() {
   flushText();
   clearLiveActivity();
@@ -1341,10 +1481,32 @@ function finishTurn() {
   if (!replaying) updateControls();
 }
 
+function openRecallDialog(userIndex) {
+  if (!ready || running || pending) return;
+  pendingRecallUserIndex = userIndex;
+  const dialog = byId("recallMessageDialog");
+  const isLatest = userIndex === renderedUserMessageCount - 1;
+  byId("recallMessageHint").textContent = isLatest
+    ? "将撤回此条消息及其 AI 回复，并把原内容放回输入框。已写入本地文件或 Unity/Blender 场景的改动不会自动回滚。"
+    : "将撤回此条消息及之后的所有对话轮次，并把该消息内容放回输入框。已写入本地文件或 Unity/Blender 场景的改动不会自动回滚。";
+  dialog.showModal();
+}
+
+byId("recallMessageForm").onsubmit = event => {
+  event.preventDefault();
+  const idx = pendingRecallUserIndex;
+  pendingRecallUserIndex = null;
+  byId("recallMessageDialog").close();
+  if (typeof idx === "number") {
+    requestSession({ type: "recall_message", user_index: idx });
+  }
+};
+
 function showTranscript(transcript) {
   finishTurn();
   conversationUsage = { total: 0, input: 0, output: 0, cached: 0, cacheInput: 0, calls: 0, reportedCalls: 0, legacyTotal: false, runs: [] };
   completedRunCount = 0;
+  renderedUserMessageCount = 0;
   cacheReviewData = null;
   stream.replaceChildren(emptyState);
   setEmptyState(true);
@@ -1354,6 +1516,16 @@ function showTranscript(transcript) {
   replaying = true;
   for (const event of transcript) handle(event);
   replaying = false;
+  // Hide recall buttons on messages before the latest context compaction
+  const cards = [...stream.querySelectorAll(".compact-card")];
+  if (cards.length) {
+    const lastCompact = cards[cards.length - 1];
+    for (const btn of stream.querySelectorAll(".recall-msg-btn")) {
+      if (btn.compareDocumentPosition(lastCompact) & Node.DOCUMENT_POSITION_FOLLOWING) {
+        btn.remove();
+      }
+    }
+  }
   renderChatDetails();
   refreshCacheReview();
   scrollLatest();
@@ -1705,6 +1877,17 @@ const TOOL_LABELS = {
   unity_ui_compose: "预览 UI 组合搭建",
   unity_asset_import: "Unity 资产导入与移动",
   unity_apply_edit: "应用 Unity 改动",
+  blender_scene_info: "读取 Blender 场景",
+  blender_inspect_object: "检查 Blender 对象",
+  blender_audit_mesh: "体检 Blender 网格",
+  blender_run_python: "执行 Blender 建模脚本",
+  blender_fix_mesh: "修复 Blender 网格",
+  blender_material: "编辑 Blender 材质",
+  blender_capture_view: "渲染 Blender 视角",
+  blender_import_asset: "导入外部 3D 资产",
+  blender_export_unity: "导出 Unity 资产",
+  blender_select_object: "选中 Blender 对象",
+  blender_file: "管理 Blender 工程",
 };
 
 function toolPresentation(data) {
@@ -1731,6 +1914,18 @@ function toolPresentation(data) {
     subject = [args.action, args.name || args.method_name].filter(Boolean).join(" · ");
   } else if (data.name === "unity_asset_import") {
     subject = [args.action, args.asset_path, args.destination_path].filter(Boolean).join(" · ");
+  } else if (data.name === "blender_capture_view") {
+    subject = args.view || "multi_angle";
+  } else if (data.name === "blender_material") {
+    subject = [args.action, args.name, Array.isArray(args.objects) ? args.objects.join("、") : ""].filter(Boolean).join(" · ");
+  } else if (data.name === "blender_export_unity") {
+    subject = [args.format || "fbx", args.output_path].filter(Boolean).join(" · ");
+  } else if (data.name === "blender_file") {
+    subject = [args.action, args.path].filter(Boolean).join(" · ");
+  } else if (data.name === "blender_run_python") {
+    subject = args.description || "";
+  } else if (data.name === "blender_fix_mesh") {
+    subject = Array.isArray(args.names) ? args.names.join("、") : "";
   }
   return { label: data.source || (Object.hasOwn(TOOL_LABELS, data.name) ? TOOL_LABELS[data.name] : data.name), subject: String(subject) };
 }
@@ -1746,6 +1941,7 @@ const READ_ONLY_TOOLS = new Set([
   "unity_selection", "unity_select_object", "unity_project_info", "unity_find_assets",
   "unity_console", "unity_hierarchy", "unity_inspector",
   "unity_audit_missing", "unity_find_references",
+  "blender_scene_info", "blender_inspect_object", "blender_audit_mesh", "blender_select_object",
 ]);
 const EDIT_TOOLS = new Set(["edit_file", "write_file"]);
 const READ_TOOL_CATEGORY = {
@@ -1754,6 +1950,7 @@ const READ_TOOL_CATEGORY = {
   unity_selection: "选中", unity_select_object: "定位", unity_project_info: "项目",
   unity_find_assets: "资产", unity_console: "Console", unity_hierarchy: "层级",
   unity_inspector: "属性", unity_audit_missing: "体检", unity_find_references: "引用",
+  blender_scene_info: "场景", blender_inspect_object: "对象", blender_audit_mesh: "体检", blender_select_object: "选中",
 };
 
 function shortFileName(subject) {
@@ -1937,7 +2134,7 @@ function openImageLightbox(itemsOrItem, index = 0) {
 
 function showAssistantImage(data) {
   if (!data?.url) return;
-  const article = assistantEntry().article;
+  const article = assistantEntry(data.ts || "").article;
   activeToolGroup = null;
   if (textPart) {
     textPart.body.classList.remove("is-streaming");
@@ -1978,7 +2175,12 @@ function showAssistantImage(data) {
   const badge = element("span", "media-zoom-badge");
   badge.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/></svg>`;
   btn.append(img, badge);
-  btn.onclick = () => openImageLightbox(grid._mediaItems, itemIndex);
+  btn.onclick = () => {
+    const parentGrid = card.parentElement;
+    const items = Array.isArray(parentGrid?._mediaItems) ? parentGrid._mediaItems : [data];
+    const idx = parentGrid ? [...parentGrid.children].indexOf(card) : itemIndex;
+    openImageLightbox(items, Math.max(0, idx));
+  };
 
   const meta = element("figcaption", "assistant-media-meta");
   const captionText = data.caption || data.name || "图片";
@@ -2005,7 +2207,7 @@ function showTool(data) {
     textPart = null;
   }
   collapseThinking(true);
-  const article = assistantEntry().article;
+  const article = assistantEntry(data.ts || "").article;
   const card = element("details", "tool-card");
   const summary = element("summary");
   const badge = element("span", "badge", "…");
@@ -2579,6 +2781,26 @@ function collapseAssistantTurnProcess(article) {
   const firstNode = processNodes[0];
   article.insertBefore(wrapper, firstNode);
   for (const node of processNodes) body.append(node);
+
+  // Merge adjacent assistant-media-grid blocks that were separated only by now-collapsed tool steps
+  let prevGrid = null;
+  for (const child of [...article.children]) {
+    if (child.classList.contains("assistant-media-grid")) {
+      if (prevGrid) {
+        if (!Array.isArray(prevGrid._mediaItems)) prevGrid._mediaItems = [];
+        if (Array.isArray(child._mediaItems)) prevGrid._mediaItems.push(...child._mediaItems);
+        for (const card of [...child.children]) prevGrid.append(card);
+        child.remove();
+      } else {
+        prevGrid = child;
+      }
+    } else if (
+      !child.classList.contains("live-activity")
+      && !child.classList.contains("turn-process-collapse")
+    ) {
+      prevGrid = null;
+    }
+  }
 }
 
 function handle(data) {
@@ -2639,6 +2861,18 @@ function handle(data) {
     }
     if (data.conversation_id !== sessionId) return;
   }
+  if (!replaying && data.context_status && modelState && data.type !== "session_info") {
+    modelState.context_status = data.context_status;
+    renderContextBoard(data.context_status);
+  }
+  if (!replaying && data.live_ttft_ms != null) {
+    const el = byId("speedLatestTtft");
+    if (el) el.textContent = formatLatency(data.live_ttft_ms);
+  }
+  if (!replaying && data.live_output_tps != null) {
+    const el = byId("speedLatestTps");
+    if (el) el.textContent = `${Number(data.live_output_tps).toFixed(1)} tok/s`;
+  }
   switch (data.type) {
     case "session_info": {
       const completedDialog = localDialogs[pending];
@@ -2689,7 +2923,9 @@ function handle(data) {
       renderChatSkills();
       renderAgents(data);
       renderWorkspace(data.workspace);
+      if (data.blender_mcp_id) blenderMcpId = data.blender_mcp_id;
       syncUnityStatusPill();
+      syncBlenderStatusPill();
       dataPath.textContent = data.data_path;
       renderAboutInfo(data.app_info);
       if (completedDialog?.open && completedDialog !== agentSettings) completedDialog.close();
@@ -2815,6 +3051,38 @@ function handle(data) {
       setUnityPanelStatus("unityWorklogStatus", "已在资源管理器中定位开发日志。", false);
       updateControls();
       break;
+    case "blender_status":
+      renderBlenderStatus(data);
+      break;
+    case "blender_plugin_installed":
+      pending = "";
+      if (modelState && data.plugin) modelState.blender_plugin = data.plugin;
+      setBlenderActionStatus(
+        data.note || "Blender 插件已安装",
+        false,
+        data.auto_enabled ? "" : (data.detail || ""),
+      );
+      renderBlenderPluginInfo(data.plugin);
+      updateControls();
+      requestBlenderStatus();
+      break;
+    case "blender_launched":
+      pending = "";
+      setBlenderActionStatus(`正在启动 Blender ${data.version || ""}，等待连接…`, false);
+      startBlenderLaunchPoll();
+      updateControls();
+      break;
+    case "blender_connection_checked":
+      pending = "";
+      setBlenderActionStatus(`Blender ${data.blender_version || ""} 连接正常`, false);
+      updateControls();
+      requestBlenderStatus();
+      break;
+    case "blender_audit_result":
+      pending = "";
+      renderBlenderAuditResult(data);
+      updateControls();
+      break;
     case "workspace_updated":
       modelState.workspace = data.workspace;
       if ("unity_plugin_status" in data) modelState.unity_plugin_status = data.unity_plugin_status;
@@ -2871,6 +3139,15 @@ function handle(data) {
       else if (pending === "find_unity_references") {
         setUnityPanelStatus("unityRefsSummary", data.error, true);
       }
+      else if (pending === "check_blender_connection" || pending === "install_blender_plugin" || pending === "launch_blender") {
+        const failLabel = pending === "check_blender_connection" ? "未连接到 Blender"
+          : pending === "launch_blender" ? "启动 Blender 失败"
+          : "安装/更新失败";
+        setBlenderActionStatus(failLabel, true, data.error);
+      }
+      else if (pending === "audit_blender_mesh") {
+        setUnityPanelStatus("blenderAuditSummary", data.error, true);
+      }
       else if (pending === "compact_conversation") {
         setCompactStatus(data.error, true);
       }
@@ -2898,26 +3175,81 @@ function handle(data) {
         if (running) setRunStatus("已开启全自动模式，正在继续执行…");
       }
       break;
-    case "user_message":
+    case "user_message": {
+      if (assistant?.article) closePreviousAssistantBlock();
       lastTask = data;
-      userMessage(data.text, data.skills, data.attachments);
+      const uIdx = renderedUserMessageCount++;
+      userMessage(data.text, data.skills, data.attachments, data.ts || "", Boolean(data.steered), uIdx);
+      if (!replaying && data.steered) {
+        liveTurn += 1;
+        setRunStatus("已切入纠偏指令，正在思考…");
+        setLiveActivity("thinking", "已切入纠偏指令，正在思考", { resetTimer: true });
+      }
+      break;
+    }
+    case "message_recalled": {
+      if (data.conversation_id && data.conversation_id !== sessionId) break;
+      promptInput.value = data.text || "";
+      selectedSkills.clear();
+      const installedSkills = modelState?.agent?.skills || [];
+      for (const s of data.skills || []) {
+        if (installedSkills.includes(s)) selectedSkills.add(s);
+      }
+      draftAttachments = (data.attachments || []).map(item => ({
+        ...item,
+        size: imageTypes.has(item.media_type)
+          ? Math.round((item.data || "").length * 3 / 4)
+          : new TextEncoder().encode(item.data || "").length,
+      }));
+      renderChatSkills();
+      renderDraftAttachments();
+      resizeComposer();
+      updateControls();
+      setRunStatus("已撤回消息，原内容已放回输入框");
+      promptInput.focus();
+      break;
+    }
+    case "steering_queued":
+      if (!replaying) {
+        setRunStatus("已接收纠偏，当前步骤完成后立即切入新方向…");
+        setLiveActivity("waiting", "已接收纠偏，当前步骤完成后切入", { resetTimer: false });
+      }
+      break;
+    case "context_status":
+      if (!replaying && data.context_status && modelState) {
+        modelState.context_status = data.context_status;
+        renderContextBoard(data.context_status);
+        if (data.ttft_ms != null) {
+          const el = byId("speedLatestTtft");
+          if (el) el.textContent = formatLatency(data.ttft_ms);
+        }
+        if (data.output_tps != null) {
+          const el = byId("speedLatestTps");
+          if (el) el.textContent = `${Number(data.output_tps).toFixed(1)} tok/s`;
+        }
+      }
       break;
     case "context_compacted": {
-      finishTurn();
+      closePreviousAssistantBlock();
+      if (!data.mid_run) finishTurn();
       setEmptyState(false);
       const card = element("details", "compact-card");
       const summary = element("summary");
       const before = formatCompactTokens(data.before_tokens || 0);
       const after = formatCompactTokens(data.after_tokens || 0);
       const prefix = data.mid_run
-        ? "任务中途已自动压缩早期上下文（达到 95% 上限）"
+        ? "任务中途已自动压缩早期上下文"
         : data.auto
-          ? "已自动压缩历史上下文（达到 95% 上限）"
+          ? "已自动压缩历史上下文"
           : "已压缩历史上下文";
       summary.append(makeChevronIcon(), element("span", "", `${prefix} · ${before} → ${after} tok（查看交接摘要）`));
+      const compactTime = makeTimeEl(data.ts || "");
+      if (compactTime) summary.append(compactTime);
       const body = element("div", "compact-card-body", data.summary || "");
       card.append(summary, body);
       stream.append(card);
+      // Remove recall buttons on messages prior to this compaction
+      for (const btn of stream.querySelectorAll(".recall-msg-btn")) btn.remove();
       if (!replaying && data.context_status && modelState) {
         modelState.context_status = data.context_status;
         renderContextBoard(data.context_status);
@@ -2935,6 +3267,7 @@ function handle(data) {
       }
       break;
     case "text_delta":
+      if (data.ts && !assistant) assistantEntry(data.ts);
       bufferedText += data.text;
       if (replaying) renderMarkdown(data.html, !data.live_tail);
       else {
@@ -2984,6 +3317,10 @@ function handle(data) {
       addConversationUsage(data);
       renderMarkdown(data.preceding_html);
       if (assistant) {
+        if (data.ts && !assistant.ts) {
+          assistant.ts = data.ts;
+          setEntryTime(assistant.article, data.ts);
+        }
         collapseAssistantTurnProcess(assistant.article);
         const foot = assistant.article.querySelector(":scope > .entry-foot");
         const footActions = foot?.querySelector(".entry-foot-actions");
@@ -3003,6 +3340,10 @@ function handle(data) {
         canResume = false;
         requiredBudget = null;
         taskLimitReached = false;
+        if (data.context_status && modelState) {
+          modelState.context_status = data.context_status;
+          renderContextBoard(data.context_status);
+        }
         updateControls();
         renderChatDetails();
         setRunStatus("本轮已保存");
@@ -3025,8 +3366,18 @@ function handle(data) {
     case "run_stopped":
       clearApprovalAlert();
       restoreInterruptedRun(data);
+      if (!replaying && data.context_status && modelState) {
+        modelState.context_status = data.context_status;
+        renderContextBoard(data.context_status);
+      }
       if (!replaying) { refreshFileReview(); refreshTraceReview(); refreshCacheReview(); }
-      setRunStatus(canResume ? "任务已暂停，断点已保存。" : "任务已停止。");
+      if (data.steered) {
+        running = true;
+        setRunStatus("已中断当前思考，正在按纠偏方向执行…");
+        updateControls();
+      } else {
+        setRunStatus(canResume ? "任务已暂停，断点已保存。" : "任务已停止。");
+      }
       break;
     case "checkpoint_started":
       sessionId = data.id;
@@ -3035,7 +3386,10 @@ function handle(data) {
         submittedDraft = false;
         submittedFromQueue = false;
         stream.querySelector(".run-notice")?.remove();
-        if (data.replaced_message) [...stream.querySelectorAll(".entry.user")].at(-1)?.remove();
+        if (data.replaced_message) {
+          [...stream.querySelectorAll(".entry.user")].at(-1)?.remove();
+          renderedUserMessageCount = Math.max(0, renderedUserMessageCount - 1);
+        }
         if (data.message) handle(data.message);
         if (fromComposer) {
           selectedSkills.clear();
@@ -3250,6 +3604,29 @@ function sendMessage(text) {
   }
   dispatchUserMessage(clean, skills, attachments, true);
 }
+
+function dispatchSteerMessage(clean, skills, attachments) {
+  if ((!clean && !attachments.length) || !ready || pending) return false;
+  if (!send({
+    type: "steer_run",
+    conversation_id: sessionId,
+    text: clean,
+    skills,
+    attachments,
+  })) return false;
+  submittedFromQueue = true;
+  setRunStatus("正在发送纠偏指令…");
+  updateControls();
+  return true;
+}
+
+byId("steerQueuedBtn").onclick = () => {
+  if (!queuedDraft || !ready || pending) return;
+  const draft = queuedDraft;
+  queuedDraft = null;
+  renderQueuedDraft();
+  dispatchSteerMessage(draft.text, draft.skills, draft.attachments);
+};
 
 byId("editQueuedBtn").onclick = () => {
   if (!queuedDraft) return;
@@ -3562,31 +3939,43 @@ agentMenu.addEventListener("beforetoggle", event => {
 });
 let selectedAgentPreset = "";
 let autoSuggestedAgentName = "";
-function suggestUnityAgentName() {
+function suggestPresetAgentName(base) {
   const existing = new Set((modelState?.agents || []).map(item => String(item.name || "").toLowerCase()));
-  if (!existing.has("unityagent")) return "UnityAgent";
+  if (!existing.has(base.toLowerCase())) return base;
   for (let i = 2; i < 100; i += 1) {
-    const candidate = "UnityAgent" + i;
+    const candidate = base + i;
     if (!existing.has(candidate.toLowerCase())) return candidate;
   }
-  return "UnityAgent";
+  return base;
 }
 function setAgentPreset(preset) {
-  selectedAgentPreset = preset === "unity" ? "unity" : "";
+  selectedAgentPreset = preset === "unity" || preset === "blender" ? preset : "";
   const nameInput = byId("agentName");
   const presetHint = byId("agentPresetHint");
   for (const card of byId("agentPresetGroup").querySelectorAll("[data-agent-preset]")) {
     card.setAttribute("aria-checked", String(card.dataset.agentPreset === selectedAgentPreset));
   }
-  presetHint.hidden = selectedAgentPreset !== "unity";
   if (selectedAgentPreset === "unity") {
+    presetHint.textContent = "创建后自动安装 unity-development 技能、注册并授权 Unity MCP（31 个工具），并默认开启自动批准权限";
+    presetHint.hidden = false;
     if (!nameInput.value.trim() || nameInput.value === autoSuggestedAgentName) {
-      autoSuggestedAgentName = suggestUnityAgentName();
+      autoSuggestedAgentName = suggestPresetAgentName("UnityAgent");
       nameInput.value = autoSuggestedAgentName;
     }
-  } else if (autoSuggestedAgentName && nameInput.value === autoSuggestedAgentName) {
-    nameInput.value = "";
-    autoSuggestedAgentName = "";
+  } else if (selectedAgentPreset === "blender") {
+    presetHint.textContent = "创建后自动安装 blender-modeling 技能、注册并授权 Blender MCP（11 个工具），并默认开启自动批准权限";
+    presetHint.hidden = false;
+    if (!nameInput.value.trim() || nameInput.value === autoSuggestedAgentName) {
+      autoSuggestedAgentName = suggestPresetAgentName("BlenderAgent");
+      nameInput.value = autoSuggestedAgentName;
+    }
+  } else {
+    presetHint.hidden = true;
+    presetHint.textContent = "";
+    if (autoSuggestedAgentName && nameInput.value === autoSuggestedAgentName) {
+      nameInput.value = "";
+      autoSuggestedAgentName = "";
+    }
   }
 }
 for (const card of byId("agentPresetGroup").querySelectorAll("[data-agent-preset]")) {
@@ -3766,6 +4155,166 @@ function requestUnityStatus() {
   send({ type: "unity_status" });
 }
 
+function hasBlenderMcpGrant() {
+  const grants = modelState?.agent?.mcp_tools;
+  if (!grants) return false;
+  const bId = modelState?.blender_mcp_id || blenderMcpId;
+  if (bId && grants[bId]?.length) return true;
+  return Object.values(grants).some(list => Array.isArray(list) && list.some(t => t.startsWith("blender_")));
+}
+
+function shouldShowBlenderUi() {
+  if (!modelState?.blender_available) return false;
+  if (hasBlenderMcpGrant() || blenderLiveConnected) return true;
+  if (isCurrentUnityWorkspace() || modelState?.agent) return false;
+  const status = modelState?.blender_plugin?.status;
+  return Boolean(status && status !== "not_found");
+}
+
+function stopBlenderLaunchPoll() {
+  if (blenderLaunchPollTimer) {
+    clearInterval(blenderLaunchPollTimer);
+    blenderLaunchPollTimer = 0;
+  }
+}
+
+function startBlenderLaunchPoll() {
+  stopBlenderLaunchPoll();
+  let attempts = 0;
+  blenderLaunchPollTimer = setInterval(() => {
+    attempts += 1;
+    if (blenderLiveConnected || attempts > 12) {
+      stopBlenderLaunchPoll();
+      return;
+    }
+    requestBlenderStatus();
+  }, 2000);
+}
+
+function renderBlenderPluginInfo(plugin = modelState?.blender_plugin) {
+  const pluginEl = byId("blenderPanelPluginState");
+  const verEl = byId("blenderPanelVersion");
+  if (!pluginEl) return;
+  const labels = {
+    up_to_date: "已是最新",
+    update_available: "有新版本",
+    not_installed: "未安装",
+    not_found: "未检测到 Blender",
+  };
+  pluginEl.textContent = labels[plugin?.status] || "—";
+  if (verEl && (!verEl.textContent || verEl.textContent === "—") && plugin?.primary_version) {
+    verEl.textContent = plugin.primary_version;
+  }
+  const exeInput = byId("blenderExeInput");
+  if (exeInput && !exeInput.value && plugin?.primary_executable) {
+    exeInput.placeholder = plugin.primary_executable;
+  }
+}
+
+function renderBlenderStatus(data) {
+  if (data?.plugin && modelState) modelState.blender_plugin = data.plugin;
+  const wasConnected = blenderLiveConnected;
+  blenderLiveConnected = Boolean(data?.connected);
+  if (blenderLiveConnected && !wasConnected && blenderLaunchPollTimer) {
+    stopBlenderLaunchPoll();
+    setBlenderActionStatus(`Blender ${data.blender_version || ""} 已连接`, false);
+  }
+  renderBlenderPluginInfo(data?.plugin || modelState?.blender_plugin);
+  const visible = shouldShowBlenderUi();
+  blenderStatusPill.hidden = !visible;
+  const launchBtn = byId("launchBlenderBtn");
+  if (launchBtn) launchBtn.hidden = blenderLiveConnected;
+  if (!visible) return;
+
+  blenderStatusPill.classList.remove("ok", "warn", "err", "accent");
+  const panelBadge = byId("blenderPanelStateBadge");
+  panelBadge.classList.remove("ok", "warn", "err", "accent");
+
+  if (!data?.connected) {
+    const installed = modelState?.blender_plugin?.status === "up_to_date" || modelState?.blender_plugin?.status === "update_available";
+    blenderStatusPill.textContent = installed ? "Blender 待启动" : "Blender 未装插件";
+    blenderStatusPill.title = installed
+      ? "Blender 尚未运行，点击打开面板可一键启动（平时不建模无需常驻）"
+      : "已检测到本机 Blender，点击打开面板一键安装插件";
+    panelBadge.textContent = installed ? "待启动" : "待安装";
+    if (!installed) {
+      blenderStatusPill.classList.add("warn");
+      panelBadge.classList.add("warn");
+    }
+    byId("blenderPanelFile").textContent = "—";
+    byId("blenderPanelMeshes").textContent = "—";
+    if (modelState?.blender_plugin?.primary_version) {
+      byId("blenderPanelVersion").textContent = modelState.blender_plugin.primary_version;
+    }
+    return;
+  }
+
+  const ver = data.blender_version || modelState?.blender_plugin?.primary_version || "";
+  if (ver) byId("blenderPanelVersion").textContent = ver;
+  const rawPath = String(data.filepath || "");
+  const fileName = rawPath ? rawPath.replace(/\\/g, "/").split("/").pop() : "未保存工程";
+  byId("blenderPanelFile").textContent = data.is_dirty ? `${fileName} *` : fileName;
+  const tris = Number(data.total_triangles || 0);
+  const trisText = tris >= 1000 ? `${(tris / 1000).toFixed(1)}k 面` : `${tris} 面`;
+  byId("blenderPanelMeshes").textContent = `${data.mesh_count || 0} 网格 · ${trisText}`;
+  blenderStatusPill.textContent = "Blender 已连接";
+  blenderStatusPill.classList.add("ok");
+  blenderStatusPill.title = `Blender ${ver} 已连接 · ${fileName}（点击打开右侧 Blender 工具面板）`;
+  panelBadge.textContent = "已连接";
+  panelBadge.classList.add("ok");
+}
+
+function renderBlenderAuditResult(data) {
+  const list = byId("blenderAuditList");
+  list.replaceChildren();
+  const errors = Number(data.error_count || 0);
+  const warnings = Number(data.warning_count || 0);
+  const scanned = Number(data.scanned_meshes || 0);
+  const tris = Number(data.total_triangles || 0);
+  if (errors === 0 && warnings === 0) {
+    setUnityPanelStatus("blenderAuditSummary", `全部通过（${scanned} 网格 · ${tris.toLocaleString()} 三角面）`, false);
+    list.hidden = true;
+    return;
+  }
+  setUnityPanelStatus(
+    "blenderAuditSummary",
+    `发现 ${errors} 项错误、${warnings} 项提醒（${scanned} 网格 · ${tris.toLocaleString()} 三角面）`,
+    errors > 0,
+  );
+  for (const item of data.issues || []) {
+    const li = element("li", "unity-result-item");
+    const head = element("div", "unity-result-head");
+    const sev = item.severity || "warn";
+    const badgeCls = sev === "error" ? "badge err" : sev === "info" ? "badge accent" : "badge warn";
+    const badgeText = sev === "error" ? "错误" : sev === "info" ? "提示" : "提醒";
+    head.append(
+      element("span", badgeCls, badgeText),
+      element("span", "unity-result-path", item.object || "场景"),
+    );
+    li.append(head, element("div", "unity-result-sub", item.detail || item.code || ""));
+    list.append(li);
+  }
+  list.hidden = false;
+}
+
+function requestBlenderStatus() {
+  if (!ready || !modelState?.blender_available) return;
+  send({ type: "blender_status" });
+}
+
+function syncBlenderStatusPill() {
+  renderStarters();
+  renderBlenderPluginInfo();
+  if (!shouldShowBlenderUi()) {
+    blenderStatusPill.hidden = true;
+    if (!blenderPanel.hidden) setBlenderPanelOpen(false);
+    // Still probe once silently in case Blender is already running
+    requestBlenderStatus();
+    return;
+  }
+  requestBlenderStatus();
+}
+
 const DEFAULT_STARTERS = [
   {
     title: "了解项目结构",
@@ -3802,9 +4351,29 @@ const UNITY_STARTERS = [
   },
 ];
 
+const BLENDER_STARTERS = [
+  {
+    title: "生成硬表面 3D 道具",
+    desc: "编写建模脚本、配置 PBR 材质并渲染四视角自检",
+    prompt: "请在 Blender 中生成一个精细的中世纪木桶道具（含弧形木板、上下铁箍、铆钉和分层 PBR 材质），完成后渲染四视角图供我核对。",
+  },
+  {
+    title: "体检当前场景网格",
+    desc: "检查未应用缩放、法线倒置、N-gon 与 UV 缺失",
+    prompt: "请先查看当前 Blender 场景信息并执行网格健康体检，列出所有缩放、法线、N-gon、UV 和面数问题，并给出修复建议。",
+  },
+  {
+    title: "规范化并导出 Unity FBX",
+    desc: "应用变换、对齐底部中心原点并导出游戏引擎可用资产",
+    prompt: "请检查当前 Blender 场景中的网格，自动修复变换、法线、底部中心原点与 UV，然后以 Unity 坐标规范导出 FBX 文件。",
+  },
+];
+
 function renderStarters() {
   const buttons = document.querySelectorAll(".starter-list .starter");
-  const presets = isCurrentUnityWorkspace() ? UNITY_STARTERS : DEFAULT_STARTERS;
+  const presets = isCurrentUnityWorkspace()
+    ? UNITY_STARTERS
+    : (hasBlenderMcpGrant() ? BLENDER_STARTERS : DEFAULT_STARTERS);
   buttons.forEach((button, index) => {
     const preset = presets[index];
     if (!preset) return;
@@ -3829,10 +4398,12 @@ function syncUnityStatusPill() {
 }
 
 workspaceButton.onclick = openWorkspaceDialog;
-unityStatusPill.onclick = () => setUnityPanelOpen(true);
+unityStatusPill.onclick = () => setUnityPanelOpen(unityPanel.hidden);
 unityUpdateBadge.onclick = () => setUnityPanelOpen(true);
+blenderStatusPill.onclick = () => setBlenderPanelOpen(blenderPanel.hidden);
 setInterval(() => {
   if (!document.hidden && ready && isCurrentUnityWorkspace()) requestUnityStatus();
+  if (!document.hidden && ready && (shouldShowBlenderUi() || modelState?.blender_available)) requestBlenderStatus();
 }, 12000);
 byId("workspaceInput").addEventListener("input", () => {
   setLocalStatus(localDialogs.set_workspace, "");
@@ -3855,6 +4426,20 @@ byId("refreshUnityBtn").onclick = () => requestSession({ type: "refresh_unity_as
 byId("installUnityPluginBtn").onclick = () => requestSession({
   type: "install_unity_plugin", enable_tools: Boolean(modelState?.agent),
 });
+byId("launchBlenderBtn").onclick = () => requestSession({
+  type: "launch_blender",
+  custom_exe: byId("blenderExeInput")?.value?.trim() || "",
+});
+byId("checkBlenderConnectionBtn").onclick = () => requestSession({ type: "check_blender_connection" });
+byId("installBlenderPluginBtn").onclick = () => requestSession({
+  type: "install_blender_plugin",
+  custom_exe: byId("blenderExeInput")?.value?.trim() || "",
+  enable_tools: Boolean(modelState?.agent),
+});
+byId("auditBlenderMeshBtn").onclick = () => requestSession({
+  type: "audit_blender_mesh",
+  max_triangles: Number(byId("blenderAuditMaxTris")?.value || 50000),
+});
 agentSettingsBtn.onclick = () => requestSession({ type: "inspect_agent" });
 function showAgentSettings(openBudget = false) {
   const agent = modelState.agent;
@@ -3874,6 +4459,7 @@ function showAgentSettings(openBudget = false) {
   byId("agentWriteFiles").value = agent.permissions.write_files;
   byId("agentShell").value = agent.permissions.shell;
   byId("agentUnityEdits").value = agent.permissions.unity_edits || "ask";
+  byId("agentBlenderEdits").value = agent.permissions.blender_edits || "ask";
   agentTaskLimitMode.value = agent.task_token_limit == null ? "unlimited" : "limited";
   agentTaskLimit.value = agent.task_token_limit ?? "";
   updateTaskLimitField();
@@ -4192,6 +4778,7 @@ byId("agentRuntimeForm").onsubmit = event => {
       write_files: byId("agentWriteFiles").value,
       shell: byId("agentShell").value,
       unity_edits: byId("agentUnityEdits").value,
+      blender_edits: byId("agentBlenderEdits").value,
     },
   });
 };
@@ -4369,6 +4956,19 @@ window.addEventListener("pywebviewready", () => {
       }
     };
   }
+  const chooseBlenderExeBtn = byId("chooseBlenderExeBtn");
+  if (chooseBlenderExeBtn && typeof window.pywebview?.api?.choose_file === "function") {
+    chooseBlenderExeBtn.hidden = false;
+    chooseBlenderExeBtn.onclick = async () => {
+      try {
+        const picked = await window.pywebview.api.choose_file("");
+        if (!picked) return;
+        byId("blenderExeInput").value = picked;
+      } catch {
+        setBlenderActionStatus("无法打开文件选择器，可直接输入 blender.exe 路径", true);
+      }
+    };
+  }
 });
 function selectSettingsTab(selected) {
   for (const tab of selected.parentElement.querySelectorAll('[role="tab"]')) {
@@ -4389,6 +4989,7 @@ const mcpList = byId("mcpConnectionList");
 const deleteMcpDialog = byId("deleteMcpDialog");
 let editingMcpId = "";
 let unityMcpId = "";
+let blenderMcpId = "";
 
 async function mcpRequest(payload) {
   const response = await fetch("/api/mcp", {
@@ -4402,7 +5003,9 @@ async function mcpRequest(payload) {
   path.hidden = !data.config_path;
   path.textContent = data.config_path ? "配置文件 · " + data.config_path : "";
   unityMcpId = data.unity_id;
+  blenderMcpId = data.blender_id || blenderMcpId;
   byId("addUnityMcpBtn").hidden = !data.unity_available || data.connections.some(item => item.id === unityMcpId);
+  byId("addBlenderMcpBtn").hidden = !data.blender_available || data.connections.some(item => item.id === blenderMcpId);
   return data.connections;
 }
 
@@ -4461,7 +5064,9 @@ function renderMcpList() {
     const row = element("li");
     const copy = element("div", "skill-list-copy");
     const unity = config.id === unityMcpId;
-    const transport = unity ? "按会话目录连接 Unity" : config.transport === "stdio" ? "STDIO" : "Streamable HTTP";
+    const blender = config.id === blenderMcpId;
+    const builtin = unity || blender;
+    const transport = unity ? "按会话目录连接 Unity" : blender ? "连接本机 Blender 桥接" : config.transport === "stdio" ? "STDIO" : "Streamable HTTP";
     const status = config.server_name ? config.tools.length + " 个工具" : "待测试";
     copy.append(element("span", "", config.name), element("p", "settings-hint", transport + " · " + status));
     const actions = element("div", "skill-list-actions");
@@ -4484,7 +5089,7 @@ function renderMcpList() {
       byId("deleteMcpHint").textContent = "删除「" + config.name + "」后，使用此连接的 Agent 在后续任务中将无法使用相应工具。";
       deleteMcpDialog.showModal();
     };
-    if (!unity) actions.append(edit);
+    if (!builtin) actions.append(edit);
     actions.append(remove);
     row.append(copy, actions);
     mcpList.append(row);
@@ -4619,7 +5224,7 @@ async function loadMcpPanel(forAgent) {
 async function updateMcpConnections(action, id, connection) {
   if (mcpBusy) return;
   const panel = byId("mcpPanel");
-  const progress = {test: "正在连接并读取工具…", save: "正在保存…", delete: "正在删除…", add_unity: "正在添加…"};
+  const progress = {test: "正在连接并读取工具…", save: "正在保存…", delete: "正在删除…", add_unity: "正在添加…", add_blender: "正在添加…"};
   setMcpBusy(true);
   setLocalStatus(panel, progress[action], false);
   try {
@@ -4630,7 +5235,8 @@ async function updateMcpConnections(action, id, connection) {
     showMcpPanels();
     const message = action === "test" ? "测试通过，发现 " + selected.tools.length + " 个工具。"
       : action === "delete" ? "连接已删除。"
-      : action === "add_unity" ? "已添加 Unity MCP。请到 Agent 配置 → MCP 连接启用工具。" : "连接已保存。";
+      : action === "add_unity" ? "已添加 Unity MCP。请到 Agent 配置 → MCP 连接启用工具。"
+      : action === "add_blender" ? "已添加 Blender MCP。请到 Agent 配置 → MCP 连接启用工具。" : "连接已保存。";
     setLocalStatus(panel, message, false);
   } catch (error) {
     setLocalStatus(panel, error.message);
@@ -4641,6 +5247,7 @@ async function updateMcpConnections(action, id, connection) {
 }
 
 byId("addUnityMcpBtn").onclick = () => updateMcpConnections("add_unity");
+byId("addBlenderMcpBtn").onclick = () => updateMcpConnections("add_blender");
 byId("newMcpBtn").onclick = () => {
   setLocalStatus(byId("mcpPanel"), "");
   showMcpConnection(null, true);
@@ -4776,7 +5383,7 @@ byId("settingsBtn").onclick = () => openSettings(byId("modelsTab"));
 function syncInspector(title = "") {
   const anchor = captureChatScrollAnchor();
   resizingPane = true;
-  const anyOpen = !fileReviewPanel.hidden || !tracePanel.hidden || !chatDetails.hidden || !unityPanel.hidden;
+  const anyOpen = !fileReviewPanel.hidden || !tracePanel.hidden || !chatDetails.hidden || !unityPanel.hidden || !blenderPanel.hidden;
   inspector.hidden = !anyOpen;
   workspaceBody.classList.toggle("inspector-open", anyOpen);
   if (title) inspectorTitle.textContent = title;
@@ -4803,7 +5410,9 @@ function setDetailsOpen(open) {
     tracePanel.hidden = true;
     traceBtn.setAttribute("aria-expanded", "false");
     unityPanel.hidden = true;
-    unityPanelBtn.setAttribute("aria-expanded", "false");
+    unityStatusPill.setAttribute("aria-expanded", "false");
+    blenderPanel.hidden = true;
+    blenderStatusPill.setAttribute("aria-expanded", "false");
     renderChatDetails();
     requestCacheReview();
   }
@@ -4813,7 +5422,7 @@ function setDetailsOpen(open) {
 function setUnityPanelOpen(open) {
   const shouldOpen = open && isCurrentUnityWorkspace();
   unityPanel.hidden = !shouldOpen;
-  unityPanelBtn.setAttribute("aria-expanded", String(shouldOpen));
+  unityStatusPill.setAttribute("aria-expanded", String(shouldOpen));
   if (shouldOpen) {
     chatDetails.hidden = true;
     detailsBtn.setAttribute("aria-expanded", "false");
@@ -4821,11 +5430,32 @@ function setUnityPanelOpen(open) {
     fileReviewBtn.setAttribute("aria-expanded", "false");
     tracePanel.hidden = true;
     traceBtn.setAttribute("aria-expanded", "false");
+    blenderPanel.hidden = true;
+    blenderStatusPill.setAttribute("aria-expanded", "false");
     unityPanel.scrollTop = 0;
     requestUnityStatus();
     requestUnityWorklogPreview();
   }
   syncInspector(shouldOpen ? "Unity 工具" : "");
+}
+
+function setBlenderPanelOpen(open) {
+  const shouldOpen = open && shouldShowBlenderUi();
+  blenderPanel.hidden = !shouldOpen;
+  blenderStatusPill.setAttribute("aria-expanded", String(shouldOpen));
+  if (shouldOpen) {
+    chatDetails.hidden = true;
+    detailsBtn.setAttribute("aria-expanded", "false");
+    fileReviewPanel.hidden = true;
+    fileReviewBtn.setAttribute("aria-expanded", "false");
+    tracePanel.hidden = true;
+    traceBtn.setAttribute("aria-expanded", "false");
+    unityPanel.hidden = true;
+    unityStatusPill.setAttribute("aria-expanded", "false");
+    blenderPanel.scrollTop = 0;
+    requestBlenderStatus();
+  }
+  syncInspector(shouldOpen ? "Blender 工具" : "");
 }
 
 function requestFileReview(task = null, file = null) {
@@ -4848,7 +5478,9 @@ function setReviewOpen(open) {
     tracePanel.hidden = true;
     traceBtn.setAttribute("aria-expanded", "false");
     unityPanel.hidden = true;
-    unityPanelBtn.setAttribute("aria-expanded", "false");
+    unityStatusPill.setAttribute("aria-expanded", "false");
+    blenderPanel.hidden = true;
+    blenderStatusPill.setAttribute("aria-expanded", "false");
     byId("reviewContent").hidden = true;
     byId("reviewStatus").textContent = "正在读取文件改动…";
     fileReviewPanel.scrollTop = 0;
@@ -4882,7 +5514,9 @@ function setTraceOpen(open) {
     fileReviewPanel.hidden = true;
     fileReviewBtn.setAttribute("aria-expanded", "false");
     unityPanel.hidden = true;
-    unityPanelBtn.setAttribute("aria-expanded", "false");
+    unityStatusPill.setAttribute("aria-expanded", "false");
+    blenderPanel.hidden = true;
+    blenderStatusPill.setAttribute("aria-expanded", "false");
     byId("traceContent").hidden = true;
     byId("traceStatus").textContent = "正在读取运行记录…";
     tracePanel.scrollTop = 0;
@@ -5035,18 +5669,19 @@ fileReviewBtn.onclick = () => setReviewOpen(fileReviewPanel.hidden);
 traceRun.onchange = () => requestTraceReview(Number(traceRun.value));
 traceBtn.onclick = () => setTraceOpen(tracePanel.hidden);
 detailsBtn.onclick = () => setDetailsOpen(chatDetails.hidden);
-unityPanelBtn.onclick = () => setUnityPanelOpen(unityPanel.hidden);
 closeInspectorBtn.onclick = () => {
   setDetailsOpen(false);
   setReviewOpen(false);
   setTraceOpen(false);
   setUnityPanelOpen(false);
+  setBlenderPanelOpen(false);
 };
 const chatPanels = [
   [detailsBtn, chatDetails, setDetailsOpen],
   [fileReviewBtn, fileReviewPanel, setReviewOpen],
   [traceBtn, tracePanel, setTraceOpen],
-  [unityPanelBtn, unityPanel, setUnityPanelOpen],
+  [unityStatusPill, unityPanel, setUnityPanelOpen],
+  [blenderStatusPill, blenderPanel, setBlenderPanelOpen],
 ];
 document.addEventListener("keydown", event => {
   if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -5413,7 +6048,10 @@ function renderAboutInfo(info) {
   byId("aboutRuntime").textContent = info.runtime || "—";
   byId("aboutPlatform").textContent = info.platform || "—";
   byId("aboutPython").textContent = info.python || "—";
-  byId("aboutUnityTools").textContent = info.unity_tool_count ? `${info.unity_tool_count} 个内置工具` : "—";
+  const mcpParts = [];
+  if (info.unity_tool_count) mcpParts.push(`Unity ${info.unity_tool_count}`);
+  if (info.blender_tool_count) mcpParts.push(`Blender ${info.blender_tool_count}`);
+  byId("aboutUnityTools").textContent = mcpParts.length ? mcpParts.join(" · ") + " 工具" : "—";
   byId("aboutStorageRoot").textContent = info.storage_root || "—";
   const logRow = byId("aboutLogRow");
   if (info.log_file) {

@@ -2,7 +2,7 @@
 
 **简体中文** | [English](README.en.md)
 
-GameDevHarness（原名 HarnessWK）是一个本地运行的 AI Agent 桌面工作台，搭配 VS、Rider、Unity 编辑器（以及后续计划扩展的 Blender 等 DCC 工具）使用，主要面向游戏与日常代码开发、多角色隔离以及 Windows 下的 Unity 编辑器协同。
+GameDevHarness（原名 HarnessWK）是一个本地运行的 AI Agent 桌面工作台，搭配 VS、Rider、Unity 编辑器与 Blender 4.2–5.2+ LTS 使用，主要面向游戏开发、3D 资产建模流水线、多角色隔离与日常代码工程。
 
 写这个工具的初衷很直接：把模型请求、工具调用、文件修改和上下文消耗都摊在明面上。改代码前能看 Diff，调 Unity 改场景前能看改动预览并点确认，跑久了或出错时也能回查每一轮到底发了什么、花了多少 Token、缓存有没有命中。它专注桌面端 Agent 编排和编辑器联动，不负责 IDE 内的行内代码补全或断点调试；适合已有 API 渠道、公司中转或本地模型，希望把上下文预算、提示词和审批权限握在自己手里的开发者。
 
@@ -37,12 +37,12 @@ GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路�
 - **多模型渠道**：支持 OpenAI 兼容接口（DeepSeek、Qwen、NewAPI、Ollama 等）、Anthropic 和 Gemini。可在对话底部模型卡片内随时按模型动态切换思考强度（并自动降级兜底），每个模型支持单独配置上下文预算（4k ～ 2M）。
 - **独立 Agent**：每个自建 Agent 有独立的数据目录、默认模型、系统提示词、技能副本（支持检测更新和同步）、长期记忆和权限配置。
 - **权限隔离与 Diff 审阅**：读文件、写文件、Shell 命令分开管控；内置 `edit_file` 支持单次多处修改，改前弹窗审批，改后可在右侧「文件改动」里随时回看历史 Diff。
-- **长对话与容错**：支持推理过程折叠流式渲染、连续只读/改文件步骤自动归组、对话流内联发图（内置 `show_image` 与点击放大预览）、将聊天附件直接保存到工作区（内置 `save_attachment`，支持 PNG/JPEG/WebP 二进制图与文本附件）、运行中排队续发消息、从任意历史回复创建分支（Fork）、手动与 95% 上限自动压缩对话、中断后从断点继续，以及 429/502/断流自动重试和只读死循环熔断。
+- **长对话与容错**：支持推理过程折叠流式渲染、连续只读/改文件步骤自动归组、消息时间戳、对话流内联发图（内置 `show_image` 与合并多图网格灯箱）、保存聊天附件到工作区（`save_attachment`）、运行中排队续发与 **立即纠偏（Steering）**、撤回消息并放回输入框重编辑、从任意历史回复创建分支（Fork）、手动与智能自动压缩对话（上限 200k Token 保护防雪球）、中断后断点继续、实时上下文窗口刷新，以及 429/502/断流自动重试和只读死循环熔断。
 - **运行记录与用量看板**：右侧「运行记录」按轮展示工具参数与输出；「对话详情」查看上下文窗口占用和缓存命中率变化。
 - **通用 MCP 客户端**：支持 STDIO 和 Streamable HTTP 两种外部 MCP 服务，按 Agent 单独勾选授权工具。
 
 ### Unity 编辑器联动（Windows，内置 31 个 MCP 工具）
-当会话工作目录设为 Unity 项目根目录时，右上角选项卡栏会自动出现 **「Unity」**（点开即「Unity 工具」面板）：
+当会话工作目录设为 Unity 项目根目录时，顶栏会自动出现 **Unity 状态胶囊**（点击展开右侧「Unity 工具」面板）：
 - **独立嵌入式包（不污染 `Assets/`）**：插件以独立 `.asmdef` 程序集安装在 `Packages/com.gamedevharness.unity/`，与业务代码 `Assembly-CSharp` 编译隔离——即使业务脚本报错，插件仍能保持连接并读取 Console 报错（旧版 `Packages/com.harnesswk.unity/` 或 `Assets/HarnessWK/Editor/` 点击「更新 Unity MCP」会自动迁移清理）。
 - **状态与刷新**：查看 Unity 版本、当前场景、编译/播放状态，支持一键触发 `AssetDatabase.Refresh()`。
 - **本地体检（不消耗模型 Token）**：扫描场景或 Prefab 中的 Missing Script 与断链引用；按 `.meta` GUID 反查任意资产在项目里的引用位置。
@@ -63,7 +63,7 @@ GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路�
 | 查询与定位 | `unity_audit_missing` | 自动放行 | 扫描场景或 Prefab 中的 Missing Script 与断链引用 |
 | 查询与定位 | `unity_find_references` | 自动放行 | 按 `.meta` GUID 反查资产在全项目中的引用位置 |
 | 查询与定位 | `unity_capture_view` | 自动放行 | 截取 Scene / Game（含 Overlay UI）/ 编辑器主窗 / 任意已打开子窗口 / 离屏相机 / 3D 四视角拼图（`multi_angle`），并自动在对话流展示 |
-| 编译与运行 | `unity_refresh` | 自动放行 | 触发 `AssetDatabase.Refresh()` 立即导入并编译新改动 |
+| 编译与运行 | `unity_refresh` | 自动放行 | 触发 `AssetDatabase.Refresh()`，默认等待导入/编译与 Domain Reload 完成并一并返回最新编译错误列表 |
 | 编译与运行 | `unity_scene` | 逐次审批 | 列出/切换/保存场景（默认拦截未保存脏改动防丢失），以及直接打开或退出 Prefab Mode |
 | 编译与运行 | `unity_playmode` | 逐次审批 | 查询、进入或退出 Play Mode，便于捕获运行时报错 |
 | 编译与运行 | `unity_run_tests` | 逐次审批 | 运行或查询 Unity Test Runner 的 EditMode / PlayMode 单元测试（支持按过滤词筛选并返回失败堆栈） |
@@ -84,6 +84,12 @@ GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路�
 | 场景编辑预览 | `unity_preview_remove_component` | 仅预览 | 预览移除指定组件（自动保护 Transform / RectTransform） |
 | 场景编辑预览 | `unity_preview_delete_object` | 仅预览 | 预览删除场景或 Prefab Mode 中的对象及其子物体 |
 | 场景编辑执行 | `unity_apply_edit` | 逐次审批 | 提交上述预览的 `preview_id`，确认审批后执行改动（支持 `Ctrl+Z` 撤销） |
+
+### Blender 3D 建模联动（Blender 4.2–5.2+ LTS，内置 11 个 MCP 工具）
+支持新建 **「Blender 建模助手」** 独立 Agent，也可以在任意 Agent（包括 `UnityAgent`）中同时勾选 **Unity MCP + Blender MCP** 打通「Blender 建模 → 导出 FBX/GLB → Unity 刷新入场」全链路：
+- **一键扫描、安装与启动**：自动识别本机 Blender 安装路径，一键复制并后台启用 Add-on，面板内支持 **一键启动 Blender** 与 0 Token 网格健康体检。
+- **2×2 四视角视觉自检**：`blender_capture_view(view="multi_angle")` 自动架设棚拍灯光与四视角相机渲染并拼接为 2×2 标注图，在对话内联展示并附带给识图模型自检。
+- **11 个高内聚工具**：`blender_scene_info`（场景对象与米制尺寸）、`blender_inspect_object`（变换/包围盒/修改器/UV/材质）、`blender_audit_mesh`（缩放/法线/非流形/UV/面数体检）、`blender_run_python`（带 `Ctrl+Z` Undo 快照的参数化 `bpy`/`bmesh` 建模脚本）、`blender_fix_mesh`（一键应用变换/重算法线/底部中心原点/Smart UV/减面/三角化）、`blender_material`（Principled PBR 与贴图节点装配）、`blender_capture_view`（四视角/相机/视口渲染）、`blender_import_asset`（导入 FBX/GLB/OBJ/USD）、`blender_export_unity`（Unity 坐标系 FBX/GLB 导出）、`blender_select_object` 与 `blender_file`。
 
 ### 界面预览
 

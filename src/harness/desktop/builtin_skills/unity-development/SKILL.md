@@ -13,7 +13,8 @@ description: Unity 项目开发与编辑器操作。用于修改 C# 脚本、定
 
 ## 查询编辑器
 
-- `unity_console` 提供编译状态、错误位置和最近日志（传 `clear=true` 可在读取前清空 Console 与缓存）。改 C# 前记录 `latest_cursor`，改完后可调用 `unity_refresh` 主动触发 `AssetDatabase.Refresh()`，再轮询 `unity_console` 直到编译和导入结束并读取新日志。`last_compilation=unknown` 表示插件还未观察到本次编辑器会话中的编译结果。
+- `unity_console` 提供编译状态、错误位置和最近日志（传 `clear=true` 可在读取前清空 Console 与缓存）。改完 C# 脚本后直接调用 `unity_refresh`（默认 `wait_for_compile=true`），它会在本地自动等待导入、编译与 Domain Reload 完成，并直接一并返回编译状态与最新错误列表，**不要在 `unity_refresh` 之后再反复单独轮询 `unity_console`**（仅需看运行时日志时再查 `unity_console`）。`last_compilation=unknown` 表示插件还未观察到本次编辑器会话中的编译结果。
+- **并发批量调用（提速省 Token）**：需要查询多个物体的 `unity_hierarchy` / `unity_inspector` 或读取多个脚本文件时，**必须在同一轮并行发出多个工具调用**，不要每轮只查 1 个对象；修改同一场景/Prefab 内多个组件字段时，必须合并进单次 `unity_preview_set_field(changes=[...])`。
 - `unity_project_info` 一次读取 Unity 版本、Build Target、渲染管线（Built-in / URP / HDRP）、已加载场景与脏状态、当前 Prefab Mode、Build Settings 场景列表以及全部 Tags 和 Layers；搜索项目资产优先用 `unity_find_assets(filter=..., folder=...)`（支持 `t:Prefab`、`t:Material`、`t:Scene`、`t:AudioClip` 等原生筛选）。
 - `unity_hierarchy` 用 `scope=scene` 和空 `path` 列出已加载的已保存场景。指定场景路径或 `scope=prefab_asset` 与 `Assets/...prefab` 路径时，默认只返回根级对象（`direct_children=true`）并附带 `child_count`；展开某个父对象传 `parent_id`，按名称或路径关键词全树查找传 `name_contains`（每页最多 30 项）。**查找场景/Prefab 中的中文对象名务必用 `unity_hierarchy(name_contains=...)`，不要用 `search_files` 正则搜 `.unity`/`.prefab` YAML（Unity 会将非 ASCII 中文转义为 `\uXXXX` 存储）**。避免在大型场景中盲目用 `offset` 逐页扫描。将返回的对象 ID 传给 `unity_inspector` 读取组件、完整局部/世界 Transform、UI `RectTransform`、激活状态、Tag/Layer/Static 和渲染包围盒（`bounds_center`/`bounds_size`），再按返回的组件索引读取可见字段（字段显示为数组或结构体时，可传 `field_prefix` 如 `buttons`/`m_Colors` 展开查看子字段及精确 `propertyPath`）。用 `next_offset` 翻页。
 - **选中对象与视口定位**：读取用户当前选中的对象时调用 `unity_selection`（支持单选、多选和 Project 资产，返回全部选中对象的 `object_id`、`hierarchy_path`、`scene` 和 `scope`）；需要切换 Unity 当前选中对象、在 Hierarchy/Project 高亮定位、让 Scene View 聚焦（`F`）或紧接着截取该对象的 Inspector 画面时，先调用 `unity_select_object`（传 `object_id`、`name_contains`、`asset_path` 或 `clear=true`，可选 `focus_scene_view=true` / `ping=true`）；选中后会自动刷新 Inspector，随后直接调用 `unity_capture_view(view="window", window="Inspector")` 即可截到对应对象的 Inspector。
@@ -53,6 +54,7 @@ description: Unity 项目开发与编辑器操作。用于修改 C# 脚本、定
   - `unity_asset_import`：查询资产导入配置与子资源（`info`，直接返回），以及预览修改贴图导入设置（`set_texture`，如切 `Sprite`/像素单位/滤镜）、修改 3D 模型导入设置（`set_model`，如 FBX 缩放/轴向烘焙/碰撞体/材质模式）或安全移动重命名资产（`move`，自动保留 `.meta` 与 GUID 引用），写入操作走 `unity_apply_edit` 审批。
   - 场景 Prefab 实例只产生该实例的覆盖。
 - **场景切换、保存与 Prefab Mode**：使用 `unity_scene`（需用户审批）切换/保存场景（`action="open"|"save"`；有未保存改动时默认拒绝切换，防止误丢）或直接进入/退出 Prefab Mode（`action="open_prefab"|"close_prefab"`）。编辑 Prefab 资源前可先用 `unity_scene(action="open_prefab", path=...)` 打开 Prefab Mode，再查询和修改对象。需要调用项目自定义的 `[MenuItem]` 编辑器命令时，使用 `unity_menu_item(menu_path=...)`（需用户审批）。
+- **严禁覆盖用户的手工场景改动**：一旦用户说明自己已在 Unity 场景中手动调整了物体颜色、位置、旋转或删除了某些对象，**严禁**再执行全量重建或覆写整个场景的 `[MenuItem]` / Builder 脚本（以免把用户手工修改全覆盖回去）；必须先用 `unity_selection` / `unity_inspector` 核对当前场景实际状态，再对目标对象做精确增量修改。
 - **临时批量 Editor 脚本规范**：常规材质、Prefab 和少量 UI 搭建优先直接使用 `unity_material`、`unity_prefab`、`unity_ui_compose` 等内置 MCP 工具；只有一次性批量生成或绑定几十上百个复杂对象、逐个调 MCP 效率过低时，才编写临时 `[MenuItem]` Editor 脚本。确需编写时，优先复用同一个临时工具脚本文件并收敛菜单入口，避免连续新建多个一次性脚本污染项目 `Tools/` 菜单；批量执行并验证通过后，主动询问用户是否清理该临时脚本（或按用户要求移除）。
 - 沿用 GameDevHarness 的文件权限与工具审批。缺少工具时，完成可用的文件工作，并说明剩下哪一步需要编辑器。用户拒绝操作时，停在该操作并说明影响。
 

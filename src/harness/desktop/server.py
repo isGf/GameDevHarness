@@ -15,6 +15,7 @@ from harness.desktop.agents import Agent, AgentLibrary, copy_skill
 from harness.desktop.http_routes import register_http_routes
 from harness.desktop.model_checks import check_model
 from harness.desktop.runtime import (
+    BUILTIN_BLENDER_SKILL,
     BUILTIN_SKILLS,
     BUILTIN_SUPPORT_SKILL,
     BUILTIN_UNITY_SKILL,
@@ -36,6 +37,11 @@ from harness.desktop.runtime import (
 )
 from harness.desktop.sessions import Session, SessionStore
 from harness.desktop.updater import DesktopUpdater
+from harness.desktop.blender_mcp import (
+    audit_blender_mesh,
+    check_blender_connection,
+    probe_blender_status,
+)
 from harness.desktop.unity_mcp import (
     audit_unity_missing,
     check_unity_connection,
@@ -48,6 +54,7 @@ from harness.storage import LEGACY_DATA_DIRECTORY_NAME, LEGACY_DATA_DIRECTORY_NA
 from harness.tools.fs import FileVersion
 
 __all__ = [
+    "BUILTIN_BLENDER_SKILL",
     "BUILTIN_SKILLS",
     "BUILTIN_SUPPORT_SKILL",
     "BUILTIN_UNITY_SKILL",
@@ -55,8 +62,10 @@ __all__ = [
     "STATIC_DIR",
     "DesktopContext",
     "DesktopRun",
+    "audit_blender_mesh",
     "audit_unity_missing",
     "build_session_loop",
+    "check_blender_connection",
     "check_model",
     "check_unity_connection",
     "create_app",
@@ -69,6 +78,7 @@ __all__ = [
     "open_directory",
     "open_file",
     "parse_attachments",
+    "probe_blender_status",
     "profile_is_current",
     "profile_supports_images",
     "probe_unity_status",
@@ -166,6 +176,9 @@ def create_app(
         ),
         refresh_unity_assets_fn=lambda folder: refresh_unity_assets(folder),
         find_unity_references_fn=lambda folder, asset_path: find_unity_references(folder, asset_path),
+        check_blender_connection_fn=lambda folder=None: check_blender_connection(folder),
+        probe_blender_status_fn=lambda: probe_blender_status(),
+        audit_blender_mesh_fn=lambda max_triangles=50_000: audit_blender_mesh(max_triangles=max_triangles),
         updater=DesktopUpdater(storage_root=storage_root),
     )
 

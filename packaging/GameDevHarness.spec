@@ -15,6 +15,7 @@ datas = [
     (str(DESKTOP / "static"), "harness/desktop/static"),
     (str(DESKTOP / "builtin_skills"), "harness/desktop/builtin_skills"),
     (str(DESKTOP / "unity_plugin"), "harness/desktop/unity_plugin"),
+    (str(DESKTOP / "blender_plugin"), "harness/desktop/blender_plugin"),
 ]
 binaries = []
 if CONDA_BIN.is_dir():
@@ -37,6 +38,7 @@ hiddenimports = [
     "harness.desktop.http_routes",
     "harness.desktop.ws_handler",
     "harness.mcp.unity_relay",
+    "harness.mcp.blender_relay",
     "harness.tools.windows_job",
     "uvicorn.logging",
     "uvicorn.loops",

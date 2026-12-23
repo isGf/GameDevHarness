@@ -42,6 +42,13 @@ from harness.desktop.agents import (
 from harness.desktop.model_catalog import api_key_for
 from harness.desktop.model_checks import check_model
 from harness.desktop.sessions import DEFAULT_CONTEXT_BUDGET, ModelConnection, ModelProfile, Session, SessionStore
+from harness.desktop.blender_mcp import (
+    BLENDER_MCP_ID,
+    audit_blender_mesh,
+    blender_connection,
+    check_blender_connection,
+    probe_blender_status,
+)
 from harness.desktop.unity_mcp import (
     UNITY_MCP_ID,
     audit_unity_missing,
@@ -63,7 +70,8 @@ from harness.tools.shell import register_shell_tools
 STATIC_DIR = Path(__file__).parent / "static"
 BUILTIN_SUPPORT_SKILL = Path(__file__).resolve().parent / "builtin_skills" / "gamedevharness-support"
 BUILTIN_UNITY_SKILL = BUILTIN_SUPPORT_SKILL.with_name("unity-development")
-BUILTIN_SKILLS: tuple[Path, ...] = (BUILTIN_SUPPORT_SKILL, BUILTIN_UNITY_SKILL)
+BUILTIN_BLENDER_SKILL = BUILTIN_SUPPORT_SKILL.with_name("blender-modeling")
+BUILTIN_SKILLS: tuple[Path, ...] = (BUILTIN_SUPPORT_SKILL, BUILTIN_UNITY_SKILL, BUILTIN_BLENDER_SKILL)
 
 
 def highlight_code(code: str, language: str, _attributes: str) -> str:
@@ -152,6 +160,9 @@ class DesktopRun:
     approve_file_writes: bool = False
     full_auto: bool = False
     task: asyncio.Task[None] | None = None
+    steering_queue: list[tuple[str, list[Attachment]]] = field(default_factory=list)
+    in_tool: bool = False
+    last_input_tokens: int = 0
 
 
 def display_transcript(transcript: list[dict[str, Any]], messages: list[Message]) -> list[dict[str, Any]]:
@@ -313,6 +324,19 @@ def resolve_input_budget(session: Session, provider: Any | None = None) -> int:
 
 
 AUTO_COMPACT_THRESHOLD = 0.95
+AUTO_COMPACT_MAX_TOKENS = 200_000
+
+
+def auto_compact_trigger_tokens(
+    budget: int,
+    *,
+    threshold: float = AUTO_COMPACT_THRESHOLD,
+    max_tokens: int | None = AUTO_COMPACT_MAX_TOKENS,
+) -> int:
+    trigger = int(budget * threshold)
+    if max_tokens is not None and max_tokens > 0:
+        return min(trigger, max_tokens)
+    return trigger
 
 
 def estimate_session_context(
@@ -320,6 +344,7 @@ def estimate_session_context(
     agent: Agent | None,
     *,
     running: bool = False,
+    reported_input_tokens: int = 0,
 ) -> dict[str, Any]:
     budget = resolve_input_budget(session)
     prompt_tokens = estimate_tokens(DEFAULT_SYSTEM_PROMPT) + 64
@@ -327,11 +352,13 @@ def estimate_session_context(
         prompt_tokens += estimate_tokens(agent.read_text("instructions.md"))
         prompt_tokens += estimate_tokens(agent.read_text(AGENT_MEMORY_FILE))
     msg_tokens = sum(message_cost(message) for message in session.messages)
-    used = prompt_tokens + msg_tokens if session.messages else 0
+    estimated = prompt_tokens + msg_tokens if session.messages else 0
+    used = max(estimated, int(reported_input_tokens or 0)) if session.messages else 0
     return {
         "used_tokens": used,
         "message_tokens": msg_tokens,
         "budget": budget,
+        "compact_trigger": auto_compact_trigger_tokens(budget),
         "custom_budget": session.context_budget,
         "message_count": len(session.messages),
         "can_compact": len(session.messages) >= 4 and not running,
@@ -345,6 +372,7 @@ def should_auto_compact(
     incoming_text: str = "",
     incoming_attachments: list[Attachment] | None = None,
     threshold: float = AUTO_COMPACT_THRESHOLD,
+    max_tokens: int | None = AUTO_COMPACT_MAX_TOKENS,
 ) -> tuple[bool, dict[str, Any]]:
     """Return whether prior history should be auto-compacted before running the next turn."""
     status = estimate_session_context(session, agent, running=False)
@@ -356,7 +384,7 @@ def should_auto_compact(
         if (incoming_text or incoming_attachments)
         else 0
     )
-    trigger_at = int(status["budget"] * threshold)
+    trigger_at = auto_compact_trigger_tokens(status["budget"], threshold=threshold, max_tokens=max_tokens)
     return (status["used_tokens"] + incoming_cost) >= trigger_at, status
 
 
@@ -701,6 +729,63 @@ def fork_session_snapshot(
         transcript=fork_transcript,
         checkpoint=None,
     )
+
+
+def recall_session_message(
+    source: Session,
+    *,
+    user_index: int,
+) -> tuple[Session, dict[str, Any]]:
+    """Truncate a session right before the specified user_message index and return its recalled draft payload."""
+    user_tr_indices = [idx for idx, ev in enumerate(source.transcript) if ev.get("type") == "user_message"]
+    if not (0 <= user_index < len(user_tr_indices)):
+        raise ValueError("找不到要撤回的消息。")
+    cut_tr_idx = user_tr_indices[user_index]
+    compact_indices = [idx for idx, ev in enumerate(source.transcript) if ev.get("type") == "context_compacted"]
+    last_compact_idx = compact_indices[-1] if compact_indices else -1
+    if cut_tr_idx < last_compact_idx:
+        raise ValueError("该消息早于最近一次上下文压缩，无法撤回。")
+
+    target_ev = source.transcript[cut_tr_idx]
+    human_after_compact = [
+        source.transcript[idx] for idx in user_tr_indices[user_index:] if idx > last_compact_idx
+    ]
+
+    # Locate the matching user Message in source.messages walking backwards from the tail,
+    # skipping synthetic tool-screenshot user messages and compaction summary prefixes.
+    msg_cursor = len(source.messages) - 1
+    msg_cut_idx = -1
+    for ev in reversed(human_after_compact):
+        expected_text = str(ev.get("text") or "")
+        matched = -1
+        for i in range(msg_cursor, -1, -1):
+            m = source.messages[i]
+            if m.role != "user":
+                continue
+            if m.content.startswith("[历史对话压缩摘要") or m.content.startswith("[任务中途上下文自动压缩摘要"):
+                continue
+            if m.content == expected_text:
+                matched = i
+                break
+        if matched < 0:
+            raise ValueError("无法精确对齐该消息在上下文中的位置，请新建分支或手动压缩后再继续。")
+        msg_cut_idx = matched
+        msg_cursor = matched - 1
+
+    recalled_msg = source.messages[msg_cut_idx]
+    new_messages = list(source.messages[:msg_cut_idx])
+    new_transcript = list(source.transcript[:cut_tr_idx])
+    updated = source.model_copy(update={
+        "messages": new_messages,
+        "transcript": new_transcript,
+        "checkpoint": None,
+    })
+    draft = {
+        "text": recalled_msg.content,
+        "skills": list(target_ev.get("skills") or []),
+        "attachments": [part.model_dump() for part in recalled_msg.attachments],
+    }
+    return updated, draft
 
 
 _MAX_DISPLAY_IMAGE_BYTES = 10 * 1024 * 1024
@@ -1063,6 +1148,17 @@ def build_session_loop(
                     "For Unity development and editor tasks, load unity-development "
                     "with read_agent_skill once in this conversation before modifying files or editor state."
                 )
+        if BUILTIN_BLENDER_SKILL.name in skills and BUILTIN_BLENDER_SKILL.name not in (attached_skills or {}):
+            if skill_loaded_in_messages(session.messages, BUILTIN_BLENDER_SKILL.name, "SKILL.md"):
+                prompt.append(
+                    "The blender-modeling skill is already loaded earlier in this conversation; "
+                    "follow its instructions directly without calling read_agent_skill for it again."
+                )
+            else:
+                prompt.append(
+                    "For 3D modeling, PBR materials, mesh cleanup, and Blender-to-Unity asset export tasks, "
+                    "load blender-modeling with read_agent_skill once in this conversation before editing the Blender scene."
+                )
         if AGENT_MEMORY_SKILL in skills:
             prompt.append(
                 "Load the agent-memory skill when the user asks you to remember something or gives a clear, "
@@ -1152,12 +1248,22 @@ class DesktopContext:
     audit_unity_missing_fn: Callable[..., dict[str, Any]] = audit_unity_missing
     refresh_unity_assets_fn: Callable[[Path], dict[str, Any]] = refresh_unity_assets
     find_unity_references_fn: Callable[[Path, str], dict[str, Any]] = find_unity_references
+    check_blender_connection_fn: Callable[[Path | None], Awaitable[dict[str, Any]]] = check_blender_connection
+    probe_blender_status_fn: Callable[[], dict[str, Any]] = probe_blender_status
+    audit_blender_mesh_fn: Callable[..., dict[str, Any]] = audit_blender_mesh
     updater: Any = None
 
     def add_unity_connection(self, configs: dict[str, McpServerConfig]) -> McpServerConfig:
         connection = unity_connection()
         if UNITY_MCP_ID not in configs:
             configs[UNITY_MCP_ID] = connection
+            save_mcp_config(self.mcp_path, configs)
+        return connection
+
+    def add_blender_connection(self, configs: dict[str, McpServerConfig]) -> McpServerConfig:
+        connection = blender_connection()
+        if BLENDER_MCP_ID not in configs:
+            configs[BLENDER_MCP_ID] = connection
             save_mcp_config(self.mcp_path, configs)
         return connection
 

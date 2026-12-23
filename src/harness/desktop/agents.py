@@ -219,6 +219,7 @@ class AgentPermissions(BaseModel):
     write_files: Literal["deny", "ask", "allow"] = "ask"
     shell: Literal["deny", "ask", "allow"] = "deny"
     unity_edits: Literal["ask", "allow"] = "ask"
+    blender_edits: Literal["ask", "allow"] = "ask"
 
 
 class Agent(BaseModel):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import hmac
 import os
 import platform
@@ -22,6 +23,7 @@ from harness.core.types import (
     ErrorEvent,
     RunCompleteEvent,
     StatusEvent,
+    SteeringMessageEvent,
     TextDeltaEvent,
     ThinkingDeltaEvent,
     ToolCall,
@@ -57,7 +59,9 @@ from harness.desktop.memory import (
     update_memory_entry,
 )
 from harness.desktop.runtime import (
+    AUTO_COMPACT_MAX_TOKENS,
     AUTO_COMPACT_THRESHOLD,
+    BUILTIN_BLENDER_SKILL,
     BUILTIN_SKILLS,
     BUILTIN_UNITY_SKILL,
     MARKDOWN,
@@ -76,16 +80,19 @@ from harness.desktop.runtime import (
     parse_attachments,
     profile_is_current,
     profile_supports_images,
+    recall_session_message,
     save_display_image,
     should_auto_compact,
     trim_dangling_tool_calls,
 )
 from harness.desktop.sessions import ModelProfile, RunCheckpoint, Session, SessionConflict, SessionStore
 from harness.desktop.trace_review import cache_analytics, trace_review
+from harness.desktop.blender_mcp import BLENDER_MCP_ID, BlenderMcp, blender_connection
+from harness.desktop.blender_project import blender_plugin_status, install_blender_plugin, launch_blender
 from harness.desktop.unity_mcp import UNITY_APPLY_TOOL, UNITY_MCP_ID, UnityMcp, unity_connection
 from harness.desktop.unity_project import install_unity_plugin, unity_editor_version, unity_plugin_status, unity_project_context
 from harness.desktop.unity_worklog import LEGACY_WORKLOG_FILENAME, WORKLOG_FILENAME, read_unity_worklog_preview, record_unity_worklog
-from harness.mcp import unity_relay
+from harness.mcp import blender_relay, unity_relay
 from harness.mcp.client import McpError
 from harness.mcp.config import load_mcp_config
 from harness.mcp.tools import attach_mcp_tools
@@ -94,6 +101,10 @@ from harness.tools.fs import FileVersion
 
 
 class DesktopWebSocketSession:
+    @staticmethod
+    def _now_ts() -> str:
+        return datetime.now(timezone.utc).isoformat()
+
     def __init__(self, ws: WebSocket, ctx: DesktopContext) -> None:
         self.ws = ws
         self.ctx = ctx
@@ -120,6 +131,7 @@ class DesktopWebSocketSession:
             "search_sessions": self._handle_search_sessions,
             "export_session": self._handle_export_session,
             "fork_session": self._handle_fork_session,
+            "recall_message": self._handle_recall_message,
             "compact_conversation": self._handle_compact_conversation,
             "add_memory_entry": self._handle_add_memory_entry,
             "update_memory_entry": self._handle_update_memory_entry,
@@ -137,6 +149,10 @@ class DesktopWebSocketSession:
             "audit_unity_missing": self._handle_audit_unity_missing,
             "find_unity_references": self._handle_find_unity_references,
             "install_unity_plugin": self._handle_install_unity_plugin,
+            "check_blender_connection": self._handle_check_blender_connection,
+            "audit_blender_mesh": self._handle_audit_blender_mesh,
+            "install_blender_plugin": self._handle_install_blender_plugin,
+            "launch_blender": self._handle_launch_blender,
             "set_workspace": self._handle_set_workspace,
             "user_message": self._handle_user_message_or_resume,
             "resume_run": self._handle_user_message_or_resume,
@@ -236,6 +252,9 @@ class DesktopWebSocketSession:
                 if os.name == "nt" and self.session.workspace and self.session.workspace.is_dir()
                 else ""
             ),
+            "blender_available": True,
+            "blender_mcp_id": BLENDER_MCP_ID,
+            "blender_plugin": await asyncio.to_thread(blender_plugin_status),
             "data_path": str(self.session_store.path),
             "app_info": {
                 "name": "GameDevHarness",
@@ -246,6 +265,7 @@ class DesktopWebSocketSession:
                 "storage_root": str(self.ctx.storage_root),
                 "log_file": str(self.ctx.storage_root / "desktop.log") if getattr(sys, "frozen", False) else "",
                 "unity_tool_count": len(unity_relay.TOOLS),
+                "blender_tool_count": len(blender_relay.TOOLS),
             },
             "agents": self.ctx.library.list(),
             "agent_id": self.agent.id if self.agent else "",
@@ -291,7 +311,12 @@ class DesktopWebSocketSession:
             "default_model": default_model_id,
             "auto_approve": self.auto_approve,
             "full_auto": self.full_auto,
-            "context_status": estimate_session_context(live.session if live else self.session, self.agent, running=live is not None),
+            "context_status": estimate_session_context(
+                live.session if live else self.session,
+                self.agent,
+                running=live is not None,
+                reported_input_tokens=live.last_input_tokens if live else 0,
+            ),
             "trace_file": str(self.session_store.path.parent / "traces" / f"{self.session.id}.jsonl"),
             "sessions": self.session_list(self.session_store),
             "config_applied": config_applied,
@@ -316,6 +341,8 @@ class DesktopWebSocketSession:
         if run.full_auto:
             return True
         if run.agent and run.agent.permissions.unity_edits == "allow" and tc.name.startswith("unity_"):
+            return True
+        if run.agent and run.agent.permissions.blender_edits == "allow" and tc.name.startswith("blender_"):
             return True
         can_batch = risk == "write" and tc.name in FILE_WRITE_TOOLS
         if can_batch and run.approve_file_writes:
@@ -392,7 +419,7 @@ class DesktopWebSocketSession:
             usage = checkpoint_state.usage
             checkpoint_state.task_tokens = usage.total_tokens or usage.input_tokens + usage.output_tokens
         if user_text is not None:
-            entry: dict[str, Any] = {"type": "user_message", "text": user_text}
+            entry: dict[str, Any] = {"type": "user_message", "text": user_text, "ts": self._now_ts()}
             if attached_skills:
                 entry["skills"] = list(attached_skills)
             if attachments:
@@ -403,6 +430,8 @@ class DesktopWebSocketSession:
             if data["type"] == transcript[-1]["type"] == "text_delta":
                 transcript[-1]["text"] += data["text"]
             else:
+                if data["type"] in {"text_delta", "tool_call"} and "ts" not in data:
+                    data = {**data, "ts": self._now_ts()}
                 transcript.append(data)
             if save_result:
                 save_checkpoint(None)
@@ -475,6 +504,7 @@ class DesktopWebSocketSession:
                         notice = {
                             "type": "context_compacted",
                             "auto": True,
+                            "ts": self._now_ts(),
                             "before_tokens": before_status["used_tokens"],
                             "after_tokens": after_status["used_tokens"],
                             "before_messages": len(clean_messages),
@@ -492,6 +522,7 @@ class DesktopWebSocketSession:
                         await self.send_run(run, {**notice, "context_status": after_status})
 
             unity = UnityMcp()
+            blender = BlenderMcp()
             pending_images: list[dict[str, Any]] = []
             run_ttft_samples: list[int] = []
             run_tps_samples: list[float] = []
@@ -548,6 +579,14 @@ class DesktopWebSocketSession:
 
             loop.mid_run_compactor = _mid_run_compact
             loop.auto_compact_threshold = AUTO_COMPACT_THRESHOLD
+            loop.auto_compact_max_tokens = AUTO_COMPACT_MAX_TOKENS
+
+            def _pop_steering() -> tuple[str, list[Attachment]] | None:
+                if not run.steering_queue:
+                    return None
+                return run.steering_queue.pop(0)
+
+            loop.steering_provider = _pop_steering
             loop.context.include_images = vision_enabled
             replaced_message = False
             if user_text is not None and current.checkpoint:
@@ -621,6 +660,25 @@ class DesktopWebSocketSession:
                                 "Otherwise the apply tool waits for user approval. If the user declines, stop the edit. "
                                 "If execution was interrupted, ask the user to inspect Unity before trying again."
                             )
+                    if configs.pop(BLENDER_MCP_ID, None) is not None and mcp_grants.get(BLENDER_MCP_ID):
+                        await blender.attach(
+                            loop.registry,
+                            mcp_grants.get(BLENDER_MCP_ID, []),
+                            cleanup,
+                            current.workspace,
+                            on_capture=loop.context.queue_tool_attachment,
+                            on_display_image=record_image,
+                            vision_enabled=vision_enabled,
+                        )
+                        loop.context.system_prompt += (
+                            "\n\nBlender MCP tools are connected for live 3D modeling, PBR materials, visual inspection, "
+                            "mesh auditing/fixing, and Unity export. After major modeling or material changes, "
+                            "call blender_capture_view(view='multi_angle') to inspect all 4 angles before exporting. "
+                            "Before exporting to Unity, run blender_audit_mesh and fix errors via blender_fix_mesh, "
+                            "then export via blender_export_unity (default FBX). "
+                            "If Unity MCP tools are also enabled in this Agent, you can export directly into the Unity "
+                            "workspace Assets/ folder and immediately follow up with unity_refresh / unity_asset_import."
+                        )
                     await attach_mcp_tools(loop.registry, configs, mcp_grants, cleanup)
                 except (McpError, ValueError, OSError) as exc:
                     checkpoint_state.pause_reason = f"MCP 连接不可用。{exc}"
@@ -639,6 +697,7 @@ class DesktopWebSocketSession:
             response_started = False
             next_preview = 0.0
             preceding_html = None
+            pending_live_meta: dict[str, Any] = {}
             run_started_at = time.monotonic()
             async with aclosing(loop.run(
                 user_text, checkpoint=save_checkpoint, interrupted_tool=checkpoint_state.inside_tool,
@@ -651,10 +710,12 @@ class DesktopWebSocketSession:
                     elif isinstance(event, StatusEvent):
                         await self.send_run(run, {"type": "run_status", "message": event.message})
                     elif isinstance(event, ContextCompactedEvent):
+                        run.last_input_tokens = event.after_tokens
                         notice = {
                             "type": "context_compacted",
                             "auto": event.auto,
                             "mid_run": event.mid_run,
+                            "ts": self._now_ts(),
                             "before_tokens": event.before_tokens,
                             "after_tokens": event.after_tokens,
                             "before_messages": event.before_messages,
@@ -663,8 +724,22 @@ class DesktopWebSocketSession:
                         }
                         transcript.append(notice)
                         save_checkpoint(None)
-                        after_status = estimate_session_context(run.session, run.agent, running=True)
+                        after_status = estimate_session_context(
+                            run.session, run.agent, running=True, reported_input_tokens=run.last_input_tokens,
+                        )
                         await self.send_run(run, {**notice, "context_status": after_status})
+                    elif isinstance(event, SteeringMessageEvent):
+                        steer_entry: dict[str, Any] = {
+                            "type": "user_message",
+                            "text": event.text,
+                            "steered": True,
+                            "ts": self._now_ts(),
+                        }
+                        if event.attachments:
+                            steer_entry["attachments"] = [part.model_dump(exclude={"data"}) for part in event.attachments]
+                        transcript.append(steer_entry)
+                        save_checkpoint(None)
+                        await self.send_run(run, display_transcript([steer_entry], list(loop.context.messages))[0])
                     elif isinstance(event, TextDeltaEvent):
                         response_started = True
                         preview = {}
@@ -679,6 +754,8 @@ class DesktopWebSocketSession:
                         checkpoint_state.usage.add(event.usage)
                         checkpoint_state.task_tokens += event.task_tokens
                         checkpoint_state.turns += 1
+                        if event.usage.input_tokens:
+                            run.last_input_tokens = event.usage.input_tokens
                         if event.ttft_ms is not None:
                             run_ttft_samples.append(event.ttft_ms)
                         if event.output_tps is not None:
@@ -689,7 +766,16 @@ class DesktopWebSocketSession:
                         preceding_html = MARKDOWN.render(transcript[-1]["text"]) if response_started or reply else None
                         response_started = False
                         next_preview = 0.0
+                        live_snap = run.session.model_copy(update={"messages": list(loop.context.messages)})
+                        pending_live_meta = {
+                            "context_status": estimate_session_context(
+                                live_snap, run.agent, running=True, reported_input_tokens=run.last_input_tokens,
+                            ),
+                            "live_ttft_ms": event.ttft_ms,
+                            "live_output_tps": event.output_tps,
+                        }
                     elif isinstance(event, ToolCallEvent):
+                        run.in_tool = True
                         call = {"type": "tool_call", **event.tool_call.model_dump(mode="json")}
                         if (spec := loop.registry.get(event.tool_call.name)) and spec.approval_source:
                             call["source"] = spec.approval_source
@@ -697,9 +783,12 @@ class DesktopWebSocketSession:
                             resume_calls.discard(call["id"])
                             continue
                         resume_calls.discard(call["id"])
-                        await emit(call, preceding_html=preceding_html)
+                        extra_display = dict(pending_live_meta)
+                        pending_live_meta = {}
+                        await emit(call, preceding_html=preceding_html, **extra_display)
                         preceding_html = None
                     elif isinstance(event, ToolResultEvent):
+                        run.in_tool = bool(loop.context.pending_tools())
                         result = event.tool_result
                         data = {
                             "type": "tool_result", "id": result.tool_call_id,
@@ -708,7 +797,14 @@ class DesktopWebSocketSession:
                         if file_change is not None:
                             data["file_change"] = file_change
                             file_change = None
-                        await emit(data, save_result=True)
+                        live_snap = run.session.model_copy(update={"messages": list(loop.context.messages)})
+                        await emit(
+                            data,
+                            save_result=True,
+                            context_status=estimate_session_context(
+                                live_snap, run.agent, running=True, reported_input_tokens=run.last_input_tokens,
+                            ),
+                        )
                         while pending_images:
                             image_meta = pending_images.pop(0)
                             await emit({"type": "assistant_image", **image_meta})
@@ -734,6 +830,7 @@ class DesktopWebSocketSession:
                                 pass
                         complete = {
                             "type": "run_complete",
+                            "ts": self._now_ts(),
                             "turns": checkpoint_state.turns,
                             "total_tokens": checkpoint_state.usage.total_tokens,
                             "duration_ms": int((time.monotonic() - run_started_at) * 1000),
@@ -754,6 +851,9 @@ class DesktopWebSocketSession:
                             "id": current.id,
                             "sessions": self.session_list(run.store),
                             "preceding_html": preceding_html,
+                            "context_status": estimate_session_context(
+                                run.session, run.agent, running=False, reported_input_tokens=run.last_input_tokens,
+                            ),
                         })
                     elif isinstance(event, ErrorEvent):
                         checkpoint_state.required_input_budget = event.required_input_budget
@@ -804,11 +904,17 @@ class DesktopWebSocketSession:
                 if msg_type == "unity_status":
                     await self._handle_unity_status()
                     continue
+                if msg_type == "blender_status":
+                    await self._handle_blender_status()
+                    continue
                 if msg_type == "unity_worklog_preview":
                     await self._handle_unity_worklog_preview()
                     continue
                 if msg_type == "stop_run":
                     await self._handle_stop_run(msg)
+                    continue
+                if msg_type == "steer_run":
+                    await self._handle_steer_run(msg)
                     continue
                 if msg_type == "approval_response":
                     self._handle_approval_response(msg)
@@ -932,7 +1038,61 @@ class DesktopWebSocketSession:
             with suppress(asyncio.CancelledError):
                 await run.task
             self.finish_run(run)
-            await self.send_run(run, {"type": "run_stopped", **self.interrupted_state(run)})
+            await self.send_run(run, {
+                "type": "run_stopped",
+                "context_status": estimate_session_context(
+                    run.session, run.agent, running=False, reported_input_tokens=run.last_input_tokens,
+                ),
+                **self.interrupted_state(run),
+            })
+
+    async def _handle_steer_run(self, msg: dict[str, Any]) -> None:
+        text = str(msg.get("text", "")).strip()
+        try:
+            attachments = await asyncio.to_thread(parse_attachments, msg.get("attachments", []))
+        except (ValidationError, ValueError) as exc:
+            await self.ws.send_json({"type": "error", "error": str(exc)})
+            return
+        if not text and not attachments:
+            return
+        target_id = str(msg.get("conversation_id", self.session.id))
+        run = self.runs.get(target_id)
+        if run is None or not run.task or run.task.done():
+            await self._handle_user_message_or_resume("user_message", {
+                "text": text,
+                "skills": msg.get("skills", []),
+                "attachments": msg.get("attachments", []),
+                "checkpoint_updates": True,
+            })
+            return
+
+        if run.in_tool and run.approval is None:
+            run.steering_queue.append((text, attachments))
+            await self.send_run(run, {
+                "type": "steering_queued",
+                "text": text,
+            })
+            return
+
+        # Currently thinking/streaming LLM (no tool in flight): cancel cleanly and immediately redirect.
+        run.task.cancel()
+        with suppress(asyncio.CancelledError):
+            await run.task
+        self.finish_run(run)
+        await self.send_run(run, {
+            "type": "run_stopped",
+            "steered": True,
+            "context_status": estimate_session_context(
+                run.session, run.agent, running=False, reported_input_tokens=run.last_input_tokens,
+            ),
+            **self.interrupted_state(run),
+        })
+        await self._handle_user_message_or_resume("user_message", {
+            "text": text,
+            "skills": msg.get("skills", []),
+            "attachments": msg.get("attachments", []),
+            "checkpoint_updates": True,
+        })
 
     def _handle_approval_response(self, msg: dict[str, Any]) -> None:
         run = self.runs.get(str(msg.get("conversation_id", self.session.id)))
@@ -974,17 +1134,38 @@ class DesktopWebSocketSession:
             agent.mcp_tools[connection.id] = [tool.name for tool in connection.tools]
         agent.write_text("agent.json", agent.model_dump_json(indent=2))
 
+    def _apply_blender_agent_preset(self, agent: Agent) -> None:
+        pool_skills = list_skills(self.ctx.skill_pool)
+        skill_source = pool_skills.get(BUILTIN_BLENDER_SKILL.name)
+        if skill_source is None and BUILTIN_BLENDER_SKILL.is_dir():
+            skill_source = BUILTIN_BLENDER_SKILL
+        if skill_source is not None:
+            agent.import_skill(skill_source)
+        agent.permissions = AgentPermissions(
+            read_files=True,
+            write_files="allow",
+            shell="allow",
+            unity_edits="ask",
+            blender_edits="allow",
+        )
+        connection = self.ctx.add_blender_connection(load_mcp_config(self.ctx.mcp_path))
+        agent.mcp_tools[connection.id] = [tool.name for tool in connection.tools]
+        agent.write_text("agent.json", agent.model_dump_json(indent=2))
+
     async def _handle_create_or_select_agent(self, msg_type: str, msg: dict[str, Any]) -> None:
         if msg_type == "create_agent":
             name = msg.get("name")
             if not isinstance(name, str):
                 raise ValueError("请输入 Agent 名称。")
             preset = str(msg.get("preset", "") or "").strip().lower()
-            if preset not in {"", "unity"}:
+            if preset not in {"", "unity", "blender"}:
                 raise ValueError("不支持的 Agent 模板。")
             next_agent = self.ctx.library.create(name.strip(), self.ctx.checked_directory(msg.get("parent")))
             if preset == "unity":
                 self._apply_unity_agent_preset(next_agent)
+                next_agent = self.ctx.library.load(next_agent.id)
+            elif preset == "blender":
+                self._apply_blender_agent_preset(next_agent)
                 next_agent = self.ctx.library.load(next_agent.id)
         else:
             agent_id = str(msg.get("id", ""))
@@ -1041,6 +1222,8 @@ class DesktopWebSocketSession:
             configs = load_mcp_config(self.ctx.mcp_path)
             if UNITY_MCP_ID in configs:
                 configs[UNITY_MCP_ID] = unity_connection()
+            if BLENDER_MCP_ID in configs:
+                configs[BLENDER_MCP_ID] = blender_connection()
             grants = msg["mcp_tools"]
             if not isinstance(grants, dict) or any(
                 connection_id not in configs or not isinstance(names, list)
@@ -1180,6 +1363,22 @@ class DesktopWebSocketSession:
         self.auto_approve = False
         await self.send_session(show_history=True)
 
+    async def _handle_recall_message(self, _msg_type: str, msg: dict[str, Any]) -> None:
+        if self.session.id in self.ctx.active_sessions or self.session.id in self.runs:
+            raise SessionConflict("请先停止当前任务再撤回消息。")
+        user_index = msg.get("user_index")
+        if type(user_index) is not int:
+            raise ValueError("撤回消息参数无效。")
+        updated, draft = recall_session_message(self.session, user_index=user_index)
+        self.session = self.session_store.save(updated) if updated.revision else updated
+        self.auto_approve = False
+        await self.send_session(show_history=True)
+        await self.ws.send_json({
+            "type": "message_recalled",
+            "conversation_id": self.session.id,
+            **draft,
+        })
+
     async def _handle_compact_conversation(self, _msg_type: str, _msg: dict[str, Any]) -> None:
         if self.session.id in self.ctx.active_sessions or self.session.id in self.runs:
             raise SessionConflict("请等待当前任务结束后再压缩对话。")
@@ -1224,6 +1423,7 @@ class DesktopWebSocketSession:
                 after_status = estimate_session_context(updated_draft, target_agent, running=False)
                 notice = {
                     "type": "context_compacted",
+                    "ts": self._now_ts(),
                     "before_tokens": before_status["used_tokens"],
                     "after_tokens": after_status["used_tokens"],
                     "before_messages": len(clean_messages),
@@ -1496,6 +1696,68 @@ class DesktopWebSocketSession:
         await self.ws.send_json({
             "type": "unity_plugin_installed", "installed": installed, "tools_enabled": enable_tools,
         })
+
+    # -- Blender handlers --
+
+    async def _handle_blender_status(self) -> None:
+        plugin = await asyncio.to_thread(blender_plugin_status)
+        live = await asyncio.to_thread(self.ctx.probe_blender_status_fn)
+        await self.ws.send_json({
+            "type": "blender_status",
+            "plugin": plugin,
+            **live,
+        })
+
+    async def _handle_check_blender_connection(self, _msg_type: str, _msg: dict[str, Any]) -> None:
+        if BLENDER_MCP_ID not in load_mcp_config(self.ctx.mcp_path):
+            raise ValueError("Blender MCP 尚未添加。请先安装 Blender 插件或在「设置 → MCP」添加 Blender。")
+        grants = self.ctx.library.load(self.agent.id).mcp_tools.get(BLENDER_MCP_ID, ()) if self.agent else ()
+        if not grants:
+            raise ValueError("当前 Agent 尚未授权 Blender 工具。请选择自建 Agent，再启用 Blender 工具。")
+        try:
+            info = await self.ctx.check_blender_connection_fn(self.session.workspace)
+        except McpError as exc:
+            raise ValueError(f"Blender 未连接。{exc}") from exc
+        await self.ws.send_json({"type": "blender_connection_checked", **info})
+
+    async def _handle_audit_blender_mesh(self, _msg_type: str, msg: dict[str, Any]) -> None:
+        raw_max = msg.get("max_triangles", 50_000)
+        try:
+            max_triangles = max(100, int(raw_max))
+        except (TypeError, ValueError):
+            max_triangles = 50_000
+        report = await asyncio.to_thread(self.ctx.audit_blender_mesh_fn, max_triangles)
+        await self.ws.send_json({"type": "blender_audit_result", **report})
+
+    async def _handle_install_blender_plugin(self, _msg_type: str, msg: dict[str, Any]) -> None:
+        custom_exe = str(msg.get("custom_exe") or "").strip() or None
+        enable_tools = msg.get("enable_tools") is True
+        if enable_tools and self.agent is None:
+            raise ValueError("请先选择自建 Agent，再启用 Blender 工具。")
+        result = await asyncio.to_thread(install_blender_plugin, custom_exe)
+        configs = load_mcp_config(self.ctx.mcp_path)
+        connection = self.ctx.add_blender_connection(configs)
+        if enable_tools and self.agent is not None:
+            updated = self.ctx.library.load(self.agent.id)
+            names = [tool.name for tool in connection.tools]
+            if updated.mcp_tools.get(connection.id) != names:
+                updated.mcp_tools[connection.id] = names
+                updated.write_text("agent.json", updated.model_dump_json(indent=2))
+            self.agent = updated
+        plugin = await asyncio.to_thread(blender_plugin_status, custom_exe)
+        await self.ws.send_json({
+            "type": "blender_plugin_installed",
+            **result,
+            "plugin": plugin,
+            "tools_enabled": enable_tools,
+        })
+        if enable_tools and self.agent is not None:
+            await self.send_session()
+
+    async def _handle_launch_blender(self, _msg_type: str, msg: dict[str, Any]) -> None:
+        custom_exe = str(msg.get("custom_exe") or "").strip() or None
+        result = await asyncio.to_thread(launch_blender, custom_exe)
+        await self.ws.send_json({"type": "blender_launched", **result})
 
     # -- Workspace & Run handlers --
 

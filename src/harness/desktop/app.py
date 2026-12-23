@@ -26,6 +26,12 @@ def _dispatch_internal_subcommand(argv: list[str]) -> bool:
         sys.argv = [argv[0], *argv[2:]]
         relay_main()
         return True
+    if len(argv) >= 2 and argv[1] == "--blender-relay":
+        from harness.mcp.blender_relay import main as blender_relay_main
+
+        sys.argv = [argv[0], *argv[2:]]
+        blender_relay_main()
+        return True
     if len(argv) >= 3 and argv[1] == "--shell-gate":
         if sys.stdin.buffer.read(1) != b"1":
             sys.exit(1)

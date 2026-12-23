@@ -115,6 +115,12 @@ class ContextCompactedEvent(BaseModel):
     summary: str
 
 
+class SteeringMessageEvent(BaseModel):
+    type: Literal["steering_message"] = "steering_message"
+    text: str
+    attachments: list[Attachment] = Field(default_factory=list)
+
+
 class ToolCallEvent(BaseModel):
     type: Literal["tool_call"] = "tool_call"
     tool_call: ToolCall
@@ -154,6 +160,7 @@ AgentEvent = Union[
     ThinkingDeltaEvent,
     StatusEvent,
     ContextCompactedEvent,
+    SteeringMessageEvent,
     ToolCallEvent,
     ToolResultEvent,
     TurnCompleteEvent,
