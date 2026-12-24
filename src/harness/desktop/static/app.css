@@ -1911,6 +1911,25 @@ input[type="checkbox"] { accent-color: var(--accent); }
 }
 .about-update-msg { margin: 0; font-size: .8rem; color: var(--muted); line-height: 1.5; }
 .about-update-msg.is-error { color: var(--danger); }
+.about-update-summary {
+  list-style: none; margin: 0; padding: 8px 10px;
+  display: grid; gap: 5px;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--paper) 78%, transparent);
+  font-size: .78rem; line-height: 1.45; color: var(--ink-soft);
+}
+.about-update-summary li {
+  position: relative; padding-inline-start: 11px;
+  overflow-wrap: anywhere;
+}
+.about-update-summary li::before {
+  content: ""; position: absolute; inset-inline-start: 1px; top: 0.56em;
+  width: 4px; height: 4px; border-radius: 50%;
+  background: var(--accent); opacity: 0.8;
+}
+.about-update-summary strong { color: var(--ink); font-weight: 600; }
+.about-update-summary-detail { color: var(--muted); }
 .about-update-progress { display: flex; align-items: center; gap: 10px; }
 .about-update-track {
   flex: 1; height: 6px; border-radius: 999px; overflow: hidden;

@@ -4048,6 +4048,44 @@ def test_ws_workspace_grouping_new_session_rename_and_open(tmp_path, monkeypatch
             assert opened_dirs and opened_dirs[-1].resolve() == proj_a.resolve()
 
 
+def test_updater_extracts_html_notes_and_concise_summary():
+    from harness.desktop.updater import extract_release_html_notes, summarize_release_notes
+
+    sample_html = """
+    <div class="markdown-body tmp-my-3">
+      <h2>GameDevHarness v0.2.4</h2>
+      <h3>新增</h3>
+      <ul>
+        <li><strong>项目文件夹分组</strong>：左侧会话自动按工作目录归类为可折叠文件夹，支持自定义别名。</li>
+        <li><strong>会话内搜索（<code>Ctrl+F</code>）</strong>：支持实时高亮、计数与上下跳转，自动展开折叠内容。</li>
+      </ul>
+      <h3>优化</h3>
+      <ul>
+        <li><strong>默认上下文预算调整为 256K</strong>。</li>
+        <li><strong>界面精简</strong>：重构左侧栏与设置页导航样式、会话操作改为右键菜单、常用操作按钮改为图标。</li>
+      </ul>
+      <h3>升级说明</h3>
+      <ul>
+        <li>下载 zip 解压运行。</li>
+      </ul>
+    </div>
+    """
+    notes = extract_release_html_notes(sample_html)
+    assert "项目文件夹分组" in notes
+    summary = summarize_release_notes(notes)
+    assert [item["title"] for item in summary] == [
+        "项目文件夹分组",
+        "会话内搜索（Ctrl+F）",
+        "默认上下文预算调整为 256K",
+        "界面精简",
+    ]
+    assert summary[0]["detail"] == "左侧会话自动按工作目录归类为可折叠文件夹，支持自定义别名"
+    assert summary[2]["detail"] == ""
+    assert summary[3]["detail"] == "重构左侧栏与设置页导航样式、会话操作改为右键菜单…"
+    assert not any("下载 zip" in item["title"] for item in summary)
+
+
+
 
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -33,6 +34,170 @@ _ALLOWED_EXACT_HOSTS = {
     "github-releases.githubusercontent.com",
 }
 _VERSION_PART_RE = re.compile(r"^\s*v?(\d+(?:\.\d+)*)", re.IGNORECASE)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_SKIP_SECTION_RE = re.compile(
+    r"(升级说明|下载与升级|下载|安装|download|upgrade|install|assets|full changelog)",
+    re.IGNORECASE,
+)
+_BOLD_BULLET_RE = re.compile(r"^\*\*(.+?)\*\*\s*(?:[：:\-—]\s*(.*))?$")
+
+
+class _ReleaseBodyHTMLParser(HTMLParser):
+    """Extract clean markdown-like lines from GitHub's release .markdown-body block."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._in_body = False
+        self._div_depth = 0
+        self._done = False
+        self._block_tag = ""
+        self._buf: list[str] = []
+        self.lines: list[str] = []
+
+    def _flush(self) -> None:
+        text = re.sub(r"[ \t]+", " ", "".join(self._buf)).strip()
+        self._buf.clear()
+        if not text:
+            return
+        if self._block_tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+            self.lines.append(f"### {text}")
+        elif self._block_tag == "li":
+            self.lines.append(f"- {text}")
+        else:
+            self.lines.append(text)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self._done:
+            return
+        t = tag.lower()
+        if not self._in_body:
+            if t == "div":
+                classes = dict(attrs).get("class") or ""
+                if "markdown-body" in classes.split():
+                    self._in_body = True
+                    self._div_depth = 1
+            return
+        if t == "div":
+            self._div_depth += 1
+        elif t in {"h1", "h2", "h3", "h4", "h5", "h6", "li", "p"}:
+            self._flush()
+            self._block_tag = t
+        elif t in {"strong", "b"}:
+            self._buf.append("**")
+        elif t == "br":
+            self._buf.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self._in_body or self._done:
+            return
+        t = tag.lower()
+        if t == "div":
+            self._div_depth -= 1
+            if self._div_depth <= 0:
+                self._flush()
+                self._in_body = False
+                self._done = True
+        elif t in {"h1", "h2", "h3", "h4", "h5", "h6", "li", "p"}:
+            self._flush()
+            self._block_tag = ""
+        elif t in {"strong", "b"}:
+            self._buf.append("**")
+
+    def handle_data(self, data: str) -> None:
+        if self._in_body and not self._done:
+            self._buf.append(data)
+
+
+def extract_release_html_notes(page_html: str) -> str:
+    if not page_html or "markdown-body" not in page_html:
+        return ""
+    parser = _ReleaseBodyHTMLParser()
+    parser.feed(page_html)
+    parser.close()
+    return "\n".join(parser.lines).strip()
+
+
+def _clean_inline_markdown(text: str) -> str:
+    cleaned = _MD_LINK_RE.sub(r"\1", text)
+    cleaned = cleaned.replace("`", "")
+    cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"__(.+?)__", r"\1", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
+def _condense_clause(text: str, max_len: int = 34) -> str:
+    cleaned = text.strip().rstrip("。.;；,，:：")
+    if not cleaned:
+        return ""
+    if len(cleaned) <= max_len:
+        return cleaned
+    for sep in ("。", "；", ";"):
+        if sep in cleaned:
+            first = cleaned.split(sep, 1)[0].strip().rstrip("，,")
+            if 6 <= len(first) <= max_len:
+                return first
+    for sep in ("，", ","):
+        if sep in cleaned:
+            first = cleaned.split(sep, 1)[0].strip()
+            if 8 <= len(first) <= max_len:
+                return first
+    clipped = cleaned[: max_len - 1]
+    if "、" in clipped and clipped.rfind("、") >= 10:
+        clipped = clipped[: clipped.rfind("、")]
+    return clipped.rstrip("，,、 ") + "…"
+
+
+def summarize_release_notes(notes: str, *, max_items: int = 5) -> list[dict[str, str]]:
+    if not notes or not notes.strip():
+        return []
+    items: list[dict[str, str]] = []
+    seen: set[str] = set()
+    skip_section = False
+    fallback_lines: list[str] = []
+
+    for raw_line in notes.splitlines():
+        line = raw_line.strip()
+        if not line or line in {"---", "***", "___"}:
+            continue
+        heading_match = re.match(r"^#{1,6}\s*(.+)$", line)
+        if heading_match:
+            heading = _clean_inline_markdown(heading_match.group(1))
+            skip_section = bool(_SKIP_SECTION_RE.search(heading))
+            continue
+        if skip_section:
+            continue
+        bullet_match = re.match(r"^(?:[-*•]|\d+\.)\s+(.+)$", line)
+        if bullet_match:
+            body = bullet_match.group(1).strip()
+            bold_match = _BOLD_BULLET_RE.match(body)
+            if bold_match:
+                title = _clean_inline_markdown(bold_match.group(1)).rstrip("。.;；：:")
+                detail = _condense_clause(_clean_inline_markdown(bold_match.group(2) or ""))
+            else:
+                plain = _clean_inline_markdown(body)
+                if "：" in plain and len(plain.split("：", 1)[0]) <= 18:
+                    left, right = plain.split("：", 1)
+                    title = left.strip()
+                    detail = _condense_clause(right)
+                else:
+                    title = _condense_clause(plain, max_len=40)
+                    detail = ""
+            key = f"{title}|{detail}"
+            if title and key not in seen:
+                seen.add(key)
+                items.append({"title": title, "detail": detail})
+                if len(items) >= max_items:
+                    break
+        elif not line.startswith(">") and not line.startswith("```"):
+            plain = _clean_inline_markdown(line)
+            if plain and not re.match(r"^GameDevHarness\s+v?\d", plain, re.IGNORECASE):
+                fallback_lines.append(plain)
+
+    if not items and fallback_lines:
+        for line in fallback_lines[: min(3, max_items)]:
+            items.append({"title": _condense_clause(line, max_len=42), "detail": ""})
+    return items
 
 
 def parse_version(raw: str) -> tuple[int, ...]:
@@ -298,18 +463,24 @@ class DesktopUpdater:
         latest_url = f"https://github.com/{self.repo}/releases/latest"
         response = await client.get(
             latest_url,
-            headers={"Accept": "application/json", "User-Agent": f"GameDevHarness/{self.current_version}"},
+            headers={"User-Agent": f"GameDevHarness/{self.current_version}"},
         )
         if response.status_code == 404:
             return {}
         response.raise_for_status()
         tag = ""
-        try:
-            payload = response.json()
-            if isinstance(payload, dict):
-                tag = str(payload.get("tag_name") or "").strip()
-        except ValueError:
-            pass
+        body = ""
+        content_type = (response.headers.get("content-type") or "").lower()
+        if "json" in content_type:
+            try:
+                payload = response.json()
+                if isinstance(payload, dict):
+                    tag = str(payload.get("tag_name") or "").strip()
+                    body = str(payload.get("body") or "").strip()
+            except ValueError:
+                pass
+        else:
+            body = extract_release_html_notes(response.text)
         if not tag:
             final_path = urlsplit(str(response.url)).path.rstrip("/")
             if "/releases/tag/" in final_path:
@@ -337,7 +508,7 @@ class DesktopUpdater:
             "tag_name": tag,
             "html_url": f"https://github.com/{self.repo}/releases/tag/{tag}",
             "published_at": "",
-            "body": "",
+            "body": body,
             "assets": assets,
         }
 
@@ -377,6 +548,7 @@ class DesktopUpdater:
                 "release_url": releases_url,
                 "published_at": "",
                 "notes": "",
+                "summary": [],
                 "asset_name": "",
                 "asset_size": 0,
                 "download_url": "",
@@ -396,6 +568,7 @@ class DesktopUpdater:
             can_update = False
             reason = "该版本未附带 Windows 压缩包，请前往 Releases 页面查看。"
 
+        notes = str(data.get("body") or "").strip()[:3000]
         info = {
             "current_version": self.current_version,
             "latest_version": latest_version,
@@ -405,7 +578,8 @@ class DesktopUpdater:
             "self_update_reason": reason,
             "release_url": str(data.get("html_url") or releases_url),
             "published_at": str(data.get("published_at") or ""),
-            "notes": str(data.get("body") or "").strip()[:3000],
+            "notes": notes,
+            "summary": summarize_release_notes(notes),
             "asset_name": str(asset.get("name") or "") if asset else "",
             "asset_size": int(asset.get("size") or 0) if asset else 0,
             "download_url": download_url,

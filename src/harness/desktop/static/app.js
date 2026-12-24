@@ -6461,11 +6461,34 @@ function renderUpdateCard(errorText = "") {
   const progWrap = byId("aboutUpdateProgress");
   const bar = byId("aboutUpdateBar");
   const pct = byId("aboutUpdatePct");
+  const summaryEl = byId("aboutUpdateSummary");
   const notesWrap = byId("aboutUpdateNotesWrap");
   const notesEl = byId("aboutUpdateNotes");
   const actions = byId("aboutUpdateActions");
   const installBtn = byId("installUpdateBtn");
   const openBtn = byId("openReleaseBtn");
+
+  const renderUpdateSummaryList = items => {
+    if (!summaryEl) return;
+    summaryEl.replaceChildren();
+    if (!Array.isArray(items) || !items.length) {
+      summaryEl.hidden = true;
+      return;
+    }
+    for (const item of items) {
+      const li = element("li");
+      if (typeof item === "string") {
+        li.textContent = item;
+      } else if (item && item.title) {
+        li.append(element("strong", "", item.title));
+        if (item.detail) {
+          li.append(element("span", "about-update-summary-detail", `：${item.detail}`));
+        }
+      }
+      if (li.childNodes.length || li.textContent) summaryEl.append(li);
+    }
+    summaryEl.hidden = !summaryEl.childElementCount;
+  };
 
   const st = updateRuntimeState?.state || "idle";
   const busy = updateChecking || st === "downloading" || st === "extracting" || st === "applying";
@@ -6480,6 +6503,7 @@ function renderUpdateCard(errorText = "") {
   if (errorText) {
     badge.hidden = true;
     msg.textContent = errorText;
+    renderUpdateSummaryList([]);
     progWrap.hidden = true;
     notesWrap.hidden = true;
     actions.hidden = false;
@@ -6496,6 +6520,7 @@ function renderUpdateCard(errorText = "") {
       ? `（${formatBytesMB(updateRuntimeState.downloaded_bytes)} / ${formatBytesMB(updateRuntimeState.total_bytes)}）`
       : "";
     msg.textContent = (updateRuntimeState.message || "") + (st === "downloading" ? dlText : "");
+    renderUpdateSummaryList(updateCheckInfo?.summary || []);
     progWrap.hidden = !(st === "downloading" || st === "extracting");
     bar.style.width = Math.max(0, Math.min(100, Number(updateRuntimeState.percent) || 0)) + "%";
     pct.textContent = (Number(updateRuntimeState.percent) || 0) + "%";
@@ -6520,7 +6545,8 @@ function renderUpdateCard(errorText = "") {
   progWrap.hidden = true;
   if (!updateCheckInfo) {
     badge.hidden = true;
-    msg.textContent = "点击「检查更新」从 GitHub Releases 检查最新版本。";
+    msg.textContent = "点击「检查更新」从 GitHub Releases 检查最新版本";
+    renderUpdateSummaryList([]);
     notesWrap.hidden = true;
     actions.hidden = true;
     return;
@@ -6533,8 +6559,9 @@ function renderUpdateCard(errorText = "") {
     badge.textContent = `新版本 v${updateCheckInfo.latest_version}`;
     const sizeLabel = updateCheckInfo.asset_size ? ` · ${formatBytesMB(updateCheckInfo.asset_size)}` : "";
     msg.textContent = updateCheckInfo.can_self_update
-      ? `发现新版本 v${updateCheckInfo.latest_version}${sizeLabel}，下载后可自动替换并重启（聊天记录与配置完整保留）。`
-      : `发现新版本 v${updateCheckInfo.latest_version}。${updateCheckInfo.self_update_reason || ""}`;
+      ? `发现新版本 v${updateCheckInfo.latest_version}${sizeLabel}，下载后自动替换并重启（历史数据与配置完整保留）`
+      : `发现新版本 v${updateCheckInfo.latest_version}，${updateCheckInfo.self_update_reason || ""}`;
+    renderUpdateSummaryList(updateCheckInfo.summary || []);
     if (updateCheckInfo.notes) {
       notesEl.textContent = updateCheckInfo.notes;
       notesWrap.hidden = false;
@@ -6550,8 +6577,9 @@ function renderUpdateCard(errorText = "") {
     badge.classList.remove("is-new");
     badge.textContent = "已是最新";
     msg.textContent = updateCheckInfo.no_releases
-      ? `当前版本 v${updateCheckInfo.current_version}（GitHub Releases 暂未发布正式版本）。`
-      : `当前已是最新版本 v${updateCheckInfo.current_version}。`;
+      ? `当前版本 v${updateCheckInfo.current_version}（GitHub Releases 暂未发布正式版本）`
+      : `当前已是最新版本 v${updateCheckInfo.current_version}`;
+    renderUpdateSummaryList([]);
     notesWrap.hidden = true;
     actions.hidden = false;
     installBtn.hidden = true;
