@@ -2,11 +2,17 @@
 
 **简体中文** | [English](README.en.md)
 
-GameDevHarness（原名 HarnessWK）是一个本地运行的 AI Agent 桌面工作台，搭配 VS、Rider、Unity 编辑器与 Blender 4.2–5.2+ LTS 使用，主要面向游戏开发、3D 资产建模流水线、多角色隔离与日常代码工程。
+GameDevHarness（原名 HarnessWK）是一个本地运行的 AI Agent 桌面工作台，搭配 Unity 编辑器与 Blender 4.2–5.2+ LTS 使用，主要面向游戏开发、3D 资产建模流水线、多角色隔离与日常代码工程。
 
 写这个工具的初衷很直接：把模型请求、工具调用、文件修改和上下文消耗都摊在明面上。改代码前能看 Diff，调 Unity 改场景前能看改动预览并点确认，跑久了或出错时也能回查每一轮到底发了什么、花了多少 Token、缓存有没有命中。它专注桌面端 Agent 编排和编辑器联动，不负责 IDE 内的行内代码补全或断点调试；适合已有 API 渠道、公司中转或本地模型，希望把上下文预算、提示词和审批权限握在自己手里的开发者。
 
-![GameDevHarness 主界面与 Unity 工具面板](docs/images/overview-unity.jpg)
+### 实录演示视频（B 站）
+
+> 空工程起步，同时控制 **Blender 5.2 + Unity** 18 分钟全自动完成化学滴液变色实验（建模、四视角自检、场景交互与中文化）实录复盘：[点击观看 B 站视频](https://www.bilibili.com/video/BV15WSszqEof/)
+
+[![Blender + Unity 实时联动 18 分钟实录（点击跳转 B 站观看）](docs/images/demo-video-cover.jpg)](https://www.bilibili.com/video/BV15WSszqEof/)
+
+![GameDevHarness 主界面、对话内联多图与用量缓存看板](docs/images/workbench-overview.png)
 
 ---
 
@@ -23,11 +29,11 @@ GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路�
 
 使用过程就是**指派某个人去某个工地干活**——切到开发 Agent 进代码仓库，它只会带着开发的工具和技能工作，不会把写作或其他角色的 Skill 混进来。
 
-![自建 Agent 独立配置 MCP 工具与权限](docs/images/agent-mcp-config.jpg)
+![自建 Agent 独立勾选 Unity（31）与 Blender（11）MCP 工具](docs/images/agent-mcp-config.png)
 
 同样的隔离思路也用在了 Unity 连接方式上：内置 Unity MCP 采用 **STDIO 中继 + 按项目路径哈希绑定的 Windows 命名管道（Named Pipe）**，Unity 侧直接基于 .NET 原生 `NamedPipeServerStream` 运行。
 - **不占端口、多开不串台**：同时打开多个 Unity 工程时，每个项目各自绑定独立管道，不用手动配端口号，也不会把项目 A 的修改误发到项目 B。
-- **零外部运行时依赖**：不需要额外安装 Node.js、uv 或常驻桥接服务，把插件脚本放进 `Editor/` 编译即可通信，外部共享服务则依然可以通过 Streamable HTTP MCP 接入。
+- **零外部运行时依赖**：不需要额外安装 Node.js、uv 或常驻桥接服务，内置插件以独立 UPM 包安装在 `Packages/com.gamedevharness.unity/` 编译即可通信，外部共享服务则依然可以通过 Streamable HTTP MCP 接入。
 
 ---
 
@@ -93,13 +99,13 @@ GameDevHarness 的设计参考了 QwenPaw 以 **Agent 为出发点** 的思路�
 
 ### 界面预览
 
-**文件改动 Diff 审阅**
+**内置角色模板（空白 Agent / Unity 开发助手 / Blender 建模助手）**
 
-![文件改动 Diff 审阅](docs/images/file-diff-review.jpg)
+![新建 Agent 角色模板](docs/images/new-agent-templates.png)
 
-**上下文窗口占用与缓存命中率看板**
+**Unity 视口截图全屏灯箱核对**
 
-![上下文窗口占用与缓存命中率看板](docs/images/conversation-cache-board.jpg)
+![Unity Game View 全屏灯箱预览](docs/images/unity-capture-lightbox.png)
 
 ---
 

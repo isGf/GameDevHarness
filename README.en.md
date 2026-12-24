@@ -2,11 +2,17 @@
 
 [简体中文](README.md) | **English**
 
-GameDevHarness (formerly *HarnessWK*) is a local AI Agent desktop workbench designed to run alongside Visual Studio, Rider, the Unity Editor, and Blender 4.2–5.2+ LTS. It focuses on game development, 3D modeling asset pipelines, role-based Agent isolation, and everyday software engineering.
+GameDevHarness (formerly *HarnessWK*) is a local AI Agent desktop workbench designed to run alongside the Unity Editor and Blender 4.2–5.2+ LTS. It focuses on game development, 3D modeling asset pipelines, role-based Agent isolation, and everyday software engineering.
 
 The goal is straightforward: keep every model request, tool call, file edit, and token cost transparent. You can review diffs before code edits are written, inspect a live preview and approve changes before anything touches a Unity scene, and trace every turn afterward—including exact prompts, token usage, and prompt-cache hit rates. GameDevHarness focuses on desktop Agent orchestration and editor integration alongside your IDE (which continues to handle inline completion and breakpoint debugging). It is built for developers who already have API keys, team gateways, or local models and want direct control over context budgets, prompts, and tool permissions.
 
-![GameDevHarness Main Workbench and Unity Tools Panel](docs/images/overview-unity.jpg)
+### Live Demo Video (Bilibili)
+
+> Starting from an empty Unity project, controlling **Blender 5.2 + Unity** side by side to model, self-check from 4 angles, assemble scenes, and localize UI in 18 minutes (Chinese narration): [Watch on Bilibili](https://www.bilibili.com/video/BV15WSszqEof/)
+
+[![Blender + Unity 18-Minute Live Demo on Bilibili](docs/images/demo-video-cover.jpg)](https://www.bilibili.com/video/BV15WSszqEof/)
+
+![GameDevHarness Workbench, Inline Captures, and Token/Cache Board](docs/images/workbench-overview.png)
 
 ---
 
@@ -23,7 +29,7 @@ Inspired by QwenPaw's **Agent-first** model, GameDevHarness separates the worker
 
 Working with GameDevHarness means assigning a specific Agent to a specific directory—when you point your Unity Agent at a codebase, it only brings development tools and skills with it.
 
-![Per-Agent MCP Tools and Runtime Permissions](docs/images/agent-mcp-config.jpg)
+![Per-Agent Unity (31) and Blender (11) MCP Tool Grants](docs/images/agent-mcp-config.png)
 
 The same isolation principle applies to Unity integration. GameDevHarness's built-in Unity MCP uses a **STDIO relay + Windows Named Pipe bound to each Unity project path**, served natively inside Unity via .NET `NamedPipeServerStream`:
 - **No port conflicts across multiple Unity projects**: Each open Unity Editor binds its own pipe automatically—no manual port numbers and no risk of sending Project A's edits to Project B.
@@ -93,13 +99,13 @@ Create a dedicated **Blender Modeling Assistant** (`Blender 建模助手`) Agent
 
 ### Screenshots
 
-**File Diff Review**
+**Built-in Role Templates (Blank / Unity Development Assistant / Blender Modeling Assistant)**
 
-![File Diff Review](docs/images/file-diff-review.jpg)
+![Create Agent Role Templates](docs/images/new-agent-templates.png)
 
-**Context Window & Prompt Cache Board**
+**Unity Viewport Capture Lightbox Inspection**
 
-![Context Window and Prompt Cache Board](docs/images/conversation-cache-board.jpg)
+![Unity Game View Fullscreen Lightbox](docs/images/unity-capture-lightbox.png)
 
 ---
 
