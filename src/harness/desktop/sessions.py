@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import json
+import os
 import re
 import sqlite3
+import tomllib
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,9 +18,95 @@ from harness.core.provider import OPENAI_COMPATIBLE_PROVIDERS, SUPPORTED_PROVIDE
 from harness.core.types import Message, Usage
 
 
-DEFAULT_CONTEXT_BUDGET = 1_000_000
+DEFAULT_CONTEXT_BUDGET = 256_000
 MIN_CONTEXT_BUDGET = 4_096
 MAX_CONTEXT_BUDGET = 2_000_000
+
+_GENERIC_PROJECT_NAMES = frozenset({
+    "my project", "new unity project", "unity", "project",
+    "sampleproject", "sample", "default", "untitled", "game", "client", "app",
+})
+_GENERIC_LEAF_NAMES = frozenset({
+    "unity", "unityproject", "unity_project", "client", "project", "src",
+    "app", "game", "assets", "repo", "code", "workspace", "main", "dev", "build",
+})
+_GENERIC_PARENT_NAMES = frozenset({
+    "users", "user", "desktop", "documents", "downloads", "unityprojects",
+    "projects", "repos", "repositories", "work", "workspace", "workspaces",
+    "code", "dev", "src", "home",
+})
+_UNITY_PRODUCT_NAME_RE = re.compile(r"^\s*productName:\s*(.+?)\s*$", re.MULTILINE)
+
+
+def normalize_workspace_key(workspace: str | Path | None) -> str:
+    raw = str(workspace or "").strip()
+    if not raw:
+        return ""
+    return os.path.normcase(os.path.normpath(raw))
+
+
+def _clean_candidate_name(raw: str | None) -> str:
+    if not raw:
+        return ""
+    name = raw.strip()
+    if len(name) >= 2 and name[0] == name[-1] and name[0] in ("'", '"'):
+        name = name[1:-1].strip()
+    if not name or name.lower() in _GENERIC_PROJECT_NAMES:
+        return ""
+    return name
+
+
+def infer_workspace_name(workspace: str | Path | None) -> str:
+    raw = str(workspace or "").strip()
+    if not raw:
+        return ""
+    path = Path(raw)
+    try:
+        if path.is_dir():
+            unity_settings = path / "ProjectSettings" / "ProjectSettings.asset"
+            if unity_settings.is_file():
+                try:
+                    head = unity_settings.read_text(encoding="utf-8", errors="ignore")[:65536]
+                    match = _UNITY_PRODUCT_NAME_RE.search(head)
+                    if match:
+                        candidate = _clean_candidate_name(match.group(1))
+                        if candidate:
+                            return candidate
+                except OSError:
+                    pass
+            pkg_json = path / "package.json"
+            if pkg_json.is_file():
+                try:
+                    data = json.loads(pkg_json.read_text(encoding="utf-8", errors="ignore")[:32768])
+                    if isinstance(data, dict) and isinstance(data.get("name"), str):
+                        candidate = _clean_candidate_name(data["name"])
+                        if candidate:
+                            return candidate
+                except (OSError, ValueError):
+                    pass
+            pyproject = path / "pyproject.toml"
+            if pyproject.is_file():
+                try:
+                    data = tomllib.loads(pyproject.read_text(encoding="utf-8", errors="ignore")[:32768])
+                    proj = data.get("project") if isinstance(data, dict) else None
+                    raw_name = proj.get("name") if isinstance(proj, dict) else None
+                    if not raw_name and isinstance(data, dict):
+                        poetry = data.get("tool", {}).get("poetry") if isinstance(data.get("tool"), dict) else None
+                        raw_name = poetry.get("name") if isinstance(poetry, dict) else None
+                    if isinstance(raw_name, str):
+                        candidate = _clean_candidate_name(raw_name)
+                        if candidate:
+                            return candidate
+                except (OSError, ValueError):
+                    pass
+    except OSError:
+        pass
+    leaf = path.name or raw
+    if leaf.lower() in _GENERIC_LEAF_NAMES:
+        parent = path.parent.name
+        if parent and parent.lower() not in _GENERIC_PARENT_NAMES:
+            return parent
+    return leaf
 
 
 class ModelConnection(BaseModel):
@@ -190,9 +279,55 @@ class SessionStore:
                     id INTEGER PRIMARY KEY CHECK (id = 1), snapshot TEXT NOT NULL
                 )"""
             )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS runtime_preferences (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), full_auto INTEGER NOT NULL DEFAULT 0
+                )"""
+            )
+            db.execute(
+                """CREATE TABLE IF NOT EXISTS workspace_aliases (
+                    workspace_key TEXT PRIMARY KEY, alias TEXT NOT NULL
+                )"""
+            )
             columns = {row[1] for row in db.execute("PRAGMA table_info(model_defaults)")}
             if "profile_id" not in columns:
                 db.execute("ALTER TABLE model_defaults ADD COLUMN profile_id TEXT")
+
+    def full_auto(self) -> bool:
+        with closing(sqlite3.connect(self.path)) as db:
+            row = db.execute("SELECT full_auto FROM runtime_preferences WHERE id = 1").fetchone()
+        return bool(row[0]) if row else False
+
+    def save_full_auto(self, enabled: bool) -> None:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute(
+                """INSERT INTO runtime_preferences (id, full_auto) VALUES (1, ?)
+                ON CONFLICT(id) DO UPDATE SET full_auto = excluded.full_auto""",
+                (1 if enabled else 0,),
+            )
+
+    def workspace_aliases(self) -> dict[str, str]:
+        with closing(sqlite3.connect(self.path)) as db:
+            rows = db.execute("SELECT workspace_key, alias FROM workspace_aliases").fetchall()
+        return {str(key): str(alias) for key, alias in rows if key and alias}
+
+    def set_workspace_alias(self, workspace: str | Path, alias: str) -> str:
+        key = normalize_workspace_key(workspace)
+        if not key:
+            raise ValueError("请先指定有效的工作目录。")
+        cleaned = alias.strip()
+        if len(cleaned) > 80:
+            raise ValueError("项目名称不能超过 80 个字符。")
+        with closing(sqlite3.connect(self.path)) as db, db:
+            if not cleaned:
+                db.execute("DELETE FROM workspace_aliases WHERE workspace_key = ?", (key,))
+            else:
+                db.execute(
+                    """INSERT INTO workspace_aliases (workspace_key, alias) VALUES (?, ?)
+                    ON CONFLICT(workspace_key) DO UPDATE SET alias = excluded.alias""",
+                    (key, cleaned),
+                )
+        return cleaned
 
     def appearance(self) -> AppearancePreferences:
         with closing(sqlite3.connect(self.path)) as db:
@@ -232,6 +367,7 @@ class SessionStore:
                 dict(row)
                 for row in db.execute(
                     """SELECT id, title, updated_at,
+                    COALESCE(json_extract(snapshot, '$.workspace'), '') AS workspace,
                     CASE WHEN paused THEN 'paused' ELSE '' END AS run_status
                     FROM sessions ORDER BY updated_at DESC, id"""
                 )
@@ -278,25 +414,31 @@ class SessionStore:
                 raise SessionConflict("找不到这套模型配置。")
             db.execute("DELETE FROM model_defaults WHERE profile_id = ?", (profile_id,))
 
-    def search(self, query: str) -> list[dict[str, str]]:
+    def search(self, query: str, *, aliases: dict[str, str] | None = None) -> list[dict[str, str]]:
         q = query.strip().lower()
         if not q:
             return self.list()
+        alias_map = aliases or {}
         matches: list[dict[str, str]] = []
         with closing(sqlite3.connect(self.path)) as db:
             db.row_factory = sqlite3.Row
             rows = db.execute(
                 """SELECT id, title, updated_at, snapshot,
+                COALESCE(json_extract(snapshot, '$.workspace'), '') AS workspace,
                 CASE WHEN paused THEN 'paused' ELSE '' END AS run_status
                 FROM sessions ORDER BY updated_at DESC, id"""
             ).fetchall()
         for row in rows:
             title = str(row["title"] or "")
-            if q in title.lower():
+            workspace = str(row["workspace"] or "")
+            ws_key = normalize_workspace_key(workspace)
+            ws_alias = alias_map.get(ws_key, "")
+            if q in title.lower() or (workspace and q in workspace.lower()) or (ws_alias and q in ws_alias.lower()):
                 matches.append({
                     "id": row["id"],
                     "title": title,
                     "updated_at": row["updated_at"],
+                    "workspace": workspace,
                     "run_status": row["run_status"],
                 })
                 continue
@@ -312,6 +454,7 @@ class SessionStore:
                     "id": row["id"],
                     "title": title,
                     "updated_at": row["updated_at"],
+                    "workspace": workspace,
                     "run_status": row["run_status"],
                 })
         return matches

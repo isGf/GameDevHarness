@@ -85,7 +85,15 @@ from harness.desktop.runtime import (
     should_auto_compact,
     trim_dangling_tool_calls,
 )
-from harness.desktop.sessions import ModelProfile, RunCheckpoint, Session, SessionConflict, SessionStore
+from harness.desktop.sessions import (
+    ModelProfile,
+    RunCheckpoint,
+    Session,
+    SessionConflict,
+    SessionStore,
+    infer_workspace_name,
+    normalize_workspace_key,
+)
 from harness.desktop.trace_review import cache_analytics, trace_review
 from harness.desktop.blender_mcp import BLENDER_MCP_ID, BlenderMcp, blender_connection
 from harness.desktop.blender_project import blender_plugin_status, install_blender_plugin, launch_blender
@@ -112,7 +120,7 @@ class DesktopWebSocketSession:
         self.session_store: SessionStore = ctx.store
         self.session: Session = ctx.new_session()
         self.auto_approve = False
-        self.full_auto = False
+        self.full_auto = ctx.store.full_auto()
         self.runs: dict[str, DesktopRun] = {}
         self._compact_tasks: set[asyncio.Task[None]] = set()
         self._handlers = {
@@ -154,6 +162,8 @@ class DesktopWebSocketSession:
             "install_blender_plugin": self._handle_install_blender_plugin,
             "launch_blender": self._handle_launch_blender,
             "set_workspace": self._handle_set_workspace,
+            "rename_workspace": self._handle_rename_workspace,
+            "open_workspace_folder": self._handle_open_workspace_folder,
             "user_message": self._handle_user_message_or_resume,
             "resume_run": self._handle_user_message_or_resume,
             "update_permissions": self._handle_update_permissions,
@@ -178,15 +188,34 @@ class DesktopWebSocketSession:
         self.session_store = self.agent.session_store if self.agent else self.ctx.store
         self.session = self.ctx.new_session(agent=self.agent)
 
+    def _enrich_session_items(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        aliases = self.ctx.store.workspace_aliases()
+        inferred_cache: dict[str, str] = {}
+        enriched: list[dict[str, Any]] = []
+        for item in items:
+            ws = str(item.get("workspace") or "")
+            ws_key = normalize_workspace_key(ws)
+            if ws_key and ws_key not in inferred_cache:
+                inferred_cache[ws_key] = infer_workspace_name(ws)
+            default_name = inferred_cache.get(ws_key, "")
+            alias = aliases.get(ws_key, "") if ws_key else ""
+            enriched.append({
+                **item,
+                "workspace": ws,
+                "workspace_key": ws_key,
+                "workspace_name": alias or default_name,
+                "workspace_alias": alias,
+                "workspace_default_name": default_name,
+                "run_status": (
+                    "approval" if active.approval else "running"
+                ) if (active := self.runs.get(item["id"])) else (
+                    "external" if item["id"] in self.ctx.active_sessions else item["run_status"]
+                ),
+            })
+        return enriched
+
     def session_list(self, current_store: SessionStore) -> list[dict[str, Any]]:
-        return [
-            {**item, "run_status": (
-                "approval" if active.approval else "running"
-            ) if (active := self.runs.get(item["id"])) else (
-                "external" if item["id"] in self.ctx.active_sessions else item["run_status"]
-            )}
-            for item in current_store.list()
-        ]
+        return self._enrich_session_items(current_store.list())
 
     def agent_activity(self) -> dict[str, dict[str, int]]:
         activity: dict[str, dict[str, int]] = {}
@@ -239,13 +268,23 @@ class DesktopWebSocketSession:
         )
         active_profile = next((profile for profile in profiles if profile.id == self.session.profile_id), None)
         profile_current = profile_is_current(self.session, active_profile)
+        workspace_str = str(self.session.workspace) if self.session.workspace else ""
+        workspace_aliases = self.ctx.store.workspace_aliases()
+        workspace_key = normalize_workspace_key(workspace_str)
+        workspace_default_name = infer_workspace_name(workspace_str) if workspace_key else ""
+        workspace_alias = workspace_aliases.get(workspace_key, "") if workspace_key else ""
         data: dict[str, Any] = {
             "type": "session_info",
             "id": self.session.id if self.session.revision else None,
             "conversation_id": self.session.id,
             "running": live is not None,
             "approval": live.approval if live else None,
-            "workspace": str(self.session.workspace) if self.session.workspace else "",
+            "workspace": workspace_str,
+            "workspace_key": workspace_key,
+            "workspace_name": workspace_alias or workspace_default_name,
+            "workspace_alias": workspace_alias,
+            "workspace_default_name": workspace_default_name,
+            "workspace_aliases": workspace_aliases,
             "unity_available": os.name == "nt",
             "unity_plugin_status": (
                 unity_plugin_status(SafetyPolicy(self.session.workspace, excluded_roots=self.ctx.private_roots()))
@@ -451,9 +490,17 @@ class DesktopWebSocketSession:
                     if os.name == "nt" and current.workspace and current.workspace.is_dir()
                     else ""
                 )
+                ws_str = str(current.workspace)
+                ws_key = normalize_workspace_key(ws_str)
+                ws_alias = self.ctx.store.workspace_aliases().get(ws_key, "") if ws_key else ""
+                ws_default = infer_workspace_name(ws_str) if ws_key else ""
                 await self.send_run(run, {
                     "type": "workspace_updated",
-                    "workspace": str(current.workspace),
+                    "workspace": ws_str,
+                    "workspace_key": ws_key,
+                    "workspace_name": ws_alias or ws_default,
+                    "workspace_alias": ws_alias,
+                    "workspace_default_name": ws_default,
                     "unity_plugin_status": plugin_status,
                 })
             if current.workspace and not current.workspace.is_dir():
@@ -1104,6 +1151,7 @@ class DesktopWebSocketSession:
             enable_full_auto = approved and msg.get("full_auto") is True
             if enable_full_auto:
                 self.full_auto = True
+                self.ctx.store.save_full_auto(True)
                 run.full_auto = True
             run.approval = None
             run.decision.set_result(approved)
@@ -1266,11 +1314,8 @@ class DesktopWebSocketSession:
 
     async def _handle_search_sessions(self, _msg_type: str, msg: dict[str, Any]) -> None:
         query = str(msg.get("query", ""))
-        found = self.session_store.search(query)
-        live_map = {item["id"]: item["run_status"] for item in self.session_list(self.session_store)}
-        for item in found:
-            if item["id"] in live_map:
-                item["run_status"] = live_map[item["id"]]
+        aliases = self.ctx.store.workspace_aliases()
+        found = self._enrich_session_items(self.session_store.search(query, aliases=aliases))
         await self.ws.send_json({
             "type": "session_search_results",
             "agent_id": self.agent.id if self.agent else "",
@@ -1325,10 +1370,16 @@ class DesktopWebSocketSession:
                 self.session, self.auto_approve = self.ctx.new_session(agent=self.agent), False
         await self.send_session(show_history=selected and msg_type == "delete_session")
 
-    async def _handle_clear_or_new_session(self, msg_type: str, _msg: dict[str, Any]) -> None:
+    async def _handle_clear_or_new_session(self, msg_type: str, msg: dict[str, Any]) -> None:
         if self.agent:
             self.agent = self.ctx.library.load(self.agent.id)
-        self.session = self.ctx.new_session(agent=self.agent)
+        fresh = self.ctx.new_session(agent=self.agent)
+        if msg_type == "new_session":
+            raw_ws = msg.get("workspace")
+            if isinstance(raw_ws, str) and raw_ws.strip():
+                folder = self.ctx.working_directory(self.ctx.checked_directory(raw_ws.strip()))
+                fresh = fresh.model_copy(update={"workspace": folder})
+        self.session = fresh
         self.auto_approve = False
         if msg_type == "clear":
             await self.ws.send_json({"type": "cleared"})
@@ -1768,10 +1819,30 @@ class DesktopWebSocketSession:
         folder = None if raw == "" else self.ctx.working_directory(self.ctx.checked_directory(raw))
         if self.session.checkpoint and folder != self.session.workspace:
             raise ValueError("请先继续当前任务，或新建会话后再更换工作目录。")
+        if folder is not None and "alias" in msg and isinstance(msg.get("alias"), str):
+            self.ctx.store.set_workspace_alias(folder, msg["alias"])
         updated = self.session.model_copy(update={"workspace": folder})
         self.session = self.session_store.save(updated) if updated.revision else updated
         self.auto_approve = False
         await self.send_session()
+
+    async def _handle_rename_workspace(self, _msg_type: str, msg: dict[str, Any]) -> None:
+        raw_ws = msg.get("workspace")
+        if not isinstance(raw_ws, str) or not raw_ws.strip():
+            raise ValueError("请指定要重命名的项目目录。")
+        alias = msg.get("alias")
+        if not isinstance(alias, str):
+            alias = ""
+        self.ctx.store.set_workspace_alias(raw_ws.strip(), alias)
+        await self.send_session()
+
+    async def _handle_open_workspace_folder(self, _msg_type: str, msg: dict[str, Any]) -> None:
+        raw_ws = msg.get("workspace")
+        if not isinstance(raw_ws, str) or not raw_ws.strip():
+            raise ValueError("请指定要打开的项目目录。")
+        folder = self.ctx.working_directory(self.ctx.checked_directory(raw_ws.strip()))
+        self.ctx.open_directory_fn(folder)
+        await self.ws.send_json({"type": "workspace_folder_opened"})
 
     async def _handle_user_message_or_resume(self, msg_type: str, msg: dict[str, Any]) -> None:
         resuming = msg_type == "resume_run"
@@ -1836,6 +1907,7 @@ class DesktopWebSocketSession:
     async def _handle_set_full_auto(self, _msg_type: str, msg: dict[str, Any]) -> None:
         enabled = msg.get("enabled") is True
         self.full_auto = enabled
+        self.ctx.store.save_full_auto(enabled)
         live = self.runs.get(self.session.id)
         if live is not None:
             live.full_auto = enabled

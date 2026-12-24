@@ -2392,7 +2392,7 @@ def test_desktop_custom_context_budget_and_manual_compaction(tmp_path: Path, mon
     with TestClient(server.create_app(default_workspace=tmp_path)) as client:
         with client.websocket_connect("/ws") as ws:
             info = ws.receive_json()
-            assert info["context_status"]["budget"] == 1_000_000
+            assert info["context_status"]["budget"] == 256_000
             assert info["context_status"]["custom_budget"] is None
 
             # Save a profile with per-model custom context budgets
@@ -3900,6 +3900,154 @@ def test_recall_message_truncates_history_and_restores_draft(tmp_path, monkeypat
             recalled = ws.receive_json()
             assert recalled["type"] == "message_recalled"
             assert recalled["text"] == "第二问"
+
+
+def test_full_auto_persists_across_app_restart(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    with TestClient(server.create_app(default_workspace=tmp_path), base_url="http://localhost") as client1:
+        with client1.websocket_connect("/ws") as ws:
+            init = ws.receive_json()
+            assert init["full_auto"] is False
+            ws.send_json({"type": "set_full_auto", "enabled": True})
+            updated = ws.receive_json()
+            assert updated["type"] == "full_auto_updated"
+            assert updated["full_auto"] is True
+
+    # Simulate restarting the desktop app against the same storage directory
+    with TestClient(server.create_app(default_workspace=tmp_path), base_url="http://localhost") as client2:
+        with client2.websocket_connect("/ws") as ws:
+            restarted = ws.receive_json()
+            assert restarted["full_auto"] is True
+            ws.send_json({"type": "set_full_auto", "enabled": False})
+            assert ws.receive_json()["full_auto"] is False
+
+
+def test_workspace_name_inference_and_aliases(tmp_path):
+    from harness.desktop.sessions import (
+        Session,
+        SessionStore,
+        infer_workspace_name,
+        normalize_workspace_key,
+    )
+
+    # Unity project with custom productName
+    unity_proj = tmp_path / "hazardousmaterialshandlingproject"
+    (unity_proj / "ProjectSettings").mkdir(parents=True)
+    (unity_proj / "ProjectSettings" / "ProjectSettings.asset").write_text(
+        "%YAML 1.1\nPlayerSettings:\n  productName: 西航航管危险品实训\n",
+        encoding="utf-8",
+    )
+    assert infer_workspace_name(unity_proj) == "西航航管危险品实训"
+
+    # Generic Unity template productName falls back to generic-leaf parent rule
+    generic_unity = tmp_path / "西航航管" / "Client"
+    (generic_unity / "ProjectSettings").mkdir(parents=True)
+    (generic_unity / "ProjectSettings" / "ProjectSettings.asset").write_text(
+        "PlayerSettings:\n  productName: My project\n",
+        encoding="utf-8",
+    )
+    assert infer_workspace_name(generic_unity) == "西航航管"
+
+    # package.json project name
+    js_proj = tmp_path / "web_repo"
+    js_proj.mkdir()
+    (js_proj / "package.json").write_text('{"name": "game-dashboard"}', encoding="utf-8")
+    assert infer_workspace_name(js_proj) == "game-dashboard"
+
+    # SessionStore aliases + workspace field in list/search
+    store = SessionStore(tmp_path / "sessions.sqlite3")
+    store.initialize()
+    store.save(Session(provider="openai", model="gpt-test", title="PB2 调整", workspace=unity_proj))
+    store.save(Session(provider="openai", model="gpt-test", title="纯聊天", workspace=None))
+
+    listed = store.list()
+    assert len(listed) == 2
+    by_title = {item["title"]: item for item in listed}
+    assert by_title["PB2 调整"]["workspace"] == str(unity_proj)
+    assert by_title["纯聊天"]["workspace"] == ""
+
+    assert store.set_workspace_alias(unity_proj, "西航危险品") == "西航危险品"
+    aliases = store.workspace_aliases()
+    assert aliases[normalize_workspace_key(unity_proj)] == "西航危险品"
+
+    # Searching by custom alias finds sessions in that workspace
+    hits = store.search("西航危险品", aliases=aliases)
+    assert [h["title"] for h in hits] == ["PB2 调整"]
+
+    # Clearing alias removes custom entry
+    assert store.set_workspace_alias(unity_proj, "   ") == ""
+    assert normalize_workspace_key(unity_proj) not in store.workspace_aliases()
+
+
+def test_ws_workspace_grouping_new_session_rename_and_open(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from harness.desktop import server
+    from harness.desktop.sessions import normalize_workspace_key
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    storage_root = tmp_path / "storage"
+    storage_root.mkdir()
+    proj_a = tmp_path / "ProjA"
+    proj_b = tmp_path / "ProjB"
+    proj_a.mkdir()
+    proj_b.mkdir()
+    (proj_a / "ProjectSettings").mkdir()
+    (proj_a / "ProjectSettings" / "ProjectSettings.asset").write_text(
+        "PlayerSettings:\n  productName: 危险品训练\n", encoding="utf-8",
+    )
+
+    opened_dirs: list = []
+
+    class DummyProvider(ModelProvider):
+        async def generate(self, messages, tools=None, system_prompt="", stream_callback=None):
+            return ModelResponse(content="收到")
+
+    monkeypatch.setattr(server, "create_provider", lambda **_: DummyProvider(model="mock-ws"))
+    monkeypatch.setattr(server, "open_directory", opened_dirs.append)
+    app = server.create_app(default_workspace=storage_root)
+    with TestClient(app, base_url="http://localhost") as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.receive_json()
+
+            # Set workspace with custom alias and send a message to persist session
+            ws.send_json({"type": "set_workspace", "workspace": str(proj_a), "alias": "西航危品"})
+            info = ws.receive_json()
+            assert info["type"] == "session_info"
+            assert info["workspace_name"] == "西航危品"
+            assert info["workspace_alias"] == "西航危品"
+            assert info["workspace_default_name"] == "危险品训练"
+
+            ws.send_json({"type": "user_message", "text": "检查场景", "checkpoint_updates": True})
+            while ws.receive_json()["type"] != "run_complete":
+                pass
+
+            # Create new session directly bound to proj_b (folder '+' button)
+            ws.send_json({"type": "new_session", "workspace": str(proj_b)})
+            info_b = ws.receive_json()
+            assert info_b["type"] == "session_info"
+            assert normalize_workspace_key(info_b["workspace"]) == normalize_workspace_key(proj_b)
+            assert info_b["workspace_name"] == "ProjB"
+            assert any(s["workspace_name"] == "西航危品" for s in info_b["sessions"])
+
+            # Rename proj_a alias via rename_workspace, then clear back to default
+            ws.send_json({"type": "rename_workspace", "workspace": str(proj_a), "alias": "危品项目"})
+            renamed = ws.receive_json()
+            assert any(s["workspace_name"] == "危品项目" for s in renamed["sessions"])
+
+            ws.send_json({"type": "rename_workspace", "workspace": str(proj_a), "alias": ""})
+            reset = ws.receive_json()
+            assert any(s["workspace_name"] == "危险品训练" for s in reset["sessions"])
+
+            # Open project directory
+            ws.send_json({"type": "open_workspace_folder", "workspace": str(proj_a)})
+            opened = ws.receive_json()
+            assert opened["type"] == "workspace_folder_opened"
+            assert opened_dirs and opened_dirs[-1].resolve() == proj_a.resolve()
+
+
 
 
 

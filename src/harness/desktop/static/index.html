@@ -77,10 +77,15 @@
           </div>
         </div>
       </div>
-      <div class="details-anchor">
-        <button class="button quiet" id="fileReviewBtn" type="button" aria-expanded="false" aria-controls="fileReview" disabled>文件改动</button>
-        <button class="button quiet" id="traceBtn" type="button" aria-expanded="false" aria-controls="tracePanel" disabled>运行记录</button>
-        <button class="button quiet" id="detailsBtn" type="button" aria-expanded="false" aria-controls="chatDetails" disabled>对话详情</button>
+      <div class="topbar-right">
+        <button class="button quiet icon-btn chat-find-trigger" id="chatFindBtn" type="button" aria-expanded="false" aria-controls="chatFindBar" aria-label="搜索当前对话" title="搜索当前对话 (Ctrl+F)">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        </button>
+        <div class="details-anchor">
+          <button class="button quiet" id="fileReviewBtn" type="button" aria-expanded="false" aria-controls="fileReview" disabled>文件改动</button>
+          <button class="button quiet" id="traceBtn" type="button" aria-expanded="false" aria-controls="tracePanel" disabled>运行记录</button>
+          <button class="button quiet" id="detailsBtn" type="button" aria-expanded="false" aria-controls="chatDetails" disabled>对话详情</button>
+        </div>
       </div>
     </header>
     <div class="workspace-body" id="workspaceBody">
@@ -112,6 +117,21 @@
             </section>
           </div>
         </main>
+        <div class="chat-find-bar" id="chatFindBar" role="search" aria-label="搜索当前对话" hidden>
+          <svg class="chat-find-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="chatFindInput" class="chat-find-input" type="text" placeholder="搜索当前对话…" autocomplete="off" spellcheck="false" aria-label="搜索当前对话关键词">
+          <span class="chat-find-count" id="chatFindCount" aria-live="polite"></span>
+          <span class="chat-find-sep" aria-hidden="true"></span>
+          <button class="button quiet icon-action-btn" id="chatFindPrevBtn" type="button" aria-label="上一处" title="上一处 (Shift+Enter)" disabled>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
+          </button>
+          <button class="button quiet icon-action-btn" id="chatFindNextBtn" type="button" aria-label="下一处" title="下一处 (Enter)" disabled>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <button class="button quiet icon-action-btn" id="chatFindCloseBtn" type="button" aria-label="关闭搜索" title="关闭 (Esc)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
         <button class="button scroll-bottom-btn" id="scrollBottomBtn" type="button" hidden>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14m-7-7 7 7 7-7"/></svg>
           回到底部
@@ -140,10 +160,8 @@
               <p class="operation-note" id="attachmentStatus" role="status" hidden></p>
               <div class="composer-toolbar">
                 <div class="composer-tools">
-                  <button class="button composer-skill-btn" id="chatSkillSelect" type="button" popovertarget="chatSkillMenu" aria-label="为此消息添加技能" aria-expanded="false" hidden disabled>
-                    <svg class="inline-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 5.8L21 9.7l-4.7 4.3 1.2 6.3L12 17.2 6.5 20.3l1.2-6.3L3 9.7l6.4-.9z"/></svg>
-                    <span>技能</span>
-                    <svg class="agent-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                  <button class="button composer-icon-btn composer-skill-btn" id="chatSkillSelect" type="button" popovertarget="chatSkillMenu" aria-label="为此消息添加技能" title="为此消息添加技能" aria-expanded="false" hidden disabled>
+                    <svg class="inline-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 5.8L21 9.7l-4.7 4.3 1.2 6.3L12 17.2 6.5 20.3l1.2-6.3L3 9.7l6.4-.9z"/></svg>
                   </button>
                   <div id="chatSkillMenu" class="skill-menu" popover="auto" role="group" aria-label="选择要添加的技能"></div>
                   <input type="file" id="attachmentInput" accept="image/png,image/jpeg,image/webp,text/plain,.txt,.log,.md,.json,.csv,.yaml,.yml,.xml,.toml,.ini,.cs,.shader,.cginc,.hlsl,.asmdef,.asmref,.uxml,.uss,.py,.js,.ts,.tsx,.jsx,.css,.html,.sql,.sh,.ps1,.bat" multiple hidden>
@@ -168,7 +186,7 @@
                   </div>
                 </div>
                 <button class="button danger" id="stopBtn" type="button" hidden><svg width="11" height="11" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="9" height="9" rx="1.8"/></svg>停止本轮</button>
-                <button class="button primary" id="sendBtn" disabled><svg class="send-arrow" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-7 7 7-7 7 7"/></svg><span id="sendBtnLabel">发送</span></button>
+                <button class="button primary composer-send-btn" id="sendBtn" aria-label="发送" title="发送消息（Enter）" disabled><svg id="sendBtnIcon" class="send-arrow" width="16" height="16" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5m-7 7 7-7 7 7"/></svg></button>
               </div>
             </form>
           </div>
@@ -204,7 +222,6 @@
               <strong class="details-model-name" id="detailsModel"></strong>
               <span class="details-provider-tag" id="detailsProvider" hidden></span>
             </div>
-            <p class="details-endpoint" id="detailsEndpoint"></p>
           </div>
 
           <div class="details-card context-board" id="contextBoard">
@@ -216,7 +233,7 @@
               <span class="context-bar-fill" id="contextBarFill"></span>
             </div>
             <div class="context-foot-row">
-              <strong class="context-meter-value" id="contextMeterValue">0 / 1M (0%)</strong>
+              <strong class="context-meter-value" id="contextMeterValue">0 / 256K (0%)</strong>
               <button class="button sm" id="compactContextBtn" type="button" disabled title="使用当前模型将早期对话提炼为精炼摘要，释放上下文窗口（达到 95% 上限时也会自动触发）">压缩对话</button>
             </div>
             <span class="settings-status" id="compactContextStatus" role="status"></span>
@@ -445,12 +462,12 @@
     <header class="settings-head"><h2 id="agentSettingsTitle">Agent 配置</h2><button type="button" class="button quiet" data-close-local>关闭</button></header>
     <div class="settings-layout">
       <div class="settings-tabs" role="tablist" aria-label="Agent 配置分类" aria-orientation="vertical">
-        <button type="button" class="button quiet settings-tab" role="tab" id="agentOverviewTab" aria-selected="true" aria-controls="agentOverviewPanel">概览</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="agentInstructionsTab" aria-selected="false" aria-controls="agentInstructionsPanel" tabindex="-1">默认提示词</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="agentSkillsTab" aria-selected="false" aria-controls="agentSkillsPanel" tabindex="-1">技能</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="agentMcpTab" aria-selected="false" aria-controls="agentMcpPanel" tabindex="-1">MCP</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="agentMemoryTab" aria-selected="false" aria-controls="agentMemoryPanel" tabindex="-1">长期记忆</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="agentRuntimeTab" aria-selected="false" aria-controls="agentRuntimePanel" tabindex="-1">运行权限</button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentOverviewTab" aria-selected="true" aria-controls="agentOverviewPanel"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/></svg><span>概览</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentInstructionsTab" aria-selected="false" aria-controls="agentInstructionsPanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></svg><span>默认提示词</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentSkillsTab" aria-selected="false" aria-controls="agentSkillsPanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 5.8L21 9.7l-4.7 4.3 1.2 6.3L12 17.2 6.5 20.3l1.2-6.3L3 9.7l6.4-.9z"/></svg><span>技能</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentMcpTab" aria-selected="false" aria-controls="agentMcpPanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg><span>MCP</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentMemoryTab" aria-selected="false" aria-controls="agentMemoryPanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg><span>长期记忆</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="agentRuntimeTab" aria-selected="false" aria-controls="agentRuntimePanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>运行权限</span></button>
       </div>
       <section class="settings-panel" id="agentOverviewPanel" role="tabpanel" aria-labelledby="agentOverviewTab">
         <h3 id="agentOverviewName">概览</h3>
@@ -569,7 +586,7 @@
   <dialog id="historyDialog" class="local-dialog" aria-labelledby="historyActionTitle">
     <header class="settings-head"><h2 id="historyActionTitle"></h2></header>
     <form id="historyActionForm">
-      <label id="historyTitleRow" class="settings-row">会话名称
+      <label id="historyTitleRow" class="settings-row"><span id="historyTitleLabel">会话名称</span>
         <input id="historyTitleInput" type="text" minlength="1" maxlength="120" required>
       </label>
       <p class="settings-hint" id="historyActionHint"></p>
@@ -643,6 +660,11 @@
           <button type="button" class="button" data-choose-folder="workspaceInput" hidden>浏览</button>
         </div>
       </div>
+      <div class="settings-row" id="workspaceAliasRow">
+        <label for="workspaceAliasInput">项目名称（可选）</label>
+        <input id="workspaceAliasInput" maxlength="80" placeholder="留空则自动识别项目名">
+        <span class="settings-hint">仅用于左侧栏和顶部显示，不会修改磁盘目录名称</span>
+      </div>
       <div class="settings-footer">
         <p class="settings-status" role="status"></p>
         <button class="button primary" type="submit">应用</button>
@@ -656,13 +678,13 @@
     </header>
     <div class="settings-layout">
       <div class="settings-tabs" role="tablist" aria-label="设置分类" aria-orientation="vertical">
-        <button type="button" class="button quiet settings-tab" role="tab" id="modelsTab" aria-selected="true" aria-controls="modelsPanel">模型</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="permissionsTab" aria-selected="false" aria-controls="permissionsPanel" tabindex="-1">权限</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="skillPoolTab" aria-selected="false" aria-controls="skillPoolPanel" tabindex="-1">技能池</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="mcpTab" aria-selected="false" aria-controls="mcpPanel" tabindex="-1">MCP 连接</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="storageTab" aria-selected="false" aria-controls="storagePanel" tabindex="-1">本地数据</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="appearanceTab" aria-selected="false" aria-controls="appearancePanel" tabindex="-1">外观</button>
-        <button type="button" class="button quiet settings-tab" role="tab" id="aboutTab" aria-selected="false" aria-controls="aboutPanel" tabindex="-1">关于<span class="update-dot" id="aboutUpdateDot" hidden aria-hidden="true"></span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="modelsTab" aria-selected="true" aria-controls="modelsPanel"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg><span>模型</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="permissionsTab" aria-selected="false" aria-controls="permissionsPanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>权限</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="skillPoolTab" aria-selected="false" aria-controls="skillPoolPanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.6 5.8L21 9.7l-4.7 4.3 1.2 6.3L12 17.2 6.5 20.3l1.2-6.3L3 9.7l6.4-.9z"/></svg><span>技能池</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="mcpTab" aria-selected="false" aria-controls="mcpPanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8z"/></svg><span>MCP 连接</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="storageTab" aria-selected="false" aria-controls="storagePanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></svg><span>本地数据</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="appearanceTab" aria-selected="false" aria-controls="appearancePanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18 2.5 2.5 0 0 1 0-5 2 2 0 0 0 2-2V9a6 6 0 0 0-2-6z"/></svg><span>外观</span></button>
+        <button type="button" class="button quiet settings-tab" role="tab" id="aboutTab" aria-selected="false" aria-controls="aboutPanel" tabindex="-1"><svg class="settings-tab-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><span>关于</span><span class="update-dot" id="aboutUpdateDot" hidden aria-hidden="true"></span></button>
       </div>
       <section class="settings-panel" id="modelsPanel" role="tabpanel" aria-labelledby="modelsTab">
         <h3>模型配置</h3>
@@ -716,17 +738,17 @@
             <span class="settings-hint" id="modelFetchStatus" role="status"></span>
           </div>
           <div class="settings-row">
-            <label for="profileModels">已添加模型（用于测试和应用）</label>
+            <label for="profileModels">已添加模型</label>
             <div class="model-field">
               <select id="profileModels"></select>
               <button class="button" type="button" id="removeModelBtn">移除此模型</button>
             </div>
           </div>
           <div class="settings-row" id="contextBudgetRow">
-            <label for="contextBudgetSelect">上下文预算（Token，按模型保存）</label>
+            <label for="contextBudgetSelect">上下文预算</label>
             <div class="context-budget-controls">
               <select id="contextBudgetSelect" aria-describedby="contextBudgetHint">
-                <option value="">默认（1M）</option>
+                <option value="">默认（256K）</option>
                 <option value="24000">24K</option>
                 <option value="32000">32K</option>
                 <option value="64000">64K</option>
@@ -740,7 +762,7 @@
               </select>
               <input type="text" inputmode="numeric" id="contextBudgetInput" placeholder="例如 128000、200k 或 1m" aria-label="自定义上下文预算" aria-describedby="contextBudgetHint" hidden>
             </div>
-            <span class="settings-hint" id="contextBudgetHint">达到上限的 95% 时自动压缩早期上下文；可按模型窗口大小选择档位或输入自定义值（支持 k / m 简写）。</span>
+            <span class="settings-hint" id="contextBudgetHint">达到上限的 95% 时自动压缩早期上下文</span>
           </div>
           <div class="model-checks">
             <button class="button" type="button" id="checkConnectivityBtn">测试连通性</button>

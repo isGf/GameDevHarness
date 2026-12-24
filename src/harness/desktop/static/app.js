@@ -44,6 +44,7 @@ const localDialogs = {
   update_agent_skill: agentSettings,
   remove_agent_skill: agentSettings,
   set_workspace: byId("workspaceDialog"),
+  rename_workspace: historyDialog,
   rename_session: historyDialog,
   delete_session: historyDialog,
 };
@@ -225,6 +226,7 @@ let budgetSettingsRequested = false;
 const availableDuringRun = new Set([
   "inspect_agent", "save_agent", "save_agent_mcp", "install_pool_skill", "open_skill_directory",
   "open_session", "new_session", "select_agent", "create_agent", "rename_session", "delete_session", "fork_session",
+  "rename_workspace", "open_workspace_folder",
   "open_unity_worklog", "check_unity_connection", "audit_unity_missing", "find_unity_references",
   "check_blender_connection", "audit_blender_mesh", "install_blender_plugin", "launch_blender",
   "set_full_auto",
@@ -363,13 +365,18 @@ function updateControls() {
   const unavailable = !ready || Boolean(pending);
   const hasDraft = Boolean(promptInput.value.trim() || draftAttachments.length);
   const canQueue = running && !unavailable && !attachmentRead && hasDraft;
-  const sendBtnLabel = byId("sendBtnLabel");
+  const sendBtnIcon = byId("sendBtnIcon");
   sendBtn.hidden = running && !hasDraft;
   sendBtn.disabled = running ? !canQueue : (unavailable || Boolean(attachmentRead));
   const steerQueuedBtn = byId("steerQueuedBtn");
   if (steerQueuedBtn) steerQueuedBtn.disabled = !ready || Boolean(pending);
-  if (sendBtnLabel) sendBtnLabel.textContent = running ? "排队" : "发送";
-  sendBtn.title = running ? "将消息加入队列，本轮结束后自动发送" : "发送消息（Enter）";
+  sendBtn.setAttribute("aria-label", running ? "加入队列" : "发送");
+  sendBtn.title = running ? "加入队列，本轮结束后自动发送（Enter）" : "发送消息（Enter）";
+  if (sendBtnIcon) {
+    sendBtnIcon.innerHTML = running
+      ? '<path d="M4 6h10M4 12h7M4 18h7M17 11v8M13 15h8"/>'
+      : '<path d="M12 19V5m-7 7 7-7 7 7"/>';
+  }
   attachBtn.disabled = unavailable || Boolean(attachmentRead);
   for (const button of byId("attachmentChips").querySelectorAll("button")) button.disabled = attachBtn.disabled;
   promptInput.readOnly = submittedDraft;
@@ -454,6 +461,10 @@ function updateControls() {
   chatSkillSelect.disabled = unavailable || installedSkills.length === 0;
   if (chatSkillSelect.disabled && chatSkillMenu.matches(":popover-open")) chatSkillMenu.hidePopover();
   for (const button of sessionList.querySelectorAll("button")) {
+    if (button.classList.contains("project-folder-toggle")) {
+      button.disabled = false;
+      continue;
+    }
     button.disabled = unavailable || button.hasAttribute("data-session-busy");
   }
   applyConfigBtn.disabled = !ready || running || Boolean(pending);
@@ -578,9 +589,9 @@ function setBlenderActionStatus(message, error = false, detail = "") {
   }
 }
 
-function renderWorkspace(path) {
-  workspaceBadge.textContent = path || "选择工作目录";
-  workspaceButton.title = path || "设置此对话的工作目录";
+function renderWorkspace(path, displayName = "") {
+  workspaceBadge.textContent = displayName || path || "选择工作目录";
+  workspaceButton.title = path ? `${path}（点击更改工作目录或项目名称）` : "设置此对话的工作目录";
   byId("settingsWorkspace").textContent = path || "未设置";
 }
 
@@ -686,65 +697,264 @@ function renderAgentActivity(activity = {}) {
   }
 }
 
+const FOLDER_STATE_KEY = "gdh_folder_open_state";
+let folderOpenState = {};
+try {
+  const savedFolders = JSON.parse(localStorage.getItem(FOLDER_STATE_KEY) || "{}");
+  if (savedFolders && typeof savedFolders === "object") folderOpenState = savedFolders;
+} catch {}
+let lastAutoExpandedSessionId = null;
+
+function saveFolderOpenState() {
+  try { localStorage.setItem(FOLDER_STATE_KEY, JSON.stringify(folderOpenState)); } catch {}
+}
+
+function normalizeWorkspaceKeyClient(raw) {
+  const cleaned = String(raw || "").trim().replace(/\//g, "\\").replace(/\\+$/, "");
+  return cleaned.toLowerCase();
+}
+
+function positionPopoverAtPointer(popover, event) {
+  popover.showPopover();
+  const menuRect = popover.getBoundingClientRect();
+  const gap = 8;
+  const left = Math.max(gap, Math.min(event.clientX, window.innerWidth - menuRect.width - gap));
+  const fitsBelow = event.clientY + menuRect.height + gap <= window.innerHeight;
+  const top = fitsBelow
+    ? event.clientY
+    : Math.max(gap, event.clientY - menuRect.height);
+  popover.style.left = left + "px";
+  popover.style.right = "auto";
+  popover.style.top = top + "px";
+  popover.style.bottom = "auto";
+}
+
+function buildSessionRow(item, statusMap, isSearchMode) {
+  const li = element("li");
+  const row = element("div", "history-row");
+  const button = element("button", "session-button");
+  button.type = "button";
+  button.dataset.sessionId = item.id;
+  const formattedDate = dateFormat.format(new Date(item.updated_at));
+  button.title = `${item.title}\n${formattedDate} · 右键查看操作`;
+  if (item.id === sessionId) button.setAttribute("aria-current", "true");
+  button.append(element("span", "session-title", item.title));
+  const statusInfo = statusMap[item.run_status];
+  if (statusInfo || isSearchMode) {
+    const tail = element("span", "session-tail");
+    if (statusInfo) tail.append(element("span", `session-status-badge ${statusInfo[1]}`, statusInfo[0]));
+    if (isSearchMode) {
+      const shortDate = formattedDate.split(" ")[0];
+      const dateEl = element("time", "session-time", shortDate);
+      dateEl.dateTime = item.updated_at;
+      tail.append(dateEl);
+    }
+    button.append(tail);
+  }
+  button.onclick = () => requestSession({ type: "open_session", id: item.id });
+  const actions = element("div", "history-actions");
+  actions.setAttribute("popover", "auto");
+  button.addEventListener("contextmenu", event => {
+    event.preventDefault();
+    dismissHistoryMenu();
+    positionPopoverAtPointer(actions, event);
+  });
+  for (const [action, label] of [["fork_session", "创建分支"], ["rename_session", "重命名"], ["export_session", "导出 Markdown"], ["delete_session", "删除"]]) {
+    const actionButton = element("button", "button quiet", label);
+    actionButton.type = "button";
+    actionButton.classList.toggle("history-delete", action === "delete_session");
+    actionButton.toggleAttribute("data-session-busy", action !== "export_session" && action !== "fork_session" && ["running", "approval", "external"].includes(item.run_status));
+    actionButton.onclick = () => {
+      actions.hidePopover();
+      if (action === "export_session") {
+        send({ type: "export_session", id: item.id });
+        return;
+      }
+      if (action === "fork_session") {
+        requestSession({ type: "fork_session", id: item.id });
+        return;
+      }
+      showHistoryAction(action, item);
+    };
+    actions.append(actionButton);
+  }
+  row.append(button);
+  li.append(row, actions);
+  return { li, button };
+}
+
 function renderSessions(list, fromSearch = false) {
   if (!fromSearch) sessions = list;
   const focusedId = document.activeElement?.dataset.sessionId;
   sessionList.replaceChildren();
   const emptyEl = byId("historyEmpty");
-  emptyEl.textContent = fromSearch && sessionSearchInput.value.trim() ? "没有匹配的会话" : "暂无已保存会话";
+  const isSearchMode = fromSearch && Boolean(sessionSearchInput.value.trim());
+  emptyEl.textContent = isSearchMode ? "没有匹配的会话" : "暂无已保存会话";
   emptyEl.hidden = Boolean(list.length);
+
+  const statusMap = {
+    running: ["运行中", "is-running"],
+    approval: ["待审批", "is-approval"],
+    paused: ["已暂停", "is-paused"],
+    external: ["其他窗口", "is-paused"],
+  };
+
+  const boundMap = new Map();
+  const unboundItems = [];
   for (const item of list) {
-    const li = element("li");
-    const row = element("div", "history-row");
-    const button = element("button", "session-button");
-    button.dataset.sessionId = item.id;
-    button.title = item.title;
-    if (item.id === sessionId) button.setAttribute("aria-current", "true");
-    const date = element("time", "session-time", dateFormat.format(new Date(item.updated_at)));
-    date.dateTime = item.updated_at;
-    const status = {running: "运行中", approval: "等待审批", paused: "已暂停", external: "其他窗口运行中"}[item.run_status];
-    button.append(element("span", "session-title", item.title),
-      status ? element("span", "session-time", status) : date);
-    button.onclick = () => requestSession({ type: "open_session", id: item.id });
-    const toggle = element("button", "button quiet history-menu-toggle", "⋯");
-    toggle.type = "button";
-    toggle.setAttribute("aria-label", item.title + " 的会话操作");
-    const actions = element("div", "history-actions");
-    actions.setAttribute("popover", "auto");
-    toggle.popoverTargetElement = actions;
-    actions.addEventListener("beforetoggle", event => {
-      if (event.newState !== "open") return;
-      const rect = toggle.getBoundingClientRect();
-      const below = window.innerHeight - rect.bottom;
-      const above = below < 112 && rect.top > below;
-      actions.style.right = Math.max(8, window.innerWidth - rect.right) + "px";
-      actions.style.top = above ? "auto" : (rect.bottom + 4) + "px";
-      actions.style.bottom = above ? (window.innerHeight - rect.top + 4) + "px" : "auto";
-    });
-    for (const [action, label] of [["fork_session", "创建分支"], ["rename_session", "重命名"], ["export_session", "导出 Markdown"], ["delete_session", "删除"]]) {
-      const actionButton = element("button", "button quiet", label);
-      actionButton.type = "button";
-      actionButton.classList.toggle("history-delete", action === "delete_session");
-      actionButton.toggleAttribute("data-session-busy", action !== "export_session" && action !== "fork_session" && ["running", "approval", "external"].includes(item.run_status));
-      actionButton.onclick = () => {
-        actions.hidePopover();
-        if (action === "export_session") {
-          send({ type: "export_session", id: item.id });
-          return;
-        }
-        if (action === "fork_session") {
-          requestSession({ type: "fork_session", id: item.id });
-          return;
-        }
-        showHistoryAction(action, item);
-      };
-      actions.append(actionButton);
+    const key = item.workspace_key || "";
+    if (!key) {
+      unboundItems.push(item);
+      continue;
     }
-    row.append(button, toggle);
-    li.append(row, actions);
-    sessionList.append(li);
-    if (focusedId === item.id) button.focus();
+    let group = boundMap.get(key);
+    if (!group) {
+      group = {
+        key,
+        workspace: item.workspace || "",
+        name: item.workspace_name || item.workspace || "未命名项目",
+        alias: item.workspace_alias || "",
+        defaultName: item.workspace_default_name || "",
+        isUnbound: false,
+        items: [],
+      };
+      boundMap.set(key, group);
+    }
+    group.items.push(item);
   }
+
+  const folders = [...boundMap.values()];
+  if (unboundItems.length) {
+    folders.push({
+      key: "__unbound__",
+      workspace: "",
+      name: "未绑定项目",
+      alias: "",
+      defaultName: "",
+      isUnbound: true,
+      items: unboundItems,
+    });
+  }
+
+  const currentWsKey = modelState?.workspace_key || "";
+  const sessionSwitched = sessionId && sessionId !== lastAutoExpandedSessionId;
+  if (sessionSwitched) lastAutoExpandedSessionId = sessionId;
+
+  const chevronSvg = '<svg class="project-folder-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+  const folderSvg = '<svg class="project-folder-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.5h6l2 2h9v9.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5Z"/></svg>';
+  const unboundSvg = '<svg class="project-folder-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.7 7.1L4 20l1.1-4.8A8 8 0 1 1 21 12Z"/></svg>';
+  const plusSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+
+  folders.forEach((folder, folderIdx) => {
+    const containsActive = Boolean(sessionId && folder.items.some(it => it.id === sessionId));
+    const matchesCurrentWorkspace = Boolean(!folder.isUnbound && currentWsKey && folder.key === currentWsKey);
+    const hasApproval = folder.items.some(it => it.run_status === "approval");
+    const hasRunning = folder.items.some(it => it.run_status === "running");
+
+    if (sessionSwitched && containsActive && folderOpenState[folder.key] === false) {
+      folderOpenState[folder.key] = true;
+      saveFolderOpenState();
+    }
+
+    let isOpen;
+    if (isSearchMode) {
+      isOpen = true;
+    } else if (typeof folderOpenState[folder.key] === "boolean") {
+      isOpen = folderOpenState[folder.key];
+    } else {
+      isOpen = containsActive || matchesCurrentWorkspace || folders.length === 1 || folderIdx === 0;
+    }
+
+    const folderLi = element("li", "project-folder");
+    folderLi.classList.toggle("is-open", isOpen);
+    folderLi.classList.toggle("has-active", containsActive || matchesCurrentWorkspace);
+
+    const head = element("div", "project-folder-head");
+    const toggle = element("button", "project-folder-toggle");
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", String(isOpen));
+    toggle.title = folder.isUnbound
+      ? "未绑定工作目录的会话"
+      : `${folder.name}\n${folder.workspace}\n右键可重命名或打开目录`;
+    toggle.innerHTML = chevronSvg + (folder.isUnbound ? unboundSvg : folderSvg);
+    toggle.append(element("span", "project-folder-name", folder.name));
+
+    const dot = element("span", "project-folder-dot");
+    dot.classList.toggle("is-approval", hasApproval);
+    dot.hidden = isOpen || (!hasRunning && !hasApproval);
+    dot.title = hasApproval ? "有会话等待审批" : "有会话运行中";
+    toggle.append(dot, element("span", "project-folder-count", String(folder.items.length)));
+
+    const subList = element("ul", "project-folder-list");
+    subList.hidden = !isOpen;
+
+    toggle.onclick = () => {
+      const nextOpen = !folderLi.classList.contains("is-open");
+      folderLi.classList.toggle("is-open", nextOpen);
+      toggle.setAttribute("aria-expanded", String(nextOpen));
+      subList.hidden = !nextOpen;
+      dot.hidden = nextOpen || (!hasRunning && !hasApproval);
+      if (!isSearchMode) {
+        folderOpenState[folder.key] = nextOpen;
+        saveFolderOpenState();
+      }
+    };
+
+    head.append(toggle);
+
+    if (!folder.isUnbound) {
+      const addBtn = element("button", "project-folder-add");
+      addBtn.type = "button";
+      addBtn.innerHTML = plusSvg;
+      addBtn.setAttribute("aria-label", `在 ${folder.name} 下新建会话`);
+      addBtn.title = "在此项目下新建会话";
+      addBtn.onclick = event => {
+        event.stopPropagation();
+        requestSession({ type: "new_session", workspace: folder.workspace });
+      };
+      head.append(addBtn);
+
+      const folderMenu = element("div", "history-actions");
+      folderMenu.setAttribute("popover", "auto");
+      head.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        dismissHistoryMenu();
+        positionPopoverAtPointer(folderMenu, event);
+      });
+      const menuSpecs = [
+        ["new", "在此项目新建会话"],
+        ["rename", "重命名项目"],
+        ["open", "打开所在目录"],
+      ];
+      for (const [act, label] of menuSpecs) {
+        const menuBtn = element("button", "button quiet", label);
+        menuBtn.type = "button";
+        menuBtn.onclick = () => {
+          folderMenu.hidePopover();
+          if (act === "new") {
+            requestSession({ type: "new_session", workspace: folder.workspace });
+          } else if (act === "rename") {
+            showWorkspaceRenameAction(folder);
+          } else if (act === "open") {
+            requestSession({ type: "open_workspace_folder", workspace: folder.workspace });
+          }
+        };
+        folderMenu.append(menuBtn);
+      }
+      folderLi.append(head, folderMenu, subList);
+    } else {
+      folderLi.append(head, subList);
+    }
+
+    for (const item of folder.items) {
+      const { li, button } = buildSessionRow(item, statusMap, isSearchMode);
+      subList.append(li);
+      if (focusedId === item.id) button.focus();
+    }
+
+    sessionList.append(folderLi);
+  });
+
   byId("chatTitle").textContent = sessions.find(item => item.id === sessionId)?.title ?? "新会话";
   updateControls();
 }
@@ -873,12 +1083,14 @@ scrollBottomBtn.onclick = () => jumpToBottomNow();
 
 async function copyText(text, button) {
   if (!text) return;
+  const isIcon = button.dataset.iconOnly === "1";
   const label = button.dataset.copyLabel || button.textContent;
   button.dataset.copyLabel = label;
+  let copied = false;
   try {
     if (!navigator.clipboard?.writeText) throw new Error("Clipboard API unavailable");
     await navigator.clipboard.writeText(text);
-    button.textContent = "已复制";
+    copied = true;
   } catch {
     const focus = document.activeElement;
     const selection = document.getSelection();
@@ -889,7 +1101,6 @@ async function copyText(text, button) {
     field.style.cssText = "position:fixed;left:-9999px;top:0";
     (settings.open ? settings : document.body).append(field);
     field.select();
-    let copied = false;
     try { copied = document.execCommand("copy"); } catch { /* Clipboard unavailable. */ }
     field.remove();
     focus?.focus({ preventScroll: true });
@@ -897,15 +1108,41 @@ async function copyText(text, button) {
       selection.removeAllRanges();
       for (const range of ranges) selection.addRange(range);
     }
+  }
+  if (isIcon) {
+    button.innerHTML = copied ? SVG_CHECK : SVG_COPY;
+    button.classList.toggle("is-copied", copied);
+    button.title = copied ? "已复制" : "请选中文本复制";
+  } else {
     button.textContent = copied ? "已复制" : "请选中文本复制";
   }
   clearTimeout(button.copyTimer);
-  button.copyTimer = setTimeout(() => { button.textContent = label; }, 1800);
+  button.copyTimer = setTimeout(() => {
+    if (isIcon) {
+      button.innerHTML = SVG_COPY;
+      button.classList.remove("is-copied");
+      button.title = label;
+    } else {
+      button.textContent = label;
+    }
+  }, 1600);
 }
 
-function copyButton(label, getText) {
-  const button = element("button", "button quiet copy-button", label);
+const SVG_COPY = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const SVG_CHECK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+const SVG_BRANCH = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 8.5c0 4.5-3.5 5-12 5"/></svg>';
+const SVG_RECALL = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
+
+function copyButton(label, getText, { iconOnly = false } = {}) {
+  const button = element("button", iconOnly ? "button quiet copy-button icon-action-btn" : "button quiet copy-button", iconOnly ? "" : label);
   button.type = "button";
+  if (iconOnly) {
+    button.innerHTML = SVG_COPY;
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    button.dataset.iconOnly = "1";
+    button.dataset.copyLabel = label;
+  }
   button.onclick = () => copyText(getText(), button);
   return button;
 }
@@ -920,7 +1157,7 @@ function entry(role, name, getText) {
   }
   const foot = element("div", "entry-foot");
   const footActions = element("div", "entry-foot-actions");
-  const copy = copyButton("复制", getText);
+  const copy = copyButton("复制", getText, { iconOnly: true });
   copy.hidden = role === "assistant";
   footActions.append(copy);
   foot.append(footActions);
@@ -1030,9 +1267,11 @@ function userMessage(text, skills = [], attachments = [], ts = "", steered = fal
       if (copyBtn) copyBtn.hidden = true;
     }
     if (userIndex !== null && actions) {
-      const recallBtn = element("button", "button quiet copy-button recall-msg-btn", "撤回");
+      const recallBtn = element("button", "button quiet copy-button icon-action-btn recall-msg-btn");
       recallBtn.type = "button";
+      recallBtn.innerHTML = SVG_RECALL;
       recallBtn.dataset.userIndex = String(userIndex);
+      recallBtn.setAttribute("aria-label", "撤回消息");
       recallBtn.title = "撤回此消息及之后的回复，并将原内容放回输入框";
       recallBtn.disabled = !ready || running || Boolean(pending);
       recallBtn.onclick = () => openRecallDialog(userIndex);
@@ -1120,10 +1359,16 @@ function showHistoryAction(action, item) {
   const form = byId("historyActionForm");
   form.dataset.action = action;
   form.dataset.sessionId = item.id;
+  form.dataset.workspace = "";
   byId("historyActionTitle").textContent = rename ? "重命名会话" : "删除会话";
+  byId("historyTitleLabel").textContent = "会话名称";
   byId("historyTitleRow").hidden = !rename;
   const input = byId("historyTitleInput");
   input.disabled = !rename;
+  input.required = rename;
+  input.minLength = rename ? 1 : 0;
+  input.maxLength = 120;
+  input.placeholder = "";
   input.value = item.title;
   byId("historyActionHint").textContent = rename ? "" : "要删除「" + item.title + "」及其对话记录吗？";
   const confirmBtn = byId("confirmHistoryAction");
@@ -1134,10 +1379,43 @@ function showHistoryAction(action, item) {
   if (rename) input.select();
   else byId("cancelHistoryAction").focus();
 }
+
+function showWorkspaceRenameAction(folder) {
+  const form = byId("historyActionForm");
+  form.dataset.action = "rename_workspace";
+  form.dataset.sessionId = "";
+  form.dataset.workspace = folder.workspace;
+  byId("historyActionTitle").textContent = "重命名项目";
+  byId("historyTitleLabel").textContent = "项目显示名称";
+  byId("historyTitleRow").hidden = false;
+  const input = byId("historyTitleInput");
+  input.disabled = false;
+  input.required = false;
+  input.minLength = 0;
+  input.maxLength = 80;
+  input.placeholder = folder.defaultName ? `留空恢复默认：${folder.defaultName}` : "留空恢复默认名称";
+  input.value = folder.alias || "";
+  byId("historyActionHint").textContent = `${folder.workspace}（仅改侧栏和顶部显示名，不动磁盘目录）`;
+  const confirmBtn = byId("confirmHistoryAction");
+  confirmBtn.textContent = "保存";
+  confirmBtn.classList.add("primary");
+  confirmBtn.classList.remove("skill-remove-button");
+  showLocalDialog(historyDialog);
+  input.select();
+}
+
 byId("cancelHistoryAction").onclick = () => historyDialog.close();
 byId("historyActionForm").onsubmit = event => {
   event.preventDefault();
   const form = event.currentTarget;
+  if (form.dataset.action === "rename_workspace") {
+    requestSession({
+      type: "rename_workspace",
+      workspace: form.dataset.workspace,
+      alias: byId("historyTitleInput").value.trim(),
+    });
+    return;
+  }
   requestSession({type: form.dataset.action, id: form.dataset.sessionId, title: byId("historyTitleInput").value});
 };
 
@@ -1503,6 +1781,7 @@ byId("recallMessageForm").onsubmit = event => {
 };
 
 function showTranscript(transcript) {
+  closeChatFind(false);
   finishTurn();
   conversationUsage = { total: 0, input: 0, output: 0, cached: 0, cacheInput: 0, calls: 0, reportedCalls: 0, legacyTotal: false, runs: [] };
   completedRunCount = 0;
@@ -1769,7 +2048,7 @@ function renderContextBoard(status) {
   if (!info || !valueEl) return;
 
   const used = Math.max(0, Number(info.used_tokens || 0));
-  const budget = Math.max(1, Number(info.budget || 1000000));
+  const budget = Math.max(1, Number(info.budget || 256000));
   const ratio = used / budget;
   const pct = Math.min(100, Math.round(ratio * 100));
   valueEl.textContent = `${formatCompactTokens(used)} / ${formatCompactTokens(budget)} (${pct}%)`;
@@ -1804,9 +2083,6 @@ function renderChatDetails() {
     providerEl.textContent = profile ? profile.name : (modelState.provider || "");
     providerEl.hidden = !providerEl.textContent;
   }
-  const endpointEl = byId("detailsEndpoint");
-  endpointEl.textContent = modelState.api_base_url || "默认接口";
-  endpointEl.title = modelState.api_base_url || "由服务商 SDK 解析";
   renderContextBoard(modelState?.context_status);
   const { total, input, output, cached, cacheInput, calls, reportedCalls, legacyTotal } = conversationUsage;
   const format = value => value.toLocaleString("zh-CN");
@@ -2922,7 +3198,7 @@ function handle(data) {
       }
       renderChatSkills();
       renderAgents(data);
-      renderWorkspace(data.workspace);
+      renderWorkspace(data.workspace, data.workspace_name);
       if (data.blender_mcp_id) blenderMcpId = data.blender_mcp_id;
       syncUnityStatusPill();
       syncBlenderStatusPill();
@@ -3006,6 +3282,10 @@ function handle(data) {
       directoryStatusScope = null;
       updateControls();
       break;
+    case "workspace_folder_opened":
+      pending = "";
+      updateControls();
+      break;
     case "unity_plugin_installed":
       pending = "";
       if (modelState) modelState.unity_plugin_status = "up_to_date";
@@ -3085,8 +3365,12 @@ function handle(data) {
       break;
     case "workspace_updated":
       modelState.workspace = data.workspace;
+      if ("workspace_key" in data) modelState.workspace_key = data.workspace_key;
+      if ("workspace_name" in data) modelState.workspace_name = data.workspace_name;
+      if ("workspace_alias" in data) modelState.workspace_alias = data.workspace_alias;
+      if ("workspace_default_name" in data) modelState.workspace_default_name = data.workspace_default_name;
       if ("unity_plugin_status" in data) modelState.unity_plugin_status = data.unity_plugin_status;
-      renderWorkspace(data.workspace);
+      renderWorkspace(data.workspace, data.workspace_name);
       updateControls();
       syncUnityStatusPill();
       break;
@@ -3326,8 +3610,10 @@ function handle(data) {
         const footActions = foot?.querySelector(".entry-foot-actions");
         if (foot) foot.hidden = false;
         if (footActions && !footActions.querySelector(".fork-turn-btn")) {
-          const forkBtn = element("button", "button quiet copy-button fork-turn-btn", "分支");
+          const forkBtn = element("button", "button quiet copy-button icon-action-btn fork-turn-btn");
           forkBtn.type = "button";
+          forkBtn.innerHTML = SVG_BRANCH;
+          forkBtn.setAttribute("aria-label", "创建分支");
           forkBtn.title = "从此处创建分支会话（保留截至本轮的上下文）";
           forkBtn.onclick = () => requestSession({ type: "fork_session", id: sessionId, after_run: runIndex });
           footActions.append(forkBtn);
@@ -3882,8 +4168,13 @@ function renderChatSkills() {
   }
   chips.hidden = !selectedSkills.size;
   chatSkillSelect.hidden = !modelState?.agent;
+  chatSkillSelect.classList.toggle("has-selection", selectedSkills.size > 0);
   chatSkillSelect.title = installed.length
-    ? (selectedSkills.size >= maxSkills ? "已达添加上限，可取消已选技能" : "为此消息添加或移除技能")
+    ? (selectedSkills.size >= maxSkills
+      ? `已选 ${selectedSkills.size} 个技能（已达上限）`
+      : selectedSkills.size > 0
+        ? `已选 ${selectedSkills.size} 个技能，点击管理`
+        : "为此消息添加技能")
     : "暂无可用技能";
   chatSkillMenu.replaceChildren();
   for (const name of installed) {
@@ -3988,8 +4279,30 @@ createAgentBtn.onclick = () => {
   byId("agentParent").value = modelState.agent_parent;
   showLocalDialog(localDialogs.create_agent);
 };
+function syncWorkspaceAliasField(rawPath) {
+  const row = byId("workspaceAliasRow");
+  const aliasInput = byId("workspaceAliasInput");
+  if (!row || !aliasInput) return;
+  const trimmed = String(rawPath || "").trim();
+  row.hidden = !trimmed;
+  if (!trimmed) {
+    aliasInput.value = "";
+    aliasInput.placeholder = "留空则自动识别项目名";
+    return;
+  }
+  const key = normalizeWorkspaceKeyClient(trimmed);
+  const aliases = modelState?.workspace_aliases || {};
+  aliasInput.value = aliases[key] || "";
+  if (key && key === modelState?.workspace_key && modelState?.workspace_default_name) {
+    aliasInput.placeholder = `留空使用默认：${modelState.workspace_default_name}`;
+  } else {
+    aliasInput.placeholder = "留空则自动识别项目名";
+  }
+}
+
 function openWorkspaceDialog() {
   byId("workspaceInput").value = modelState.workspace;
+  syncWorkspaceAliasField(modelState.workspace);
   showLocalDialog(localDialogs.set_workspace);
   updateControls();
 }
@@ -4406,6 +4719,7 @@ setInterval(() => {
   if (!document.hidden && ready && (shouldShowBlenderUi() || modelState?.blender_available)) requestBlenderStatus();
 }, 12000);
 byId("workspaceInput").addEventListener("input", () => {
+  syncWorkspaceAliasField(byId("workspaceInput").value);
   setLocalStatus(localDialogs.set_workspace, "");
   updateControls();
 });
@@ -4592,7 +4906,10 @@ byId("createAgentForm").onsubmit = event => {
 };
 byId("workspaceForm").onsubmit = event => {
   event.preventDefault();
-  requestSession({ type: "set_workspace", workspace: byId("workspaceInput").value.trim() });
+  const ws = byId("workspaceInput").value.trim();
+  const payload = { type: "set_workspace", workspace: ws };
+  if (ws) payload.alias = byId("workspaceAliasInput").value.trim();
+  requestSession(payload);
 };
 byId("agentRenameForm").onsubmit = event => {
   event.preventDefault();
@@ -5683,8 +6000,283 @@ const chatPanels = [
   [unityStatusPill, unityPanel, setUnityPanelOpen],
   [blenderStatusPill, blenderPanel, setBlenderPanelOpen],
 ];
+const chatFindBar = byId("chatFindBar");
+const chatFindBtn = byId("chatFindBtn");
+const chatFindInput = byId("chatFindInput");
+const chatFindCount = byId("chatFindCount");
+const chatFindPrevBtn = byId("chatFindPrevBtn");
+const chatFindNextBtn = byId("chatFindNextBtn");
+const chatFindCloseBtn = byId("chatFindCloseBtn");
+const CHAT_FIND_MAX_HITS = 1500;
+const CHAT_FIND_ROOT_SELECTOR = ".entry .content, .compact-card-body, .thinking-body, .tool-summary";
+let chatFindHits = [];
+let chatFindIndex = -1;
+let chatFindCapped = false;
+let chatFindTimer = 0;
+let chatFindComposing = false;
+
+function updateChatFindUi() {
+  const query = chatFindInput ? chatFindInput.value.trim() : "";
+  const total = chatFindHits.length;
+  if (!query) {
+    chatFindCount.textContent = "";
+    chatFindCount.classList.remove("is-empty");
+  } else if (!total) {
+    chatFindCount.textContent = "无结果";
+    chatFindCount.classList.add("is-empty");
+  } else {
+    chatFindCount.textContent = `${chatFindIndex + 1} / ${total}${chatFindCapped ? "+" : ""}`;
+    chatFindCount.classList.remove("is-empty");
+  }
+  const navDisabled = total === 0;
+  chatFindPrevBtn.disabled = navDisabled;
+  chatFindNextBtn.disabled = navDisabled;
+}
+
+function clearChatFindHighlights() {
+  const parents = new Set();
+  for (const mark of stream.querySelectorAll("mark.chat-find-hit")) {
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    parent.removeChild(mark);
+    parents.add(parent);
+  }
+  for (const parent of parents) parent.normalize();
+  chatFindHits = [];
+  chatFindIndex = -1;
+  chatFindCapped = false;
+  stream.classList.remove("is-finding");
+}
+
+function revealChatFindAncestor(el) {
+  let node = el?.parentElement;
+  while (node && node !== stream) {
+    if (node.tagName === "DETAILS" && !node.open) {
+      node.open = true;
+    } else if (node.classList.contains("user-bubble") && node.classList.contains("is-collapsed")) {
+      const expandBtn = node.querySelector(":scope > .user-expand-btn");
+      if (expandBtn) expandBtn.click();
+      else node.classList.remove("is-collapsed");
+    }
+    node = node.parentElement;
+  }
+}
+
+function jumpToChatFindHit(index, smooth = true) {
+  if (!chatFindHits.length) {
+    updateChatFindUi();
+    return;
+  }
+  if (chatFindHits.some(hit => !hit.isConnected)) {
+    runChatFind(false);
+    if (!chatFindHits.length) return;
+  }
+  const prev = chatFindHits[chatFindIndex];
+  if (prev) prev.classList.remove("is-current");
+  chatFindIndex = ((index % chatFindHits.length) + chatFindHits.length) % chatFindHits.length;
+  const current = chatFindHits[chatFindIndex];
+  current.classList.add("is-current");
+  revealChatFindAncestor(current);
+  following = false;
+  current.scrollIntoView({ block: "center", behavior: smooth ? "smooth" : "auto" });
+  updateChatFindUi();
+  requestAnimationFrame(updateScrollButton);
+}
+
+function stepChatFind(delta) {
+  if (chatFindTimer) {
+    window.clearTimeout(chatFindTimer);
+    chatFindTimer = 0;
+    runChatFind(true);
+    return;
+  }
+  if (!chatFindHits.length) {
+    if (chatFindInput.value.trim()) runChatFind(true);
+    return;
+  }
+  jumpToChatFindHit(chatFindIndex + delta, true);
+}
+
+function runChatFind(jump = true) {
+  if (chatFindTimer) {
+    window.clearTimeout(chatFindTimer);
+    chatFindTimer = 0;
+  }
+  clearChatFindHighlights();
+  const query = chatFindInput.value.trim();
+  if (!query) {
+    updateChatFindUi();
+    return;
+  }
+  const needle = query.toLowerCase();
+  const needleLen = needle.length;
+  const roots = stream.querySelectorAll(CHAT_FIND_ROOT_SELECTOR);
+  const textNodes = [];
+  for (const root of roots) {
+    if (root.closest("#emptyState")) continue;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+        const parent = node.parentElement;
+        if (!parent || parent.closest("button, script, style, svg, .code-block-head, .user-expand-btn, mark.chat-find-hit")) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let current;
+    while ((current = walker.nextNode())) {
+      if (current.nodeValue.toLowerCase().includes(needle)) textNodes.push(current);
+    }
+  }
+  const hits = [];
+  let capped = false;
+  for (const node of textNodes) {
+    if (hits.length >= CHAT_FIND_MAX_HITS) {
+      capped = true;
+      break;
+    }
+    const text = node.nodeValue;
+    const lower = text.toLowerCase();
+    let pos = 0;
+    let matchIdx = lower.indexOf(needle, pos);
+    if (matchIdx === -1) continue;
+    const frag = document.createDocumentFragment();
+    while (matchIdx !== -1) {
+      if (hits.length >= CHAT_FIND_MAX_HITS) {
+        capped = true;
+        break;
+      }
+      if (matchIdx > pos) frag.append(document.createTextNode(text.slice(pos, matchIdx)));
+      const mark = document.createElement("mark");
+      mark.className = "chat-find-hit";
+      mark.textContent = text.slice(matchIdx, matchIdx + needleLen);
+      frag.append(mark);
+      hits.push(mark);
+      pos = matchIdx + needleLen;
+      matchIdx = lower.indexOf(needle, pos);
+    }
+    if (pos < text.length) frag.append(document.createTextNode(text.slice(pos)));
+    node.parentNode?.replaceChild(frag, node);
+  }
+  chatFindHits = hits;
+  chatFindCapped = capped;
+  if (hits.length) {
+    stream.classList.add("is-finding");
+    if (jump) {
+      const chatTop = chat.getBoundingClientRect().top + 48;
+      let startIdx = hits.findIndex(hit => {
+        if (hit.closest("details:not([open])")) return false;
+        const rect = hit.getBoundingClientRect();
+        return rect.height > 0 && rect.bottom >= chatTop;
+      });
+      if (startIdx < 0) startIdx = 0;
+      jumpToChatFindHit(startIdx, false);
+    } else {
+      chatFindIndex = 0;
+      hits[0].classList.add("is-current");
+      updateChatFindUi();
+    }
+  } else {
+    updateChatFindUi();
+  }
+}
+
+function openChatFind() {
+  if (!chatFindBar) return;
+  const wasOpen = !chatFindBar.hidden;
+  let replacedFromSelection = false;
+  const selection = document.getSelection();
+  if (selection && !selection.isCollapsed && chat.contains(selection.anchorNode)) {
+    const selectedText = selection.toString().trim();
+    if (selectedText && selectedText.length <= 80 && !/[\r\n]/.test(selectedText)) {
+      if (chatFindInput.value !== selectedText) replacedFromSelection = true;
+      chatFindInput.value = selectedText;
+    }
+  }
+  chatFindBar.hidden = false;
+  if (chatFindBtn) chatFindBtn.setAttribute("aria-expanded", "true");
+  chatFindInput.focus({ preventScroll: true });
+  chatFindInput.select();
+  if (chatFindInput.value.trim()) {
+    if (!wasOpen || replacedFromSelection || !chatFindHits.length) runChatFind(true);
+  } else {
+    updateChatFindUi();
+  }
+}
+
+function closeChatFind(restoreFocus = false) {
+  if (!chatFindBar) return;
+  if (chatFindTimer) {
+    window.clearTimeout(chatFindTimer);
+    chatFindTimer = 0;
+  }
+  const wasOpen = !chatFindBar.hidden;
+  clearChatFindHighlights();
+  chatFindBar.hidden = true;
+  if (chatFindBtn) chatFindBtn.setAttribute("aria-expanded", "false");
+  updateChatFindUi();
+  if (restoreFocus && wasOpen) {
+    promptInput.focus({ preventScroll: true });
+  }
+}
+
+if (chatFindBtn) {
+  chatFindBtn.onclick = () => {
+    if (chatFindBar.hidden) openChatFind();
+    else closeChatFind(true);
+  };
+}
+if (chatFindPrevBtn) chatFindPrevBtn.onclick = () => stepChatFind(-1);
+if (chatFindNextBtn) chatFindNextBtn.onclick = () => stepChatFind(1);
+if (chatFindCloseBtn) chatFindCloseBtn.onclick = () => closeChatFind(true);
+if (chatFindInput) {
+  chatFindInput.addEventListener("compositionstart", () => { chatFindComposing = true; });
+  chatFindInput.addEventListener("compositionend", () => {
+    chatFindComposing = false;
+    runChatFind(true);
+  });
+  chatFindInput.addEventListener("input", () => {
+    if (chatFindComposing) return;
+    if (chatFindTimer) window.clearTimeout(chatFindTimer);
+    if (!chatFindInput.value.trim()) {
+      chatFindTimer = 0;
+      runChatFind(false);
+      return;
+    }
+    chatFindTimer = window.setTimeout(() => runChatFind(true), 120);
+  });
+  chatFindInput.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      stepChatFind(event.shiftKey ? -1 : 1);
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      closeChatFind(true);
+    }
+  });
+}
+
 document.addEventListener("keydown", event => {
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "f") {
+    if (document.querySelector("dialog[open]")) return;
+    event.preventDefault();
+    openChatFind();
+    return;
+  }
+  if (event.key === "F3" && chatFindBar && !chatFindBar.hidden && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    stepChatFind(event.shiftKey ? -1 : 1);
+    return;
+  }
   if (event.key !== "Escape" || event.defaultPrevented) return;
+  if (chatFindBar && !chatFindBar.hidden) {
+    event.preventDefault();
+    closeChatFind(true);
+    return;
+  }
   for (const [button, panel, setOpen] of chatPanels) {
     if (panel.hidden) continue;
     if (panel.contains(document.activeElement)) button.focus();
